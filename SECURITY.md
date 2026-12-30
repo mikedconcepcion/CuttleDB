@@ -33,7 +33,7 @@ Include in your report:
 - A clear description of the issue and its impact.
 - Reproduction steps or a proof-of-concept (PoC).
 - The CuttleDB version (`cuttledb-server --version` or contents of
-  `VERSION`) and build flags (e.g. `CUTTLEDB_WITH_TLS`, `--auth`,
+  `VERSION`) and build flags (e.g. `CDB_WITH_TLS`, `--auth`,
   `--rate-limit`).
 - Your assessment of severity (CVSS v3.1 score welcome, not required).
 - Whether you'd like public credit when the fix lands.
@@ -47,7 +47,7 @@ advisory thread.
 
 In scope:
 
-- The `cuttledb-server` binary.
+- The `cuttledb-server` binary and its source (`trine/`).
 - The wire protocol (line-based + WebSocket transport).
 - The Python adapter (`cuttledb` on PyPI).
 - The JavaScript adapter.
@@ -61,23 +61,27 @@ Out of scope:
   space).
 - Issues that require physical access to the host or root-level
   access to the CuttleDB process.
-- Plain-TCP transport — TLS is delivered via `CUTTLEDB_WITH_TLS=1`
+- Plain-TCP transport — TLS is delivered via `CDB_WITH_TLS=1`
   builds or via a TLS sidecar (stunnel/nginx). Operating without TLS
   on untrusted networks is a configuration choice, not a vulnerability.
 
 ## Hardening Defaults
 
-CuttleDB ships with security-relevant features that are **opt-in**,
-not default-on, so that minimal deployments stay zero-friction:
+Since 1.1.0 the server is closed until you open it. By default it
+listens on this machine only (`--bind` changes that), refuses web pages
+(`--allow-origin`), keeps `SAVE` and `LOAD` inside its data folder
+(`--data-dir`, `--file-paths`), slows down and cuts off wrong passwords
+(`--auth-tries`) and takes at most 1,024 connections (`--max-conn`).
+
+These are **opt-in**:
 
 - `--auth <token>` — require AUTH before any non-PING/HELLO verb.
 - `--rate-limit N` — per-connection commands-per-second sliding window.
-- `--max-conn N` — total concurrent connection cap (DoS defense).
 - `--slow-log-ms N` — log queries slower than N ms to stderr.
 - `--idle-timeout-ms N` — close idle connections (default 300 000 ms).
 - `--audit-dir <path>` — NDJSON-per-UTC-day dispatched-command log.
 - `--tls-cert / --tls-key` — TLS handshake (requires
-  `CUTTLEDB_WITH_TLS=1`).
+  `CDB_WITH_TLS=1`).
 - `--wal-dir <path>` — durability (replay on restart).
 
 A production-grade deployment SHOULD set, at minimum:
@@ -114,15 +118,15 @@ sha256sum -c SHA256SUMS.txt
 # 2. Signature
 cosign verify-blob \
   --bundle cuttledb-server-linux-x64.cosign.bundle \
-  --certificate-identity-regexp ".*" \
-  --certificate-oidc-issuer-regexp ".*" \
+  --certificate-identity-regexp "^https://github.com/mikedconcepcion/CuttleDB/" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
   cuttledb-server-linux-x64
 ```
 
-The `--certificate-identity-regexp` and `--certificate-oidc-issuer-regexp`
-flags accept any signing identity — for stricter verification, replace
-with the specific identity + issuer of the release maintainer (visible
-by inspecting the bundle: `cat *.cosign.bundle | jq`). Cross-reference
+From 1.1.0 on, the binaries are built and signed by this repository's
+own release workflow, and the two certificate flags accept nothing else.
+Releases up to 0.9.0 were signed by hand; their signer is in the bundle
+(`cat *.cosign.bundle | jq`). Cross-reference
 the Rekor entry against the
 [Rekor transparency log](https://search.sigstore.dev/) for an
 independent audit trail.
@@ -130,6 +134,5 @@ independent audit trail.
 ## Disclosure
 
 Once a fix is ready and an embargo period (typically 30–90 days) has
-elapsed, we publish the advisory in `RELEASE_NOTES.md`, in the
-GitHub Security Advisories tab, and link from `CHANGELOG.md` at the
-patched version.
+elapsed, we publish the advisory in the GitHub Security Advisories tab and link
+to it from `CHANGELOG.md` at the patched version.

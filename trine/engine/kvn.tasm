@@ -1,0 +1,28 @@
+; ---- The brute-force KNN's rows, a chunk an instruction (KNN2.md) --------------------------------------------------
+; kvop_n: kvop (knn.tasm) for rows in order (its r5 = 0): a chunk's rows by one vdot2n.f32x16, r2 rows of dim r1
+; against the query r12 into the destination r55's 16-byte slots; the chunk vector r56 holds chunks of r4 rows.
+; The same two doubles a row as vdot2.f32x16 gives (Trine's rule: the same bits). Called from ka_n (knn.tasm) in
+; the place of kvop; kvop stays for the rows taken by place (the graph's). Writes r16 to r26 only.
+kvop_n:
+        mov  r16, r12                      ; y: the query, from offset 0
+        li   r17, 0
+        mov  r18, r1                       ; a row's elements
+        mov  r22, r55                      ; the slots, from offset 0
+        li   r23, 0
+        li   r25, 0                        ; a chunk's rows start at its offset 0
+        li   r20, 0                        ; the chunk's place in r56
+        mov  r21, r2                       ; rows left
+kn_c:   jz   r21, kn_e
+        ldx.64 r24, r56, r20
+        mov  r19, r4
+        lt   r26, r21, r4                  ; fewer left than a chunk holds
+        jz   r26, kn_n
+        mov  r19, r21
+kn_n:   vdot2n.f32x16 r22, r24, r16
+        sub  r21, r21, r19
+        li   r26, 4
+        shl  r26, r19, r26
+        add  r23, r23, r26
+        addi r20, r20, 8
+        jmp  kn_c
+kn_e:   ret

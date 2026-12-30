@@ -28,9 +28,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Soak on Linux + macOS. Windows soak runs separately if needed —
+        # Soak on Linux. Windows soak runs separately if needed —
         # MSYS scheduling noise muddies plateau assertions.
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     defaults:
       run:
         shell: bash
@@ -47,7 +47,6 @@ jobs:
         run: |
           case "${{ matrix.os }}" in
             ubuntu-latest) echo "asset=cuttledb-server-linux-x64"   >> $GITHUB_OUTPUT ;;
-            macos-latest)  echo "asset=cuttledb-server-macos-arm64" >> $GITHUB_OUTPUT ;;
           esac
 
       - name: Download cuttledb-server binary

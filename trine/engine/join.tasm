@@ -1,0 +1,643 @@
+; ---- JOIN <lhid> <ltid> <lcol> <rhid> <rtid> <rcol> [TYPE <t>] [OP <op>] -------------------------------------------
+; 0.9.0's: six numbers, then TYPE and OP in any order (the last wins; anything else ends them and
+; is ignored), their ranges (-ERR bad), both tables and columns (-ERR bad), a vector (its text error), a string
+; against a number (its text error). The reply is "l,r" pairs: by left row, then right row, the unmatched right rows
+; last; -1 is the missing side. A VM sees one lent handle at a time, so the right side is read first into the
+; engine's own memory (rel.tasm) and the left handle lent after.
+; Equi (OP 2): a map of the right column's keys (ncanon for numbers, the bytes cut at 1,023 for strings, kept in a
+; byte heap): open addressing over u32 slots (a key's first right row + 1), at most half full; each right row keeps
+; its key (u64: the number's, or place | length << 32) and its next row with the same key (u32, + 1). The right rows
+; are added last to first, each at the head of its key's list, so every list is ascending.
+; Non-equi (OP 0 >, 1 <): 0.9.0's guard on the 32-bit product of the row counts (its error has no CR LF), then the
+; nested loop on raw doubles (OP 1 compares the negations, so one test does both) or whole strings (strcmp).
+; The state object J (r15): +0 lhid +8 ltid +16 lcol +24 rhid +32 rtid +40 rcol +80 both strings +88 the left column's base +48 vsel's index buffer (0: none, the loop alone) +104 the byte heap +112 unmatched left wanted
+; +120 the matched marks +56, +64 jdirect.tasm's.
+; Registers: r8 a row, r9 a slot or a row, r10 a slot's row + 1, r11 a column's base, r12 both strings, r13 OP,
+; r14 TYPE then unmatched left wanted, r52 left rows, r53 right rows, r54 the marks (u8, 0 none), r55 the slots or
+; the right values, r56 the slots' mask, r57 the keys, r58 the next rows, r59 a key or value, r60 its length,
+; r61 1 until a pair is out (jemit), r62 the memory taken.
+
+v_join: li   r62, 0
+        li   r42, 0
+        ldd  r1, s_join
+        li   r2, 5
+        call lmatch
+        jz   r0, bad
+        li   r1, 128
+        call galloc
+        mov  r15, r0
+        li   r42, 5
+        li   r8, 0
+zp_six: call pnum
+        jnz  r1, bad
+        stx.64 r15, r0, r8
+        addi r8, r8, 8
+        li   r16, 48
+        eq   r17, r8, r16
+        jnz  r17, zp_cl0
+        call sksp
+        jmp  zp_six
+zp_cl0: li   r14, 0                        ; TYPE: inner
+        li   r13, 2                        ; OP: equal
+zp_cl:  call sksp
+        ldd  r1, s_type
+        li   r2, 5
+        call lmatch
+        jz   r0, zp_op
+        addi r42, r42, 5
+        call pnum
+        jnz  r1, bad
+        mov  r14, r0
+        jmp  zp_cl
+zp_op:  ldd  r1, s_op
+        li   r2, 3
+        call lmatch
+        jz   r0, zp_ck
+        addi r42, r42, 3
+        call pnum
+        jnz  r1, bad
+        mov  r13, r0
+        jmp  zp_cl
+zp_ck:  li   r16, 0
+        lt   r17, r14, r16
+        jnz  r17, bad
+        li   r16, 3
+        lt   r17, r16, r14
+        jnz  r17, bad
+        li   r16, 0
+        lt   r17, r13, r16
+        jnz  r17, bad
+        li   r16, 2
+        lt   r17, r16, r13
+        jnz  r17, bad
+
+        ld.64 r1, r15, 0                   ; the left table, its rows, its column's type (-1 out of range)
+        ld.64 r2, r15, 8
+        li   r3, 0
+        call table
+        mov  r8, r0
+        li   r10, -1
+        jz   r0, zc_r
+        ld.32 r52, r47, 4
+        ld.32 r16, r47, 0
+        ld.64 r1, r15, 16
+        li   r17, 0
+        lt   r18, r1, r17
+        jnz  r18, zc_r
+        le   r18, r16, r1
+        jnz  r18, zc_r
+        call colbase
+        st.64 r15, r0, 88
+        addi r16, r0, 68
+        ldx.32 r10, r47, r16
+        and  r10, r10, r38
+zc_r:   ld.64 r1, r15, 24                  ; the right table, lent from here until the left is read
+        ld.64 r2, r15, 32
+        li   r3, 0
+        call table
+        jz   r0, bad
+        jz   r8, bad
+        li   r16, -1
+        eq   r17, r10, r16
+        jnz  r17, bad
+        ld.32 r53, r47, 4
+        ld.32 r16, r47, 0
+        ld.64 r1, r15, 40
+        li   r17, 0
+        lt   r18, r1, r17
+        jnz  r18, bad
+        le   r18, r16, r1
+        jnz  r18, bad
+        call colbase
+        mov  r11, r0
+        addi r16, r0, 68
+        ldx.32 r12, r47, r16
+        and  r12, r12, r38
+        li   r16, 3
+        eq   r17, r10, r16
+        eq   r18, r12, r16
+        or   r17, r17, r18
+        jnz  r17, zc_vec
+        li   r16, 2
+        eq   r17, r10, r16
+        eq   r18, r12, r16
+        ne   r19, r17, r18
+        jnz  r19, zc_mis
+        mov  r12, r17                      ; both strings
+        st.64 r15, r12, 80
+        li   r16, 1
+        and  r17, r14, r16                 ; TYPE 1 and 3 want the unmatched left rows, 2 and 3 the right
+        st.64 r15, r17, 112
+        li   r54, 0
+        li   r16, 2
+        lt   r17, r14, r16
+        jnz  r17, zc_nr
+        jz   r53, zc_nr
+        mov  r1, r53
+        li   r2, 0
+        call anew
+        jz   r0, wq_oom
+        mov  r54, r0
+zc_nr:  st.64 r15, r54, 120
+        call bigrep
+        ldd  r1, s_okbr
+        li   r2, 5
+        call out_lit
+        li   r61, 1
+        li   r16, 2
+        ne   r17, r13, r16
+        jnz  r17, zn_go
+        jz   r12, jd_try                   ; two number columns: a table when it takes them
+zb_hash: li  r16, 16                       ; equi: the slots, at least twice the right rows
+        add  r17, r53, r53
+zb_cap: lt   r18, r16, r17
+        jz   r18, zb_c2
+        add  r16, r16, r16
+        jmp  zb_cap
+zb_c2:  addi r56, r16, -1
+        mov  r1, r16
+        li   r2, 2
+        call anew
+        jz   r0, wq_oom
+        mov  r55, r0
+        mov  r1, r53
+        li   r2, 3
+        call anew
+        jz   r0, wq_oom
+        mov  r57, r0
+        mov  r1, r53
+        li   r2, 2
+        call anew
+        jz   r0, wq_oom
+        mov  r58, r0
+        jz   r12, jn_go                    ; two number columns: jmap.tasm's loops
+        call hnew
+        jz   r0, wq_oom
+        st.64 r15, r0, 104
+zb_rows: addi r8, r53, -1                  ; the right rows, last to first
+zb_lp:  li   r16, 0
+        lt   r17, r8, r16
+        jnz  r17, zr_go
+        mov  r1, r11
+        mov  r2, r8
+        mov  r3, r12
+        call jkey
+        mov  r59, r1
+        mov  r60, r2
+        and  r9, r0, r56
+zb_pr:  mov  r1, r55
+        mov  r2, r9
+        call a32
+        ldx.32 r10, r0, r1
+        jz   r10, zb_ins
+        addi r2, r10, -1
+        call zkeq
+        jnz  r0, zb_dup
+        addi r9, r9, 1
+        and  r9, r9, r56
+        jmp  zb_pr
+zb_ins: mov  r1, r55                       ; a new key: its slot, then its bytes kept (strings)
+        mov  r2, r9
+        call a32
+        addi r16, r8, 1
+        stx.32 r0, r16, r1
+        jz   r12, zb_kn
+        mov  r1, r59
+        call cbytes
+        mov  r3, r1
+        mov  r2, r0
+        mov  r4, r60
+        ld.64 r1, r15, 104
+        call hput
+        li   r16, -1
+        eq   r17, r0, r16
+        jnz  r17, wq_oom
+        li   r16, 32
+        shl  r17, r60, r16
+        or   r59, r17, r0
+zb_kn:  mov  r1, r57
+        mov  r2, r8
+        call a64
+        stx.64 r0, r59, r1
+        addi r8, r8, -1
+        jmp  zb_lp
+; Never run: sixteen instructions that put the code after this point where every kind of check/layout.py
+; keeps its time (the entry above changed this file's compiled bytes, and the text index's build
+; landed 24% slower; of twenty-four counts ten kept every kind within 2%). Chosen again when this file's
+; code changes.
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+zb_dup: mov  r1, r58                       ; a key seen: this row heads its list, the old head next
+        mov  r2, r8
+        call a32
+        stx.32 r0, r10, r1
+        mov  r1, r57
+        addi r2, r10, -1
+        call a64
+        ldx.64 r59, r0, r1
+        mov  r1, r57
+        mov  r2, r8
+        call a64
+        stx.64 r0, r59, r1
+        mov  r1, r55
+        mov  r2, r9
+        call a32
+        addi r16, r8, 1
+        stx.32 r0, r16, r1
+        addi r8, r8, -1
+        jmp  zb_lp
+zr_go:  call zleft                         ; the left rows probe, in order
+        li   r8, 0
+zr_lp:  lt   r16, r8, r52
+        jz   r16, zu_go
+        mov  r1, r11
+        mov  r2, r8
+        mov  r3, r12
+        call jkey
+        mov  r59, r1
+        mov  r60, r2
+        and  r9, r0, r56
+zr_pr:  mov  r1, r55
+        mov  r2, r9
+        call a32
+        ldx.32 r10, r0, r1
+        jz   r10, zr_no
+        addi r2, r10, -1
+        call zkeq
+        jnz  r0, zr_m
+        addi r9, r9, 1
+        and  r9, r9, r56
+        jmp  zr_pr
+zr_m:   addi r10, r10, -1
+zr_ml:  mov  r1, r8
+        mov  r2, r10
+        call jemit
+        jz   r0, wq_stop
+        mov  r1, r10
+        call zmark
+        mov  r1, r58
+        mov  r2, r10
+        call a32
+        ldx.32 r10, r0, r1
+        jz   r10, zr_nx
+        addi r10, r10, -1
+        jmp  zr_ml
+zr_no:  jz   r14, zr_nx
+        mov  r1, r8
+        li   r2, -1
+        call jemit
+        jz   r0, wq_stop
+zr_nx:  addi r8, r8, 1
+        jmp  zr_lp
+
+zu_go:  jz   r54, wo_tail                  ; TYPE 2 and 3: the right rows no left row matched
+        li   r8, 0
+zu_lp:  lt   r16, r8, r53
+        jz   r16, wo_tail
+        mov  r1, r54
+        mov  r2, r8
+        call a8
+        ldx.8 r16, r0, r1
+        jnz  r16, zu_nx
+        li   r1, -1
+        mov  r2, r8
+        call jemit
+        jz   r0, wq_stop
+zu_nx:  addi r8, r8, 1
+        jmp  zu_lp
+
+zn_go:  mul  r16, r52, r53                 ; non-equi: 0.9.0's guard, the product in a 32-bit long
+        li   r17, 32
+        shl  r16, r16, r17
+        sar  r16, r16, r17
+        ldc  r17, 100000000
+        lt   r18, r17, r16
+        jz   r18, zn_ok
+        li   r45, 0
+        ldd  r1, s_jbig
+        li   r2, 66
+        call out_lit
+        jmp  finish
+zn_ok:  mov  r1, r53                       ; the right values into the engine's memory
+        li   r2, 3
+        call anew
+        jz   r0, wq_oom
+        mov  r55, r0
+        jz   r12, zv_cp
+        call hnew
+        jz   r0, wq_oom
+        st.64 r15, r0, 104
+zv_cp:  li   r8, 0
+zv_lp:  lt   r16, r8, r53
+        jz   r16, zv_end
+        mov  r1, r11
+        mov  r2, r8
+        call cellr
+        ldx.64 r59, r0, r1
+        jnz  r12, zv_s
+        jnz  r13, zv_put                   ; OP 1 (left < right): as is
+        ldc  r16, -9223372036854775808     ; OP 0 (left > right): negated, as -left < -right
+        xor  r59, r59, r16
+        jmp  zv_put
+zv_s:   mov  r1, r59                       ; a string, whole
+        call cbytes
+        mov  r60, r2
+        mov  r4, r2
+        mov  r3, r1
+        mov  r2, r0
+        ld.64 r1, r15, 104
+        call hput
+        li   r16, -1
+        eq   r17, r0, r16
+        jnz  r17, wq_oom
+        li   r16, 32
+        shl  r17, r60, r16
+        or   r59, r17, r0
+zv_put: mov  r1, r55
+        mov  r2, r8
+        call a64
+        stx.64 r0, r59, r1
+        addi r8, r8, 1
+        jmp  zv_lp
+zv_end: jnz  r12, zv_go                    ; numbers: vsel.f64 finds a chunk's right values past a left one
+        jz   r53, zv_go
+        ldc  r1, 16384
+        call galloc
+        jz   r0, zv_go                     ; no room: the loop alone (J+48 stays 0)
+        st.64 r15, r0, 48                  ; a chunk's indices, 4 bytes each, up to 4,096
+zv_go:  call zleft
+        li   r8, 0
+zn_lp:  lt   r16, r8, r52
+        jz   r16, zu_go
+        mov  r1, r11
+        mov  r2, r8
+        call cellr
+        ldx.64 r59, r0, r1                 ; the left value
+        li   r60, 0                        ; matched
+        li   r9, 0
+        jnz  r12, zn_s
+        jnz  r13, zn_f
+        ldc  r16, -9223372036854775808     ; OP 0: negated, as the right values are
+        xor  r59, r59, r16
+zn_f:   ld.64 r20, r15, 48
+        jz   r20, zn_n
+        ldc  r16, 0x7FFFFFFFFFFFFFFF       ; past t is the keys [key(t) + 1, key(+inf)], IEEE's <
+        and  r17, r59, r16
+        ldc  r18, 0x7FF0000000000000
+        lt   r19, r18, r17
+        jnz  r19, zn_end                   ; t is a NaN: nothing is past it
+        li   r18, 63
+        sar  r18, r59, r18
+        and  r18, r18, r16
+        xor  r18, r59, r18
+        addi r59, r18, 1                   ; r59 now the range's low end
+        jnz  r17, zv_lo
+        li   r59, 1                        ; t is -0 or +0: past it is past +0
+zv_lo:  li   r10, 0
+zv_ch:  lt   r16, r9, r53                  ; a chunk of the right values: r9 its first row
+        jz   r16, zn_end
+        ldx.64 r57, r55, r10
+        addi r10, r10, 8
+        li   r58, 0
+        sub  r16, r53, r9
+        ldc  r17, 4096
+        lt   r18, r17, r16
+        jz   r18, zv_n
+        mov  r16, r17
+zv_n:   mov  r17, r59
+        ldc  r18, 0x7FF0000000000000
+        ld.64 r19, r15, 48
+        li   r20, 0
+        vsel.f64 r19, r57, r16
+        mov  r58, r16                      ; its matches
+        li   r56, 0                        ; the next one's byte in the indices
+zv_m:   jz   r58, zv_nc
+        ld.64 r16, r15, 48
+        ldx.32 r17, r16, r56
+        mov  r1, r8
+        add  r2, r9, r17
+        call jemit
+        jz   r0, wq_stop
+        li   r60, 1
+        ld.64 r16, r15, 48
+        ldx.32 r17, r16, r56
+        add  r1, r9, r17
+        call zmark
+        addi r56, r56, 4
+        addi r58, r58, -1
+        jmp  zv_m
+zv_nc:  ldc  r16, 4096
+        add  r9, r9, r16
+        jmp  zv_ch
+zn_n:   li   r10, 0                        ; numbers: the right values a chunk at a time
+zn_ch:  lt   r16, r9, r53
+        jz   r16, zn_end
+        ldx.64 r57, r55, r10
+        addi r10, r10, 8
+        li   r56, 0
+        ldc  r58, 4096
+        add  r58, r9, r58
+        lt   r16, r53, r58
+        jz   r16, zn_in
+        mov  r58, r53
+zn_in:  lt   r16, r9, r58
+        jz   r16, zn_ch
+        ldx.64 r17, r57, r56
+        flt  r16, r59, r17                 ; past the threshold
+        jnz  r16, zn_m
+zn_nx:  addi r56, r56, 8
+        addi r9, r9, 1
+        jmp  zn_in
+zn_m:   mov  r1, r8
+        mov  r2, r9
+        call jemit
+        jz   r0, wq_stop
+        li   r60, 1
+        mov  r1, r9
+        call zmark
+        jmp  zn_nx
+zn_s:   mov  r1, r59                       ; strings: strcmp of the whole strings
+        call cbytes
+        mov  r56, r0
+        mov  r57, r1
+        mov  r58, r2
+zs_lp:  lt   r16, r9, r53
+        jz   r16, zn_end
+        mov  r1, r55
+        mov  r2, r9
+        call a64
+        ldx.64 r10, r0, r1
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r10, r16
+        ld.64 r1, r15, 104
+        call hget
+        mov  r4, r0
+        mov  r5, r1
+        li   r16, 32
+        shr  r6, r10, r16
+        mov  r1, r56
+        mov  r2, r57
+        mov  r3, r58
+        call scmp
+        li   r16, 0
+        jnz  r13, zs_lt
+        lt   r17, r16, r0
+        jnz  r17, zs_m
+        jmp  zs_nx
+zs_lt:  lt   r17, r0, r16
+        jz   r17, zs_nx
+zs_m:   mov  r1, r8
+        mov  r2, r9
+        call jemit
+        jz   r0, wq_stop
+        li   r60, 1
+        mov  r1, r9
+        call zmark
+zs_nx:  addi r9, r9, 1
+        jmp  zs_lp
+zn_end: jnz  r60, zn_nl
+        jz   r14, zn_nl
+        mov  r1, r8
+        li   r2, -1
+        call jemit
+        jz   r0, wq_stop
+zn_nl:  addi r8, r8, 1
+        jmp  zn_lp
+
+zc_vec: ldd  r1, s_jvec
+        li   r2, 32
+        call out_lit
+        jmp  finish
+zc_mis: ldd  r1, s_jmis
+        li   r2, 29
+        call out_lit
+        jmp  finish
+
+; zleft: the left table lent again (r47), r11 its column's base, r14 unmatched left wanted. Uses r0-r3, r16-r18.
+zleft:  ld.64 r1, r15, 0
+        ld.64 r2, r15, 8
+        li   r3, 0
+        call table
+        ld.64 r11, r15, 88
+        ld.64 r14, r15, 112
+        ret
+
+; zmark: right row r1 matched (r54 the marks, 0 when no outer join wants them). Uses r0-r2, r16, r17.
+zmark:  jz   r54, zm_e
+        mov  r2, r1
+        mov  r1, r54
+        call a8
+        li   r16, 1
+        stx.8 r0, r16, r1
+zm_e:   ret
+
+; jkey: row r2 of the column at base r1 of the table r47 as an equi key: r0 its hash, r1 the number's key (ncanon) or
+; the string's cell, r2 the string's length cut at 1,023 (r3 1 for strings). Uses r8, r9 (saved), r0-r3, r16-r23.
+jkey:   save r8, r9
+        mov  r8, r3
+        call cellr
+        ldx.64 r9, r0, r1
+        jnz  r8, zk_s
+        mov  r1, r9
+        call ncanon
+        mov  r9, r0
+        mov  r1, r0
+        call nmix
+        mov  r1, r9
+        ret
+zk_s:   mov  r1, r9
+        call cbytes
+        li   r16, 1023
+        le   r17, r2, r16
+        jnz  r17, zk_c
+        mov  r2, r16
+zk_c:   mov  r8, r2
+        mov  r3, r2
+        mov  r2, r1
+        mov  r1, r0
+        call ixhash
+        mov  r1, r9
+        mov  r2, r8
+        ret
+
+; zkeq: r0 1 if the key kept for right row r2 is r59 (numbers), or the r60 bytes of the lent cell r59 (strings, r12
+; 1). Uses r0-r5, r16-r22.
+zkeq:   mov  r1, r57
+        call a64
+        ldx.64 r3, r0, r1
+        jnz  r12, zy_s
+        eq   r0, r3, r59
+        ret
+zy_s:   li   r16, 32
+        shr  r17, r3, r16
+        ne   r18, r17, r60
+        jnz  r18, zy_no
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r3, r16
+        ld.64 r1, r15, 104
+        call hget
+        mov  r3, r0
+        mov  r4, r1
+        mov  r1, r59
+        call cbytes
+        mov  r2, r1
+        mov  r1, r0
+        mov  r5, r60
+        jmp  bcmp
+zy_no:  li   r0, 0
+        ret
+
+; jemit: 0.9.0's JOIN_EMIT of the pair r1, r2: a ';' before every pair but the first (r61 1 until one is out) when
+; send_n + 1 < 65,536, then "%d,%d", then the send buffer flushed once past 65,472 bytes; r0 0 when the reply can
+; take no more. Uses r8, r9 (saved), r0-r2, r16-r23.
+jemit:  save r8, r9
+        mov  r8, r1
+        mov  r9, r2
+        jnz  r61, ze_f
+        addi r16, r45, 1
+        ldc  r17, 65536
+        lt   r18, r16, r17
+        jz   r18, ze_f
+        li   r1, 59                        ; ';'
+        call out_b
+ze_f:   li   r61, 0
+        mov  r1, r8
+        call oint
+        li   r1, 44                        ; ','
+        call out_b
+        mov  r1, r9
+        call oint
+        li   r0, 1
+        addi r16, r45, 64
+        ldc  r17, 65536
+        lt   r18, r17, r16
+        jz   r18, ze_e
+        call flush
+ze_e:   ret
+
+.data s_join
+.ascii "JOIN "
+.data s_type
+.ascii "TYPE "
+.data s_op
+.ascii "OP "
+.data s_jvec
+.ascii "-ERR vec cols cannot be joined\r\n"
+.data s_jmis
+.ascii "-ERR join col type mismatch\r\n"
+.data s_jbig
+.ascii "-ERR join_too_large (non-equi nested-loop cap is 100M comparisons)"

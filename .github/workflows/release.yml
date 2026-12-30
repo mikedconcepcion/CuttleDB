@@ -1,38 +1,89 @@
 name: release
 
-# CuttleDB release pipeline — runs on v* tag push.
-# Publishes Python (PyPI) and JS (npm) SDK packages.
+# A release in two steps, so that nothing goes out by a tag alone.
 #
-# The GitHub Release object itself (with binary + signature attached)
-# is created MANUALLY before the tag push, via:
+# 1. A v* tag is pushed: the server is built from source and tested on Linux
+#    and Windows, the binaries are signed, and a DRAFT release is made with
+#    them. Only the maintainers see a draft.
+# 2. The draft is published by hand: the Python package goes to PyPI and the
+#    JavaScript package to npm (docker.yml builds the image from the release).
 #
-#   gh release create v0.6.0 \
-#     --notes "..." \
-#     cuttledb-server-windows-x64.exe{,.sig,.pem} \
-#     SHA256SUMS.txt
-#
-# Creating the Release with `gh release create` also creates the
-# underlying v0.6.0 tag, which fires this workflow. This ordering
-# guarantees the Release + binary + signatures exist BEFORE the
-# registry publishes — so the install + verification instructions in
-# README and SECURITY.md always point at a valid, fully-populated
-# Release target. No half-released window.
+# PyPI's trusted publisher names this file: do not rename it.
 
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Tag to release (e.g. v0.6.0). Required for workflow_dispatch.'
-        required: true
+  release:
+    types: [published]
 
 permissions:
-  id-token: write    # PyPI trusted publisher OIDC
+  contents: read
 
 jobs:
-  # ── 1. Python wheel + PyPI publish ────────────────────────────────
+  # ── 1. One version everywhere ─────────────────────────────────────
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag, VERSION, the Python and the npm package agree
+        env:
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          V="${TAG#v}"
+          P=$(sed -n 's/^version = "\(.*\)"/\1/p' adapters/python/pyproject.toml)
+          N=$(node -p "require('./adapters/package.json').version")
+          echo "tag $V, VERSION $(cat VERSION), PyPI $P, npm $N"
+          [ "$(tr -d '[:space:]' < VERSION)" = "$V" ] && [ "$P" = "$V" ] && [ "$N" = "$V" ]
+
+  # ── 2. The binaries, from source ──────────────────────────────────
+  build:
+    if: github.event_name == 'push'
+    needs: version
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    uses: ./.github/workflows/build.yml
+    with:
+      os: ${{ matrix.os }}
+
+  # ── 3. Signed, into a draft release ───────────────────────────────
+  draft:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write    # the draft
+      id-token: write    # sigstore's keyless signature
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@v3
+      - name: Checksums and signatures
+        working-directory: dist
+        run: |
+          sha256sum cuttledb-server-* > SHA256SUMS.txt
+          for f in cuttledb-server-linux-x64 cuttledb-server-windows-x64.exe SHA256SUMS.txt; do
+            cosign sign-blob --yes --bundle "$f.cosign.bundle" "$f"
+          done
+          ls -l
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --draft --verify-tag --title "CuttleDB $TAG" \
+            --notes "What changed: CHANGELOG.md. Coming from 0.9.0: docs/UPGRADING.md." dist/*
+
+  # ── 4. Python wheel + PyPI publish ────────────────────────────────
   publish-pypi:
+    if: github.event_name == 'release'
+    needs: version
+    permissions:
+      contents: read
+      id-token: write    # PyPI trusted publishing
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,8 +110,10 @@ jobs:
         with:
           packages-dir: adapters/python/dist/
 
-  # ── 2. npm package publish ────────────────────────────────────────
+  # ── 5. npm package publish ────────────────────────────────────────
   publish-npm:
+    if: github.event_name == 'release'
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

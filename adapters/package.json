@@ -1,6 +1,6 @@
 {
   "name": "cuttledb",
-  "version": "0.9.0",
+  "version": "1.1.0",
   "description": "CuttleDB JS/TS client — embedded realtime database with vector search, WAL durability, and event streaming. Works in Node (TCP) and the browser (in-process WASM).",
   "type": "module",
   "main": "./cuttledb.js",
@@ -34,6 +34,9 @@
   "files": [
     "cuttledb.js",
     "cuttledb.d.ts",
+    "sql.js",
+    "files.js",
+    "formats.js",
     "cluster.js",
     "cluster.d.ts",
     "search.js",

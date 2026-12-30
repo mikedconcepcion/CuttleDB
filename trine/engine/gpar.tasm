@@ -1,0 +1,309 @@
+; ---- GROUPBY's one-object table counted by worker VMs -------------------------------------------------
+; gdirect.tasm's xa form (3,276 slots at most; a slot 16 bytes: +0 u32 rows, +4 u32 the first row, +8 f64 the
+; aggregate; then the list of first-seen slots, u32). Over a table of many rows the line's VM asks the host (GBATCH)
+; to cut the column's chunks into parts in row order and run them on workers, each a VM of its own on the internal
+; line "\0HSR" (no HNSW batch runs then, and hbatch.tasm's v_hsrw comes here): a part is counted into a table of
+; the worker's own, as xa_row counts, and handed to the host. The line's VM then takes the parts in row order and
+; merges them: a group new to its table goes to the list's end with the part's first row; else rows are added and
+; the aggregate combined.
+; Only where the merged table is xa_row's, byte for byte. A worker refuses its part, and with it the whole run (the
+; line then scans alone, its table untouched), when it meets:
+; - a key that is not a whole number (xa_row would go back to the hash from row 0);
+; - under MIN or MAX, a NaN (one met first stays, one met later is passed over: that follows the cut of the parts);
+; - under SUM or AVG, a value that is not a whole number of magnitude at most 2^53 / rows (a -0 is not one). With
+;   every value such a number, every partial sum in any order is a whole number under 2^53 and exact.
+; COUNT reads no value. Equal zeros of both signs under MIN and MAX keep the first met, by parts as by rows: a
+; part keeps its first, and the merge the earlier part's (flt, as xa_row).
+
+; gp_al: called from gd_rng (gdirect.tasm) in the place of its call of galloc (r1 the table's bytes), and returns
+; what galloc does: r0 the one-object table, or 0. Many rows, and 256 or more a slot (under that the merge costs
+; what the scan saves): gpar, with the registers of gd_go that it and its merge read. When gpar counted the table,
+; r9 (the rows) is left 0: gd_go, which sets every register it needs again, then finds no row to scan and goes to
+; gd_out; nothing after the scan reads r9 as the rows (gout.tasm; gsort.tasm takes it for its own use).
+; Why so: the engine before this file must keep its instructions, each in its place and of its length. Three
+; ways that did not were measured: three instructions more in main.tasm ran SELGT 7% to 17% slower at
+; every end pad; a jump here and back from the image's end is a loop to the compiler, and its choice of cached
+; registers followed it; two instructions more before the scan, or one of another length, ran the scan 6% slower.
+gp_al:  call galloc
+        jz   r0, gp_rt
+        st.64 r15, r0, 328
+        ldc  r17, 65536
+        lt   r18, r9, r17
+        jnz  r18, gp_n1
+        ld.64 r17, r15, 352
+        li   r18, 8
+        shl  r17, r17, r18
+        lt   r18, r9, r17
+        jnz  r18, gp_n1
+        ld.64 r26, r15, 344                ; the least key
+        li   r34, 4
+        li   r16, 1
+        eq   r32, r10, r16
+        eq   r17, r10, r34
+        or   r32, r32, r17                 ; SUM or AVG
+        li   r16, 3
+        eq   r33, r10, r16                 ; MAX
+        addi r16, r13, 100
+        ldx.32 r56, r47, r16               ; cells a chunk
+        ld.64 r30, r15, 352
+        shl  r30, r30, r34                 ; the list's first byte
+        call gpar
+        jz   r0, gp_n1
+        li   r9, 0
+                                           ; (counted: no row is left for gd_go's scan)
+gp_n1:  ld.64 r0, r15, 328
+gp_rt:  ret
+
+; gpar: the line's VM, from gp_al. r0 1: the table (S +328) and the list filled, r55 the
+; groups. r0 0: the line scans alone; the table is all zero and r55 0. Uses r0-r7, r14, r16-r25, r27-r29.
+gpar:   sub  r1, r47, r50
+        mov  r2, r13
+        mov  r3, r11
+        mov  r4, r10
+        mov  r5, r26
+        ld.64 r6, r15, 352
+        add  r7, r9, r56
+        addi r7, r7, -1
+        div  r7, r7, r56                   ; the column's chunks
+        host 4135                          ; GBATCH: the parts the workers counted, 0: alone
+        jz   r0, gp_no
+        mov  r27, r0
+        ld.64 r16, r15, 352
+        li   r1, 20
+        mul  r1, r16, r1
+        call galloc                        ; a part's table
+        jz   r0, gp_dr
+        mov  r21, r0
+        ld.64 r28, r15, 328
+        li   r29, 0                        ; the part
+gp_pt:  mov  r1, r21
+        mov  r2, r29
+        host 4139                          ; GTAKE: the part's table, r0 its groups
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, gp_cl
+        mov  r23, r0
+        li   r24, 0                        ; the place in the part's list
+gp_g:   lt   r16, r24, r23
+        jz   r16, gp_nx
+        li   r16, 2
+        shl  r17, r24, r16
+        add  r17, r17, r30
+        ldx.32 r18, r21, r17               ; the slot
+        shl  r18, r18, r34                 ; its byte
+        ldx.32 r19, r21, r18               ; the part's rows
+        ldx.32 r20, r28, r18               ; rows so far
+        jnz  r20, gp_old
+        shl  r17, r55, r16                 ; new to the table: the list's end, the part's first row and aggregate
+        add  r17, r17, r30
+        shr  r22, r18, r34
+        stx.32 r28, r22, r17
+        addi r55, r55, 1
+        stx.32 r28, r19, r18
+        addi r17, r18, 4
+        ldx.32 r22, r21, r17
+        stx.32 r28, r22, r17
+        addi r17, r18, 8
+        ldx.64 r22, r21, r17
+        stx.64 r28, r22, r17
+        jmp  gp_gn
+gp_old: add  r20, r20, r19
+        stx.32 r28, r20, r18
+        jz   r10, gp_gn                    ; COUNT
+        addi r17, r18, 8
+        ldx.64 r22, r21, r17               ; the part's
+        ldx.64 r25, r28, r17               ; so far
+        jnz  r32, gp_sum
+        jnz  r33, gp_mx
+        flt  r16, r22, r25
+        jz   r16, gp_gn
+        stx.64 r28, r22, r17
+        jmp  gp_gn
+gp_mx:
+        flt  r16, r25, r22
+        jz   r16, gp_gn
+        stx.64 r28, r22, r17
+        jmp  gp_gn
+gp_sum: fadd r25, r25, r22
+        stx.64 r28, r25, r17
+gp_gn:  addi r24, r24, 1
+        jmp  gp_g
+gp_nx:  addi r29, r29, 1
+        lt   r16, r29, r27
+        jnz  r16, gp_pt
+        li   r2, -1
+        host 4139                          ; GTAKE -1: the line is done with the parts
+        li   r0, 1
+        ret
+gp_cl:  ld.64 r16, r15, 352                ; a part the host does not hold: the table as it was, the line alone
+        li   r17, 20
+        mul  r16, r16, r17
+        li   r17, 0
+        li   r18, 0
+gp_z:   lt   r19, r17, r16
+        jz   r19, gp_zd
+        stx.32 r28, r18, r17
+        addi r17, r17, 4
+        jmp  gp_z
+gp_zd:  li   r55, 0
+gp_dr:  li   r2, -1
+        host 4139
+gp_no:  li   r0, 0
+        ret
+
+; v_gbw: the host's internal line "\0HSR" on a worker, from v_hsrw when HWORK knows no batch. GWORK gives the run
+; (r1 the handle, r2 the table's header, r3 the key column's base, r4 the value's, r5 the op, r6 the least key, r7
+; the slots); the handle is lent read-only;
+; then each part the host gives (GNEXT: r0 the part, r1 its first chunk, r2 its end) is counted into a new table
+; and handed over (GPUT), or refused (GPUT with -1 groups), which ends the run. +OK 0, or -ERR bad when the line is
+; not a worker's. Registers as gdirect.tasm's, and r12 the part's end, r27 the part, r31 the bound's bits, r60 the
+; table's bytes, r61 the slots.
+v_gbw:  host 4136                          ; GWORK
+        jz   r0, bad
+        li   r62, 0
+        mov  r60, r2
+        mov  r13, r3
+        mov  r11, r4
+        mov  r10, r5
+        mov  r26, r6
+        mov  r61, r7
+        li   r2, 0
+        call handle
+        jz   r0, bad
+        add  r47, r60, r50
+        ld.32 r9, r47, 4                   ; rows
+        jz   r9, bad
+        li   r34, 4
+        li   r35, 3
+        li   r37, 16
+        ldc  r36, 0x7FFFFFFFFFFFFFFF
+        li   r16, 1
+        eq   r32, r10, r16
+        eq   r17, r10, r34
+        or   r32, r32, r17                 ; SUM or AVG
+        eq   r33, r10, r35                 ; MAX
+        ldc  r16, 9007199254740992
+        div  r16, r16, r9
+        i2f  r31, r16                      ; 2^53 / rows: a value's greatest magnitude under SUM
+        addi r16, r13, 100
+        ldx.32 r56, r47, r16               ; cells a chunk
+        addi r16, r13, 84
+        ldx.32 r57, r47, r16
+        shl  r57, r57, r37
+        add  r57, r57, r50                 ; the key column's directory
+        mov  r58, r57
+        jz   r10, gw_c0
+        addi r16, r11, 84
+        ldx.32 r58, r47, r16
+        shl  r58, r58, r37
+        add  r58, r58, r50
+gw_c0:  shl  r30, r61, r34                 ; the list's first byte
+        li   r16, 20
+        mul  r60, r61, r16
+        ldc  r16, 912                      ; the table at least what the row loop's guard asks of r28
+        lt   r17, r60, r16
+        jz   r17, gw_pt
+        mov  r60, r16
+gw_pt:  host 4137                          ; GNEXT
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, gw_end
+        mov  r27, r0
+        mov  r59, r1
+        mov  r12, r2
+        mul  r8, r59, r56                  ; the part's first row
+        mov  r1, r60
+        call galloc
+        jz   r0, gw_ref
+        mov  r28, r0
+        li   r55, 0
+gw_ch:  lt   r17, r59, r12
+        jz   r17, gw_put
+        lt   r17, r8, r9
+        jz   r17, gw_put
+        add  r17, r59, r59
+        ldx.16 r18, r57, r17
+        shl  r18, r18, r37
+        add  r16, r18, r50
+        ldx.16 r18, r58, r17
+        shl  r18, r18, r37
+        add  r21, r18, r50
+        sub  r29, r9, r8
+        lt   r17, r56, r29
+        jz   r17, gw_c1
+        mov  r29, r56
+gw_c1:  shl  r29, r29, r35
+        li   r14, 0
+gw_row: lt   r17, r14, r29
+        jz   r17, gw_nch
+        ldx.64 r18, r16, r14               ; the key's bits
+        f2i  r19, r18
+        i2f  r17, r19
+        ne   r17, r17, r18
+        jnz  r17, gw_ref
+        sub  r19, r19, r26
+        shl  r19, r19, r34                 ; its slot's byte
+        ldx.32 r17, r28, r19               ; rows so far
+        jnz  r17, gw_hit
+        li   r20, 3                        ; a new group: its first row, its place in the list
+        shr  r20, r14, r20
+        add  r20, r20, r8
+        addi r22, r19, 4
+        stx.32 r28, r20, r22
+        li   r20, 2
+        shl  r20, r55, r20
+        add  r20, r20, r30
+        shr  r22, r19, r34
+        stx.32 r28, r22, r20
+        addi r55, r55, 1
+        jz   r10, gw_hit
+        jnz  r32, gw_hit
+        ldx.64 r18, r21, r14               ; MIN, MAX: a group's first value as it is
+        addi r22, r19, 8
+        stx.64 r28, r18, r22
+gw_hit: addi r17, r17, 1
+        stx.32 r28, r17, r19
+        jz   r10, gw_nx                    ; COUNT
+        addi r19, r19, 8
+        ldx.64 r18, r21, r14               ; v
+        jnz  r32, gw_sum
+        feq  r20, r18, r18                 ; MIN, MAX: a NaN refuses the part
+        jz   r20, gw_ref
+        ldx.64 r17, r28, r19
+        jnz  r33, gw_mx
+        flt  r20, r18, r17
+        jz   r20, gw_nx
+        stx.64 r28, r18, r19
+        jmp  gw_nx
+gw_mx:  flt  r20, r17, r18
+        jz   r20, gw_nx
+        stx.64 r28, r18, r19
+        jmp  gw_nx
+gw_sum: and  r20, r18, r36                 ; SUM, AVG: a whole number within the bound, or the part is refused
+        lt   r20, r31, r20                 ; (a NaN's and an infinity's bits are past any bound's)
+        jnz  r20, gw_ref
+        f2i  r20, r18
+        i2f  r20, r20
+        ne   r20, r20, r18
+        jnz  r20, gw_ref
+        ldx.64 r17, r28, r19
+        fadd r17, r17, r18
+        stx.64 r28, r17, r19
+gw_nx:  addi r14, r14, 8
+        jmp  gw_row
+gw_nch: shr  r17, r29, r35
+        add  r8, r8, r17
+        addi r59, r59, 1
+        jmp  gw_ch
+gw_put: mov  r1, r27
+        mov  r2, r28
+        mov  r3, r55
+        host 4138                          ; GPUT
+        jmp  gw_pt
+gw_ref: mov  r1, r27                       ; the part not to be counted apart: the run ends, the line scans alone
+        li   r2, 0
+        li   r3, -1
+        host 4138
+gw_end: li   r1, 0
+        call ok_int
+        jmp  finish

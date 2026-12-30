@@ -1,0 +1,39 @@
+; ---- An INSERT's row inside a transaction, its undo entry and its line in one request --------------------
+; in_txw: from in_done (insert.tasm) when a transaction is open; r10 the rows with the new one, r11 its id, r60 1
+; when infast stored it. The transaction is this handle's already, and no column has an HNSW or a BM25 index
+; (0.9.0 drops those for good at an INSERT in a transaction): the entry and the line go to the host together, or
+; neither (RANGE, tx 12, as INSERTS sends them). Everything else is in_tx's: the first row of a transaction,
+; another handle's row, a table with an index to drop.
+in_txw:
+        ne   r16, r49, r8
+        jnz  r16, tw_o
+        jnz  r60, tw_n                     ; a table of numbers alone has neither index, nor a composite
+        ld.32 r17, r47, 0
+        li   r18, 500                      ; the first column's HNSW index (128 + 372)
+        li   r19, 504                      ; and its BM25 index (128 + 376)
+tw_c:   jz   r17, tw_n
+        ldx.32 r20, r47, r18
+        jnz  r20, tw_o
+        ldx.32 r20, r47, r19
+        jnz  r20, tw_o
+        addi r18, r18, 384
+        addi r19, r19, 384
+        addi r17, r17, -1
+        jmp  tw_c
+tw_n:   li   r1, 12                        ; the host counts the transaction's room itself
+        li   r2, 0                         ; UNDO_INS
+        mov  r3, r8
+        ld.32 r4, r47, 80                  ; the table
+        mov  r5, r11
+        li   r6, 0
+        li   r7, 0
+        host 4115
+        jz   r0, tw_f
+        jnz  r60, tw_k
+        addi r1, r10, -1
+        call cxins                         ; the composites add the row
+tw_k:   mov  r1, r11
+        call ok_int
+        tail finish
+tw_f:   tail in_full
+tw_o:   tail in_tx

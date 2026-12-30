@@ -1,0 +1,781 @@
+; ---- BM25: 0.9.0's text index in the handle's store -------------------------
+; A column's index is its +376: the slab of the index's root (0: none). The root:
+;   +0 u32 col   +4 u32 k1 (binary32)   +8 u32 b (binary32)   +12 u32 slots (a power of 2, 4,096 a slab)
+;   +16 u32 terms   +20 i32 dl_cap   +24 i32 dl_high   +28 i32 num_active   +32 i64 total_tokens
+;   +40 u32 the term slab being filled (0: none)   +44 u32 its bytes used   +48 u32 the block slab being filled
+;   +52 u32 its bytes used   +56 u32 x 5 the freed blocks of each class   +76 u32 slot slabs   +80 u32 dl slabs
+;   +84 u32 term slabs   +88 u32 block slabs   +96 u16 x 1,024 the slot slabs   +2,144 u16 x 1,024 the dl slabs
+;   +4,192 u16 x 4,096 the term slabs   +12,384 u16 x 26,000 the block slabs
+; A slot is 8 bytes: u32 the term's hash (31 bits), u32 its record (0: empty); linear probing, doubled past 3/4.
+; A term's record (in a term slab, 8-aligned, never freed): +0 u32 hash, +4 u32 its bytes (1..64), +8 u32 its first
+; block, +12 u32 its last (0, 0: no postings), +16 u32 its postings (every posting's row is live, so
+; this is its live df), +20 i32 its last posting's row (-1: none), +24 u16 its last block's postings, +26 u16 that
+; block's room, +28 u32 its last posting's tf (an append reads none of its block), +32 its bytes, as
+; btok packs them (zeros up to the next 8). A slab's records end at one whose length is 0.
+; A block of class c (0..4) is 32 << c bytes: +0 u32 the next block (0: the last), +4 u16 its postings, +6 u16 c,
+; then (4 << c) - 1 postings of 8 bytes: u32 the row, u32 tf. The postings of a term keep 0.9.0's order: appended
+; at the end, purged in place. dl[row] is an i32 (-1 a tombstone), 8,192 a dl slab, slabs made up to dl_cap.
+; References to records and blocks are slab << 16 | offset. Which map holds the terms is not visible on the wire
+;, only the postings' order in the stale cases (3.2's guard), which this keeps.
+; Registers: r8 is the root's object in every routine here; the entry points keep r8-r15.
+
+; broot: r0 the slab of a new BM25 root for column r1 (k1 r2, b r3: binary32 bits), empty, with one slot slab
+; (4,096 slots); 0 when the handle is full. Uses r0-r7, r16, r17.
+broot:  mov  r4, r1
+        mov  r5, r2
+        mov  r6, r3
+        li   r1, 2
+        host 4100                          ; ENSURE: the root and its slot slab
+        jz   r0, bro_r
+        call newslab
+        mov  r7, r0
+        call newslab
+        mov  r3, r0
+        mov  r1, r7
+        call slab
+        st.32 r0, r4, 0
+        st.32 r0, r5, 4
+        st.32 r0, r6, 8
+        ldc  r16, 4096
+        st.32 r0, r16, 12
+        li   r16, 1
+        st.32 r0, r16, 76
+        st.16 r0, r3, 96
+        mov  r0, r7
+bro_r:  ret
+
+; bdestroy: every slab of the BM25 index whose root is slab r1 back to the store, the root last. Uses r8-r12
+; (saved), r0-r2, r16-r24.
+bdestroy: save r8, r12
+        mov  r12, r1
+        call slab
+        mov  r8, r0
+        li   r9, 76
+        li   r10, 96
+        call bdfl
+        li   r9, 80
+        ldc  r10, 2144
+        call bdfl
+        li   r9, 84
+        ldc  r10, 4192
+        call bdfl
+        li   r9, 88
+        ldc  r10, 12384
+        call bdfl
+        mov  r1, r12
+        call slfree
+        ret
+; bdfl: the list at r10 of the root r8, its count at r9, freed. Uses r11, r0, r1, r16-r24.
+bdfl:   li   r11, 0
+bdf_l:  ldx.32 r16, r8, r9
+        lt   r17, r11, r16
+        jz   r17, bdf_r
+        add  r16, r11, r11
+        add  r16, r16, r10
+        ldx.16 r1, r8, r16
+        call slfree
+        addi r11, r11, 1
+        jmp  bdf_l
+bdf_r:  ret
+
+; bdlc: row r1's dl cell (r1 below dl_cap): r0 its object, r1 its offset. Uses r16, r17.
+bdlc:   li   r16, 13
+        shr  r17, r1, r16
+        add  r17, r17, r17
+        ldc  r16, 2144
+        add  r17, r17, r16
+        ldx.16 r17, r8, r17
+        li   r16, 16
+        shl  r0, r17, r16
+        add  r0, r0, r50
+        ldc  r16, 8191
+        and  r1, r1, r16
+        li   r16, 2
+        shl  r1, r1, r16
+        ret
+
+; bensure: 0.9.0's dl_ensure(r1): dl_cap doubled (64 at first) until past r1, its slabs made (a fresh slab is
+; zero, as 0.9.0's new cells are). r0 1, or 0 when the handle is full (dl_cap unchanged). Uses r0-r3, r16-r19.
+bensure: ld.32 r2, r8, 20
+        lt   r16, r1, r2
+        jnz  r16, ben_ok
+        add  r3, r2, r2
+        jnz  r3, ben_d
+        li   r3, 64
+ben_d:  le   r16, r3, r1
+        jz   r16, ben_c
+        add  r3, r3, r3
+        jmp  ben_d
+ben_c:  ldc  r16, 8191
+        add  r19, r3, r16
+        li   r16, 13
+        shr  r19, r19, r16                 ; the slabs it needs
+        ldc  r16, 1024
+        lt   r17, r16, r19
+        jnz  r17, ben_no
+ben_s:  ld.32 r18, r8, 80
+        lt   r16, r18, r19
+        jz   r16, ben_set
+        call hslab
+        jz   r0, ben_no
+        ld.32 r18, r8, 80
+        add  r16, r18, r18
+        ldc  r17, 2144
+        add  r16, r16, r17
+        stx.16 r8, r0, r16
+        addi r18, r18, 1
+        st.32 r8, r18, 80
+        jmp  ben_s
+ben_set: st.32 r8, r3, 20
+ben_ok: li   r0, 1
+        ret
+ben_no: li   r0, 0
+        ret
+
+; btok: the next token of the bytes [r2, r3) of object r1 (a run of ASCII letters and digits, lower
+; case, its first 64 bytes; a NUL ends the text): r0 its length (0: no more), r4 a 31-bit hash of it, r2 past it.
+; Its bytes are packed into words in s_btok: a word is acc << 8 | byte over up to 8 of them, so its
+; bytes sit in its low positions with zeros above, and a token of up to 8 bytes is equal to another exactly when
+; their first words are. The hash is (h ^ w) x 0x9E3779B97F4A7C15 over the words, its top 31 bits. Uses r5,
+; r16-r23.
+btok:   ldd  r5, s_bcls
+btk_s:  lt   r16, r2, r3
+        jz   r16, btk_e
+        ldx.8 r17, r1, r2
+        li   r18, 255
+        and  r17, r17, r18
+        ldx.8 r18, r5, r17
+        jnz  r18, btk_g
+        jz   r17, btk_e                    ; a NUL: the end of the text
+        addi r2, r2, 1
+        jmp  btk_s
+btk_g:  mov  r20, r2                       ; the token's start
+        addi r21, r2, 64
+        lt   r16, r3, r21
+        jz   r16, btk_m
+        mov  r21, r3                       ; r21: the lesser of the end and the start + 64
+btk_m:  ldd  r19, s_btok
+        li   r22, 0                        ; the word's place in s_btok
+        li   r23, 255
+        li   r0, 8
+        li   r4, 0                         ; the word
+btk_0:  shl  r4, r4, r0
+        or   r4, r4, r18
+        addi r2, r2, 1
+        lt   r16, r2, r21
+        jz   r16, btk_x
+        ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_y
+btk_1:  shl  r4, r4, r0
+        or   r4, r4, r18
+        addi r2, r2, 1
+        lt   r16, r2, r21
+        jz   r16, btk_x
+        ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_y
+btk_2:  shl  r4, r4, r0
+        or   r4, r4, r18
+        addi r2, r2, 1
+        lt   r16, r2, r21
+        jz   r16, btk_x
+        ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_y
+btk_3:  shl  r4, r4, r0
+        or   r4, r4, r18
+        addi r2, r2, 1
+        lt   r16, r2, r21
+        jz   r16, btk_x
+        ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_y
+btk_4:  shl  r4, r4, r0
+        or   r4, r4, r18
+        addi r2, r2, 1
+        lt   r16, r2, r21
+        jz   r16, btk_x
+        ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_y
+btk_5:  shl  r4, r4, r0
+        or   r4, r4, r18
+        addi r2, r2, 1
+        lt   r16, r2, r21
+        jz   r16, btk_x
+        ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_y
+btk_6:  shl  r4, r4, r0
+        or   r4, r4, r18
+        addi r2, r2, 1
+        lt   r16, r2, r21
+        jz   r16, btk_x
+        ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_y
+btk_7:  shl  r4, r4, r0
+        or   r4, r4, r18
+        addi r2, r2, 1
+        lt   r16, r2, r21
+        jz   r16, btk_x
+        ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_y
+        stx.64 r19, r4, r22                ; eight bytes: the word stored, the next begun
+        addi r22, r22, 8
+        li   r4, 0
+        jmp  btk_0
+btk_x:  sub  r0, r2, r20                   ; the limit: the text's end, or 64 bytes and the rest of the run dropped
+        lt   r16, r2, r3
+        jz   r16, btk_f
+btk_d:  ldx.8 r17, r1, r2
+        and  r17, r17, r23
+        ldx.8 r18, r5, r17
+        jz   r18, btk_f
+        addi r2, r2, 1
+        lt   r16, r2, r3
+        jnz  r16, btk_d
+        jmp  btk_f
+btk_y:  sub  r0, r2, r20
+btk_f:  stx.64 r19, r4, r22                ; the last word
+        ldc  r18, 0x9E3779B97F4A7C15
+        jnz  r22, btk_l
+        mul  r4, r4, r18                   ; one word
+        li   r16, 33
+        shr  r4, r4, r16
+        ret
+btk_l:  li   r4, 0
+        li   r17, 0
+btk_lw: ldx.64 r16, r19, r17
+        xor  r4, r4, r16
+        mul  r4, r4, r18
+        addi r17, r17, 8
+        le   r16, r17, r22
+        jnz  r16, btk_lw
+        li   r16, 33
+        shr  r4, r4, r16
+        ret
+btk_e:  li   r0, 0
+        ret
+
+; bfind: the term in s_btok (r0 bytes, hash r4): r0 its record (slab << 16 | offset) or 0, r1 the slot it is in
+; or the empty one it would take, and when found r2 the record's object and r3 its offset; r24 its length and r25
+; its hash kept for bterm (a slot is one
+; load, hash | record << 32, 0 when empty; the slot slab found once, again only at a slab's end; a term of up to 8
+; bytes compared as one word). Uses r2-r5, r16-r30.
+bfind:  mov  r24, r0
+        mov  r25, r4
+        ld.32 r26, r8, 12
+        addi r26, r26, -1                  ; the slots - 1
+        and  r27, r25, r26                 ; the slot
+        ldc  r22, 4095
+        ldc  r23, 0xFFFFFFFF
+bfn_s:  li   r16, 12                       ; the slot's slab and its place in it
+        shr  r17, r27, r16
+        add  r17, r17, r17
+        addi r17, r17, 96
+        ldx.16 r17, r8, r17
+        li   r16, 16
+        shl  r28, r17, r16
+        add  r28, r28, r50
+        and  r29, r27, r22
+        li   r16, 3
+        shl  r29, r29, r16
+bfn_l:  ldx.64 r30, r28, r29               ; hash | record << 32
+        jz   r30, bfn_no
+        and  r16, r30, r23
+        eq   r16, r16, r25
+        jnz  r16, bfn_h
+bfn_n:  addi r27, r27, 1
+        and  r27, r27, r26
+        and  r16, r27, r22
+        jz   r16, bfn_s                    ; the next slab (or slot 0 again)
+        addi r29, r29, 8
+        jmp  bfn_l
+bfn_h:  li   r16, 32
+        shr  r30, r30, r16                 ; the record
+        li   r16, 16
+        shr  r17, r30, r16
+        shl  r2, r17, r16
+        add  r2, r2, r50                   ; its object
+        ldc  r16, 65535
+        and  r3, r30, r16                  ; its offset
+        addi r16, r3, 4
+        ldx.32 r16, r2, r16
+        ne   r16, r16, r24
+        jnz  r16, bfn_n                    ; another length
+        li   r16, 8
+        lt   r16, r16, r24
+        jnz  r16, bfn_c
+        addi r16, r3, 32
+        ldx.64 r16, r2, r16
+        ldd  r17, s_btok
+        ld.64 r17, r17, 0                  ; the token's first word
+        ne   r16, r16, r17
+        jnz  r16, bfn_n
+bfn_y:  mov  r0, r30
+        mov  r1, r27
+        ret
+bfn_c:  mov  r1, r2                        ; longer than a word: bcmp, its padding included (zero in both)
+        addi r2, r3, 32
+        ldd  r3, s_btok
+        li   r4, 0
+        addi r5, r24, 7
+        li   r16, -8
+        and  r5, r5, r16
+        call bcmp
+        ldc  r22, 4095
+        ldc  r23, 0xFFFFFFFF
+        jz   r0, bfn_n
+        addi r3, r2, -32                   ; bcmp keeps r1-r5
+        mov  r2, r1
+        jmp  bfn_y
+bfn_no: li   r0, 0
+        mov  r1, r27
+        ret
+
+; bterm: a new term (s_btok, r24 bytes, hash r25) put in the empty slot r1: r0 its record, or 0 when the handle is
+; full. Uses r0-r1, r16-r23, r26-r30.
+bterm:  mov  r26, r1
+        addi r27, r24, 7
+        li   r16, -8
+        and  r27, r27, r16
+        addi r27, r27, 32                  ; the record's bytes (a 32-byte head)
+        ld.32 r28, r8, 40
+        ld.32 r29, r8, 44
+        jz   r28, btm_n
+        add  r16, r29, r27
+        ldc  r17, 65528
+        le   r16, r16, r17
+        jnz  r16, btm_a
+btm_n:  ld.32 r16, r8, 84
+        ldc  r17, 4096
+        lt   r16, r16, r17
+        jz   r16, btm_no
+        call hslab
+        jz   r0, btm_no
+        mov  r28, r0
+        li   r29, 0
+        st.32 r8, r28, 40
+        ld.32 r16, r8, 84
+        add  r17, r16, r16
+        ldc  r18, 4192
+        add  r17, r17, r18
+        stx.16 r8, r28, r17
+        addi r16, r16, 1
+        st.32 r8, r16, 84
+btm_a:  add  r16, r29, r27
+        st.32 r8, r16, 44
+        li   r16, 16
+        shl  r30, r28, r16
+        or   r30, r30, r29                 ; the record
+        shl  r20, r28, r16
+        add  r20, r20, r50
+        stx.32 r20, r25, r29
+        addi r16, r29, 4
+        stx.32 r20, r24, r16
+        addi r16, r29, 16
+        li   r17, 0
+        stx.32 r20, r17, r16               ; no postings yet
+        addi r16, r29, 24
+        stx.64 r20, r17, r16               ; no last block: its postings and room 0, the last tf 0
+        addi r16, r29, 20
+        li   r17, -1
+        stx.32 r20, r17, r16               ; no last posting
+        addi r21, r29, 32
+        ldd  r22, s_btok
+        li   r23, 0
+        copy r20, r22, r24
+        li   r16, 12                       ; the slot
+        shr  r17, r26, r16
+        add  r17, r17, r17
+        addi r17, r17, 96
+        ldx.16 r17, r8, r17
+        li   r16, 16
+        shl  r18, r17, r16
+        add  r18, r18, r50
+        ldc  r16, 4095
+        and  r19, r26, r16
+        li   r16, 3
+        shl  r19, r19, r16
+        stx.32 r18, r25, r19
+        addi r19, r19, 4
+        stx.32 r18, r30, r19
+        ld.32 r16, r8, 16
+        addi r16, r16, 1
+        st.32 r8, r16, 16
+        mov  r0, r30
+        ret
+btm_no: li   r0, 0
+        ret
+
+; bgrow: the slots doubled and the terms placed again, the old slot slabs freed. r0 1, or 0 when the handle is full
+; (nothing changed). Uses r9-r14 (saved), r0, r1, r16-r24.
+bgrow:  save r8, r15
+        ld.32 r9, r8, 76                   ; the old slot slabs
+        add  r10, r9, r9
+        ldc  r16, 1024
+        lt   r17, r16, r10
+        jnz  r17, bgr_no
+        mov  r1, r10
+        host 4100                          ; ENSURE
+        jz   r0, bgr_no
+        ldd  r11, s_bslab
+        li   r12, 0
+bgr_a:  lt   r16, r12, r10
+        jz   r16, bgr_m
+        call newslab
+        add  r16, r12, r12
+        stx.16 r11, r0, r16
+        addi r12, r12, 1
+        jmp  bgr_a
+bgr_m:  ld.32 r13, r8, 12                  ; the old slots
+        add  r14, r13, r13
+        addi r14, r14, -1                  ; the new mask
+        li   r12, 0
+bgr_l:  lt   r16, r12, r13
+        jz   r16, bgr_f
+        li   r16, 12
+        shr  r17, r12, r16
+        add  r17, r17, r17
+        addi r17, r17, 96
+        ldx.16 r17, r8, r17
+        li   r16, 16
+        shl  r18, r17, r16
+        add  r18, r18, r50
+        ldc  r16, 4095
+        and  r19, r12, r16
+        li   r16, 3
+        shl  r19, r19, r16
+        addi r16, r19, 4
+        ldx.32 r20, r18, r16               ; the term
+        jz   r20, bgr_n
+        ldx.32 r21, r18, r19               ; its hash
+        and  r22, r21, r14
+bgr_p:  li   r16, 12
+        shr  r17, r22, r16
+        add  r17, r17, r17
+        ldx.16 r17, r11, r17
+        li   r16, 16
+        shl  r23, r17, r16
+        add  r23, r23, r50
+        ldc  r16, 4095
+        and  r24, r22, r16
+        li   r16, 3
+        shl  r24, r24, r16
+        addi r16, r24, 4
+        ldx.32 r17, r23, r16
+        jz   r17, bgr_put
+        addi r22, r22, 1
+        and  r22, r22, r14
+        jmp  bgr_p
+bgr_put: stx.32 r23, r21, r24
+        addi r16, r24, 4
+        stx.32 r23, r20, r16
+bgr_n:  addi r12, r12, 1
+        jmp  bgr_l
+bgr_f:  li   r12, 0
+bgr_fl: lt   r16, r12, r9
+        jz   r16, bgr_c
+        add  r16, r12, r12
+        addi r16, r16, 96
+        ldx.16 r1, r8, r16
+        call slfree
+        addi r12, r12, 1
+        jmp  bgr_fl
+bgr_c:  li   r12, 0
+bgr_cl: lt   r16, r12, r10
+        jz   r16, bgr_ok
+        add  r16, r12, r12
+        ldx.16 r17, r11, r16
+        addi r16, r16, 96
+        stx.16 r8, r17, r16
+        addi r12, r12, 1
+        jmp  bgr_cl
+bgr_ok: st.32 r8, r10, 76
+        addi r14, r14, 1
+        st.32 r8, r14, 12
+        li   r0, 1
+        ret
+bgr_no: li   r0, 0
+        ret
+
+; bblk: an empty block of class r1 (0..4): a freed one, else the next bytes of the block slab being filled (a new
+; one when they do not fit). r0 its reference, or 0 when the handle is full. Uses r0-r3, r16-r21, r23.
+bblk:   mov  r2, r1
+        li   r16, 2
+        shl  r3, r2, r16
+        addi r3, r3, 56
+        ldx.32 r23, r8, r3
+        jz   r23, bbk_n
+        mov  r1, r23
+        call hbref
+        ldx.32 r16, r0, r1
+        stx.32 r8, r16, r3
+        jmp  bbk_s
+bbk_n:  li   r16, 32
+        shl  r19, r16, r2                  ; its bytes
+        ld.32 r20, r8, 48
+        ld.32 r21, r8, 52
+        jz   r20, bbk_ns
+        add  r16, r21, r19
+        ldc  r17, 65528
+        le   r16, r16, r17
+        jnz  r16, bbk_a
+bbk_ns: ld.32 r16, r8, 88
+        ldc  r17, 26000
+        lt   r16, r16, r17
+        jz   r16, bbk_no
+        call hslab
+        jz   r0, bbk_no
+        mov  r20, r0
+        li   r21, 0
+        st.32 r8, r20, 48
+        ld.32 r16, r8, 88
+        add  r17, r16, r16
+        ldc  r18, 12384
+        add  r17, r17, r18
+        stx.16 r8, r20, r17
+        addi r16, r16, 1
+        st.32 r8, r16, 88
+bbk_a:  add  r16, r21, r19
+        st.32 r8, r16, 52
+        li   r16, 16
+        shl  r23, r20, r16
+        or   r23, r23, r21
+        mov  r1, r23
+        call hbref
+bbk_s:  li   r16, 0
+        stx.32 r0, r16, r1                 ; no next
+        li   r16, 16
+        shl  r16, r2, r16                  ; the class, no postings
+        addi r17, r1, 4
+        stx.32 r0, r16, r17
+        mov  r0, r23
+        ret
+bbk_no: li   r0, 0
+        ret
+
+; bbfree: block r1 onto the freed list of its class. Uses r0, r1, r16-r19.
+bbfree: mov  r19, r1
+        call hbref
+        addi r16, r1, 6
+        ldx.16 r17, r0, r16
+        li   r16, 2
+        shl  r17, r17, r16
+        addi r17, r17, 56
+        ldx.32 r18, r8, r17
+        stx.32 r0, r18, r1
+        stx.32 r8, r19, r17
+        ret
+
+; badd: 0.9.0's bm25_add of row r1 with the string cell r2 (0: the empty string): dl_cap and dl_high grown, each
+; token of the first 1,024 posted, dl[row] = their count, num_active and total_tokens up. r0 1, or 0 when the
+; handle is full (the caller drops the index). Uses r9-r15 (saved), r0-r5, r16-r32.
+badd:   save r9, r15
+        mov  r9, r1
+        mov  r12, r2
+        call bensure
+        jz   r0, bad_no
+        ld.32 r16, r8, 24
+        lt   r17, r9, r16
+        jnz  r17, bad_h
+        addi r16, r9, 1
+        st.32 r8, r16, 24                  ; dl_high
+bad_h:  mov  r1, r12
+        call cbytes
+        mov  r13, r0
+        mov  r14, r1
+        add  r15, r1, r2
+        li   r12, 0                        ; the tokens
+bad_l:  ldc  r16, 1024
+        lt   r17, r12, r16
+        jz   r17, bad_e
+        mov  r1, r13
+        mov  r2, r14
+        mov  r3, r15
+        call btok
+        jz   r0, bad_e
+        mov  r14, r2
+        addi r12, r12, 1
+        mov  r31, r0
+        mov  r32, r4
+        call bfind
+        jnz  r0, bad_t
+        ld.32 r16, r8, 16                  ; a new term: the slots doubled first past 3/4
+        addi r16, r16, 1
+        li   r17, 2
+        shl  r16, r16, r17
+        ld.32 r17, r8, 12
+        li   r18, 3
+        mul  r17, r17, r18
+        le   r16, r16, r17
+        jnz  r16, bad_n
+        call bgrow
+        jz   r0, bad_no
+        mov  r0, r31
+        mov  r4, r32
+        call bfind
+bad_n:  call bterm
+        jz   r0, bad_no
+        mov  r1, r0
+        call hbref
+        mov  r2, r0
+        mov  r3, r1
+bad_t:  mov  r10, r2                       ; the record (bfind gives its object and offset)
+        mov  r11, r3
+; The posting (0.9.0's bpush), in this loop since 1.1.0: row r9 in the term whose record is object r10 at r11,
+; the last posting's tf one more when it is row r9's (the token seen before in this document, or posting_push's
+; guard), else (r9, 1) appended, in a new block of the next class when the last is full. The record holds the last
+; posting's row and tf and the last block's postings and room, read and written as two words (+16 and
+; +24), so neither path reads the block. Then the next token, or bad_no when the handle is full.
+bad_p:  addi r20, r11, 16
+        ldx.64 r21, r10, r20               ; its postings | the last posting's row << 32
+        addi r22, r11, 24
+        ldx.64 r23, r10, r22               ; the last block's postings | its room << 16 | the last tf << 32
+        li   r16, 32
+        shr  r17, r21, r16
+        ne   r17, r17, r9
+        jnz  r17, bpu_a
+        li   r17, 1                        ; the same row: its tf one more
+        shl  r17, r17, r16
+        add  r23, r23, r17
+        stx.64 r10, r23, r22
+        addi r16, r11, 12
+        ldx.32 r1, r10, r16                ; the last block
+        li   r16, 16
+        shr  r17, r1, r16
+        shl  r0, r17, r16
+        add  r0, r0, r50
+        ldc  r16, 65535
+        and  r1, r1, r16
+        and  r2, r23, r16                  ; its postings: the last at +8n, its tf 4 past that
+        li   r17, 3
+        shl  r2, r2, r17
+        add  r2, r2, r1
+        addi r2, r2, 4
+        li   r16, 32
+        shr  r17, r23, r16
+        stx.32 r0, r17, r2
+        jmp  bad_l
+bpu_a:  ldc  r16, 65535
+        and  r2, r23, r16                  ; the last block's postings
+        li   r17, 16
+        shr  r3, r23, r17
+        and  r3, r3, r16                   ; its room (0: no block)
+        lt   r17, r2, r3
+        jz   r17, bpu_f
+        addi r16, r11, 12
+        ldx.32 r1, r10, r16
+        li   r16, 16
+        shr  r17, r1, r16
+        shl  r0, r17, r16
+        add  r0, r0, r50
+        ldc  r16, 65535
+        and  r1, r1, r16
+bpu_p:  li   r17, 3                        ; block r0 at r1, r2 postings, room r3: (r9, 1) appended
+        shl  r16, r2, r17
+        add  r16, r16, r1
+        addi r16, r16, 8
+        li   r17, 1
+        li   r18, 32
+        shl  r17, r17, r18
+        or   r19, r17, r9
+        stx.64 r0, r19, r16
+        addi r2, r2, 1
+        addi r16, r1, 4
+        stx.16 r0, r2, r16                 ; the block's postings
+        li   r16, 16
+        shl  r19, r3, r16
+        or   r19, r19, r2
+        or   r19, r19, r17
+        addi r16, r11, 24
+        stx.64 r10, r19, r16               ; the record's: postings, room, tf 1
+        ldc  r16, 0xFFFFFFFF
+        and  r21, r21, r16
+        addi r21, r21, 1                   ; one more posting
+        shl  r19, r9, r18
+        or   r21, r21, r19                 ; and its row the last
+        addi r16, r11, 16
+        stx.64 r10, r21, r16
+        jmp  bad_l
+bpu_f:  addi r16, r11, 12                  ; full, or no block yet: a new one
+        ldx.32 r1, r10, r16
+        jz   r1, bpu_0
+        call hbref
+        mov  r4, r0
+        mov  r5, r1
+        addi r16, r1, 6
+        ldx.16 r1, r0, r16                 ; the last block's class
+        addi r1, r1, 1
+        li   r16, 4
+        le   r17, r1, r16
+        jnz  r17, bpu_c
+        li   r1, 4
+bpu_c:  call bjblk                         ; bblk, the block left given its pairs (bseal.tasm)
+        jz   r0, bad_no
+        stx.32 r4, r0, r5                  ; after the old last block
+bpu_l:  addi r16, r11, 12
+        stx.32 r10, r0, r16                ; the term's last block
+        li   r16, 4                        ; its room: (4 << class) - 1 (bblk keeps the class in r2)
+        shl  r3, r16, r2
+        addi r3, r3, -1
+        mov  r1, r0
+        call bjhb                          ; hbref, a room of 61 in the largest class
+        li   r2, 0
+        addi r16, r11, 16
+        ldx.64 r21, r10, r16               ; bblk used r21
+        jmp  bpu_p
+bpu_0:  li   r1, 0
+        call bblk
+        jz   r0, bad_no
+        addi r16, r11, 8
+        stx.32 r10, r0, r16                ; its first
+        jmp  bpu_l
+bad_e:  mov  r1, r9
+        call bdlc
+        stx.32 r0, r12, r1
+        ld.32 r16, r8, 28
+        addi r16, r16, 1
+        st.32 r8, r16, 28
+        ld.64 r16, r8, 32
+        add  r16, r16, r12
+        st.64 r8, r16, 32
+        li   r0, 1
+        ret
+bad_no: li   r0, 0
+        ret
+
+.data s_btok
+.zero 72
+.data s_bslab
+.zero 2048
+.data s_bq
+.zero 1024
+.data s_bcls
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 0, 0, 0, 0, 0, 0
+.byte 0, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111
+.byte 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 0, 0, 0, 0, 0
+.byte 0, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111
+.byte 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0

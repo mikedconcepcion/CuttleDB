@@ -1,0 +1,497 @@
+; ---- HNSW: 0.9.0's graph in the handle's store ---------------------------
+; A column's index is its +372: the slab of the index's root (0: none). The root:
+;   +0 u32 col_idx   +4 M   +8 M_max0   +12 ef_construction   +16 seed   +20 num_nodes   +24 capacity   +28 dim
+;   +32 i32 entry_point   +36 i32 top_level   +40 u64 the random state   +48 u32 a record's bytes   +52 records a slab
+;   +56 i32 the spare after the level-0 lists   +60 u32 node slabs   +64 u32 the block slab being
+;   filled (0 none)   +68 u32 its bytes used   +72 u32 block slabs   +80 u32 x 128 the freed blocks of each level
+;   +592 u16 x 24,000 the node slabs   +48,592 u16 x 8,000 the block slabs
+; Node n's record is n mod k in node slab n / k (k = 65,528 / its bytes): +0 i8 level, +1 u8 tombstone, +2 i8 the
+; level-0 count, +4 binary32 its norm, +8 u32 its block (slab << 16 | offset; 0 none), +12 i32 x M_max0 its level-0
+; list. The lists are 0.9.0's flat arrays: one entry past a node's level-0 list is the next node's first, and past
+; the last node's, the spare. A block (a node with a level L >= 1): +0 u32 L, +4 i32 x (L x M + 1) the lists of
+; levels 1..L, each M entries, and one spare after them; then u8 x L the counts.
+; While an HNSW operation runs: r58 the line's scratch (hctx), r59 the root, r60 the column's base, r61 the visit
+; mark (hsef). Entry points save r8-r61; the helpers keep r8-r15 and r58-r61.
+; The scratch (+80 of r51, made at the first use in a line), offsets:
+;   +0 cells a chunk  +8 dim  +16 the column's chunk directory  +24 rows  +32 M  +40 M_max0  +48 ef_construction
+;   +56 capacity  +64 a record's bytes  +72 records a slab  +80 Q1, the query (65,528 B)  +88 its norm (binary32)
+;   +104 1 when the engine's memory ran out  +112 IDS u32 x 256  +120 DST u64 x 256  +128 CV u64 x 256 (unused
+;   hscore runs vdot a row)  +136 KEYS u64 x 256  +144 unused  +152 the candidates' heap (a directory of 1,024 chunks of 4,096 u64)  +160 its
+;   size  +168 the results' heap  +176 its size  +184 the visit marks (1,024 chunks of 8,192 u32)  +192 CA, the
+;   search's output (as the heaps)  +200 a junk chunk  +208 LB u32 x 256  +216 Q2 (65,528 B)  +224 PK u64 x 256
+;   +232 NB u32 x 256  +240 the last visit mark  +248 PK's directory  +256 512 bytes of -1  +264 hload's nodes
+;   a read  +272 hins's M_use, hload's count  +280 hins's neighbour, hload's block  +288 the batch's store (its:
+;   a directory as the heaps')  +296 its entries per node  +304 the batch's entry point  +312 its top level  +320 0,
+;   or 1 when the host's workers searched the batch, 2 on a worker (stage 2)
+; An entry is 8 bytes: bits 32-63 the score's key (0 for a NaN, else the binary32 bits with the sign flipped when
+; positive or every bit flipped when negative, -0 keyed as +0: unsigned order is '>'), bit 31 set for -0, bits 0-30
+; the row (0x7FFFFFFF for -1). A NaN key compares false both ways, as 0.9.0's float compares do.
+
+; hctx: r58 the line's HNSW scratch, made at its first use; r0 1, or 0 when the engine's memory is out.
+; Uses r0-r2, r16-r19.
+hctx:   ld.64 r58, r51, 80
+        jnz  r58, hx_ok
+        li   r1, 328
+        call galloc
+        jz   r0, hx_no
+        mov  r18, r0
+        li   r19, 0                        ; the buffers, in hx_sz's order: bytes, offset
+hx_lp:  li   r16, 3
+        shl  r16, r19, r16
+        ldd  r17, hx_sz
+        ldx.32 r1, r17, r16
+        jz   r1, hx_m
+        addi r16, r16, 4
+        ldx.32 r2, r17, r16                ; its offset (galloc keeps r2)
+        call galloc
+        jz   r0, hx_no
+        stx.64 r18, r0, r2
+        addi r19, r19, 1
+        jmp  hx_lp
+hx_m:   ld.64 r16, r18, 224
+        ld.64 r17, r18, 248
+        st.64 r17, r16, 0                  ; PK's directory: PK alone
+        ld.64 r0, r18, 256
+        li   r16, 0
+        li   r17, -1
+hx_m1:  stx.64 r0, r17, r16
+        addi r16, r16, 8
+        li   r1, 512
+        lt   r1, r16, r1
+        jnz  r1, hx_m1
+        mov  r58, r18
+        st.64 r51, r58, 80
+hx_ok:  li   r0, 1
+        ret
+hx_no:  li   r58, 0
+        li   r0, 0
+        ret
+
+; hset: the index whose root is slab r2, on the column at base r1 of the table r47, made current (r59, r60) and
+; its numbers copied to the scratch. Uses r0-r2, r16, r17.
+hset:   mov  r60, r1
+        addi r16, r60, 100
+        ldx.32 r17, r47, r16
+        st.64 r58, r17, 0
+        addi r16, r60, 72
+        ldx.32 r17, r47, r16
+        st.64 r58, r17, 8
+        addi r16, r60, 84
+        ldx.32 r1, r47, r16
+        call slab
+        st.64 r58, r0, 16
+        ld.32 r17, r47, 4
+        st.64 r58, r17, 24
+        mov  r1, r2
+; hsetr: the index whose root is slab r1 made current (r59), its own numbers copied to the scratch. Uses r0, r1,
+; r16, r17.
+hsetr:  call slab
+        mov  r59, r0
+        ld.32 r17, r59, 4
+        st.64 r58, r17, 32
+        ld.32 r17, r59, 8
+        st.64 r58, r17, 40
+        ld.32 r17, r59, 12
+        st.64 r58, r17, 48
+        ld.32 r17, r59, 24
+        st.64 r58, r17, 56
+        ld.32 r17, r59, 48
+        st.64 r58, r17, 64
+        ld.32 r17, r59, 52
+        st.64 r58, r17, 72
+        li   r17, 0
+        st.64 r58, r17, 104
+        ret
+
+; hrec: node r1's record: r0 its slab's object, r1 its offset. Uses r16, r17.
+hrec:   ld.64 r16, r58, 72
+        div  r17, r1, r16
+        mod  r1, r1, r16
+        ld.64 r16, r58, 64
+        mul  r1, r1, r16
+        add  r17, r17, r17
+        addi r17, r17, 592
+        ldx.16 r16, r59, r17
+        li   r17, 16
+        shl  r0, r16, r17
+        add  r0, r0, r50
+        ret
+
+; hbref: the block r1 (slab << 16 | offset): r0 its slab's object, r1 its offset. Uses r16, r17.
+hbref:  li   r16, 16
+        shr  r17, r1, r16
+        shl  r0, r17, r16
+        add  r0, r0, r50
+        ldc  r16, 65535
+        and  r1, r1, r16
+        ret
+
+; hslab: r0 a fresh slab's number, zero, or 0 when the handle is full. Uses r0, r1, r16, r17.
+hslab:  li   r1, 1
+        host 4100                          ; ENSURE
+        jz   r0, hs0
+        call newslab
+hs0:    ret
+
+; hroot: r0 a new root's slab for column r1 of the table r47 (M r2, ef_construction r3), empty (capacity 0), made
+; current (hset) with its records' size; or 0 when the handle is full. Uses r0-r7, r16-r18.
+hroot:  mov  r4, r1
+        mov  r5, r2
+        mov  r6, r3
+        call hslab
+        jz   r0, hr0
+        mov  r7, r0
+        mov  r1, r0
+        call slab
+        mov  r18, r0
+        st.32 r18, r4, 0                   ; col_idx
+        st.32 r18, r5, 4
+        add  r16, r5, r5
+        st.32 r18, r16, 8                  ; M_max0 = 2 M
+        st.32 r18, r6, 12
+        li   r17, 42
+        st.32 r18, r17, 16                 ; the seed, always 42
+        st.64 r18, r17, 40                 ; the random state starts at the seed
+        mov  r1, r4
+        call colbase
+        addi r17, r0, 72
+        ldx.32 r17, r47, r17
+        st.32 r18, r17, 28                 ; dim
+        li   r17, -1
+        st.32 r18, r17, 32
+        st.32 r18, r17, 36
+        st.32 r18, r17, 56
+        ld.32 r16, r18, 8
+        li   r17, 2
+        shl  r16, r16, r17
+        addi r16, r16, 12
+        st.32 r18, r16, 48                 ; a record: 12 + 4 M_max0 bytes
+        ldc  r17, 65528
+        div  r17, r17, r16
+        st.32 r18, r17, 52
+        mov  r1, r4
+        call colbase
+        mov  r1, r0
+        mov  r2, r7
+        call hset
+        mov  r0, r7
+hr0:    ret
+
+; hgrow: records [capacity, r1) made empty (new node slabs as needed): level, tombstone, count and norm 0, no block,
+; every level-0 entry -1; the spare -1; capacity r1. r0 1, or 0 when the handle is full. Uses r8-r11 (saved), r0,
+; r1, r16, r17, r30-r34.
+hgrow:  save r8, r11
+        mov  r8, r1
+        ld.64 r9, r58, 72
+        add  r10, r8, r9
+        addi r10, r10, -1
+        div  r10, r10, r9                  ; node slabs needed
+        ldc  r16, 24000
+        lt   r17, r16, r10
+        jnz  r17, hg_no
+hg_sl:  ld.32 r11, r59, 60
+        lt   r16, r11, r10
+        jz   r16, hg_in
+        call hslab
+        jz   r0, hg_no
+        add  r16, r11, r11
+        addi r16, r16, 592
+        stx.16 r59, r0, r16
+        addi r11, r11, 1
+        st.32 r59, r11, 60
+        jmp  hg_sl
+hg_in:  ld.32 r11, r59, 24
+hg_il:  lt   r16, r11, r8
+        jz   r16, hg_dn
+        mov  r1, r11
+        call hrec
+        li   r16, 0
+        stx.64 r0, r16, r1
+        addi r17, r1, 8
+        stx.32 r0, r16, r17
+        mov  r30, r0
+        addi r31, r1, 12
+        ld.64 r32, r58, 256
+        li   r33, 0
+        ld.64 r34, r58, 40
+        li   r16, 2
+        shl  r34, r34, r16
+        copy r30, r32, r34
+        addi r11, r11, 1
+        jmp  hg_il
+hg_dn:  st.32 r59, r8, 24
+        st.64 r58, r8, 56
+        li   r16, -1
+        st.32 r59, r16, 56
+        li   r0, 1
+        ret
+hg_no:  li   r0, 0
+        ret
+
+; hgrowto: 0.9.0's hnsw_grow_to(r1): when r1 is past the capacity, the capacity (16 if 0) doubled until it holds
+; r1. r0 1, or 0 when the handle is full. Uses as hgrow.
+hgrowto: ld.64 r16, r58, 56
+        lt   r17, r16, r1
+        jz   r17, hgt_ok
+        jnz  r16, hgt_d
+        li   r16, 16
+hgt_d:  lt   r17, r16, r1
+        jz   r17, hgt_g
+        add  r16, r16, r16
+        jmp  hgt_d
+hgt_g:  mov  r1, r16
+        jmp  hgrow
+hgt_ok: li   r0, 1
+        ret
+
+; hdestroy: every slab of the index whose root is slab r1 back to the store, the root last. Uses r8-r10 (saved),
+; r0-r2, r16, r17, r20-r24.
+hdestroy: save r8, r10
+        mov  r8, r1
+        call slab
+        mov  r9, r0
+        li   r10, 0
+hd_n:   ld.32 r16, r9, 60
+        lt   r17, r10, r16
+        jz   r17, hd_b
+        add  r16, r10, r10
+        addi r16, r16, 592
+        ldx.16 r1, r9, r16
+        call slfree
+        addi r10, r10, 1
+        jmp  hd_n
+hd_b:   li   r10, 0
+hd_bl:  ld.32 r16, r9, 72
+        lt   r17, r10, r16
+        jz   r17, hd_r
+        add  r16, r10, r10
+        ldc  r17, 48592
+        add  r16, r16, r17
+        ldx.16 r1, r9, r16
+        call slfree
+        addi r10, r10, 1
+        jmp  hd_bl
+hd_r:   mov  r1, r8
+        call slfree
+        ret
+
+; hbnew: r0 a block for level r1 (its lists -1, its counts 0): a freed one of that level, else the next bytes of
+; the block slab (a new one when they do not fit); 0 when the handle is full. Uses r8-r11 (saved), r0, r1, r16-r22.
+hbnew:  save r8, r11
+        mov  r8, r1
+        ld.64 r16, r58, 32
+        mul  r9, r8, r16
+        addi r9, r9, 1                     ; ints: L x M + 1
+        li   r16, 2
+        shl  r10, r9, r16
+        addi r10, r10, 4
+        add  r10, r10, r8
+        addi r10, r10, 3
+        li   r16, -4
+        and  r10, r10, r16                 ; bytes
+        li   r16, 2
+        shl  r16, r8, r16
+        addi r16, r16, 80
+        ldx.32 r11, r59, r16
+        jz   r11, hb_bump
+        mov  r20, r16
+        mov  r1, r11
+        call hbref
+        ldx.32 r17, r0, r1
+        stx.32 r59, r17, r20               ; the level's freed list loses its first
+        jmp  hb_init
+hb_bump: ld.32 r16, r59, 64
+        jz   r16, hb_ns
+        ld.32 r17, r59, 68
+        add  r18, r17, r10
+        ldc  r19, 65528
+        lt   r19, r19, r18
+        jnz  r19, hb_ns
+        li   r19, 16
+        shl  r11, r16, r19
+        or   r11, r11, r17
+        st.32 r59, r18, 68
+        jmp  hb_init
+hb_ns:  ld.32 r16, r59, 72
+        ldc  r17, 8000
+        lt   r17, r16, r17
+        jz   r17, hb_no
+        call hslab
+        jz   r0, hb_no
+        ld.32 r16, r59, 72
+        add  r17, r16, r16
+        ldc  r18, 48592
+        add  r17, r17, r18
+        stx.16 r59, r0, r17
+        addi r16, r16, 1
+        st.32 r59, r16, 72
+        st.32 r59, r0, 64
+        li   r16, 0
+        st.32 r59, r16, 68
+        jmp  hb_bump
+hb_init: mov r1, r11
+        call hbref
+        stx.32 r0, r8, r1                  ; +0 L
+        addi r20, r1, 4
+        li   r21, 0
+        li   r22, -1
+hb_f:   lt   r16, r21, r9
+        jz   r16, hb_c
+        stx.32 r0, r22, r20
+        addi r20, r20, 4
+        addi r21, r21, 1
+        jmp  hb_f
+hb_c:   li   r21, 0
+        li   r22, 0
+hb_cl:  lt   r16, r21, r8
+        jz   r16, hb_ok
+        stx.8 r0, r22, r20
+        addi r20, r20, 1
+        addi r21, r21, 1
+        jmp  hb_cl
+hb_ok:  mov  r0, r11
+        ret
+hb_no:  li   r0, 0
+        ret
+
+; hbfree: the block r1 onto the freed list of its level. Uses r0, r1, r16-r19.
+hbfree: mov  r18, r1
+        call hbref
+        ldx.32 r19, r0, r1                 ; L
+        li   r16, 2
+        shl  r16, r19, r16
+        addi r16, r16, 80
+        ldx.32 r17, r59, r16
+        stx.32 r0, r17, r1
+        stx.32 r59, r18, r16
+        ret
+
+; hscrub: 0.9.0's slot_scrub(r1): its block freed, level, count and tombstone 0. Uses r0-r3, r16-r19.
+hscrub: li   r16, 0
+        lt   r17, r1, r16
+        jnz  r17, hsc_e
+        ld.64 r16, r58, 56
+        lt   r17, r1, r16
+        jz   r17, hsc_e
+        call hrec
+        mov  r2, r0
+        mov  r3, r1
+        addi r16, r3, 8
+        ldx.32 r1, r2, r16
+        jz   r1, hsc_z
+        li   r17, 0
+        stx.32 r2, r17, r16
+        call hbfree
+hsc_z:  li   r16, 0
+        stx.8 r2, r16, r3                  ; level
+        addi r17, r3, 1
+        stx.8 r2, r16, r17                 ; tombstone
+        addi r17, r3, 2
+        stx.8 r2, r16, r17                 ; count
+hsc_e:  ret
+
+; hentry: 0.9.0's rebuild_entry_point: the first live node of the highest level (strictly), else -1 and -1. r0 0,
+; or -1 when none. Uses r0-r5, r16, r17.
+hentry: li   r2, -1
+        li   r3, -1
+        li   r4, 0
+he_lp:  ld.64 r16, r58, 56
+        lt   r17, r4, r16
+        jz   r17, he_dn
+        mov  r1, r4
+        call hrec
+        addi r16, r1, 1
+        ldx.8 r16, r0, r16
+        jnz  r16, he_nx
+        ldx.8 r5, r0, r1
+        lt   r17, r3, r5
+        jz   r17, he_nx
+        mov  r2, r4
+        mov  r3, r5
+he_nx:  addi r4, r4, 1
+        jmp  he_lp
+he_dn:  st.32 r59, r2, 32
+        st.32 r59, r3, 36
+        li   r0, 0
+        li   r16, 0
+        lt   r17, r2, r16
+        jz   r17, he_r
+        li   r0, -1
+he_r:   ret
+
+; htomb: node r1 tombstoned, num_nodes one less (if above 0), unless it was already. Uses r0, r1, r16, r17.
+htomb:  call hrec
+        addi r16, r1, 1
+        ldx.8 r17, r0, r16
+        jnz  r17, ht_r
+        li   r17, 1
+        stx.8 r0, r17, r16
+        ld.32 r16, r59, 20
+        jz   r16, ht_r
+        addi r16, r16, -1
+        st.32 r59, r16, 20
+ht_r:   ret
+
+; hadd1: 0.9.0's hnsw_add(r1): the capacity grown to hold it, the slot scrubbed if tombstoned, then inserted. r0 0,
+; or -1 when it does not fit. Uses r8 (saved), r0-r7, r16-r37.
+hadd1:  save r8, r8
+        mov  r8, r1
+        addi r1, r1, 1
+        call hgrowto
+        jz   r0, ha1_no
+        mov  r1, r8
+        call hrec
+        addi r16, r1, 1
+        ldx.8 r16, r0, r16
+        jz   r16, ha1_in
+        mov  r1, r8
+        call hscrub
+ha1_in: mov  r1, r8
+        call hins
+        ret
+ha1_no: li   r0, -1
+        ret
+
+; hremove: 0.9.0's hnsw_remove(r1 deleted, r2 the last row): both tombstoned, the entry rebuilt if it was either,
+; then the row now in the deleted slot added again. r0 0, or -1 (the index is then dropped). Uses r8, r9 (saved),
+; r0-r7, r16-r37.
+hremove: save r8, r9
+        mov  r8, r1
+        mov  r9, r2
+        li   r16, 0
+        lt   r17, r8, r16
+        jnz  r17, hm_no
+        lt   r17, r9, r16
+        jnz  r17, hm_no
+        ld.64 r16, r58, 56
+        lt   r17, r8, r16
+        jz   r17, hm_no
+        lt   r17, r9, r16
+        jz   r17, hm_no
+        mov  r1, r8
+        call htomb
+        eq   r16, r8, r9
+        jz   r16, hm_mv
+        ld.32 r16, r59, 32
+        eq   r17, r16, r8
+        jz   r17, hm_ok
+        call hentry
+hm_ok:  li   r0, 0
+        ret
+hm_mv:  mov  r1, r9
+        call htomb
+        ld.32 r16, r59, 32
+        eq   r17, r16, r8
+        eq   r18, r16, r9
+        or   r17, r17, r18
+        jz   r17, hm_add
+        call hentry                        ; none: -1 and -1 already
+hm_add: mov  r1, r8
+        call hadd1
+        ret
+hm_no:  li   r0, -1
+        ret
+
+.data hx_sz                                ; hctx's buffers: bytes, then the offset in the scratch
+.i32 65528, 80, 65528, 216, 1024, 112, 1024, 208, 1024, 232, 2048, 120, 2048, 128, 2048, 136, 2048, 224
+.i32 64, 144, 8192, 152, 8192, 168, 8192, 184, 8192, 192, 32768, 200, 512, 256, 8, 248, 8192, 288, 8192, 296, 0, 0

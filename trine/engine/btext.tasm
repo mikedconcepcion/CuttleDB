@@ -1,0 +1,744 @@
+; ---- BM25: remove, build and search; the index is bm25.tasm's -------------
+
+; bdead: row r1 (below dl_cap) tombstoned, its length out of the totals when it was live. Uses r0, r1, r16-r18.
+bdead:  call bdlc
+        ldx.32 r18, r0, r1
+        li   r16, 0
+        lt   r17, r18, r16
+        jnz  r17, bdd_t
+        ld.64 r16, r8, 32
+        sub  r16, r16, r18
+        st.64 r8, r16, 32
+        ld.32 r16, r8, 28
+        addi r16, r16, -1
+        st.32 r8, r16, 28
+bdd_t:  li   r16, -1
+        stx.32 r0, r16, r1
+        ret
+
+; bpurge: every posting of row r1 and of row r2 (r2 may be r1, or -1) out of every term, the others in their
+; order (0.9.0's purge_row_postings, both rows in one pass); emptied blocks freed. Uses r9-r15 (saved), r0, r1,
+; r16-r19, r24-r37.
+bpurge: save r8, r15
+        mov  r24, r1
+        mov  r25, r2
+        li   r9, 0
+bpg_s:  ld.32 r16, r8, 84
+        lt   r17, r9, r16
+        jz   r17, bpg_r
+        add  r16, r9, r9
+        ldc  r17, 4192
+        add  r16, r16, r17
+        ldx.16 r16, r8, r16
+        li   r17, 16
+        shl  r10, r16, r17
+        add  r10, r10, r50                 ; the term slab
+        li   r11, 0
+bpg_t:  addi r16, r11, 32
+        ldc  r17, 65528
+        lt   r17, r17, r16
+        jnz  r17, bpg_n
+        addi r16, r11, 4
+        ldx.32 r12, r10, r16
+        jz   r12, bpg_n                    ; the slab's records end
+        call bupone                        ; Each posting out of its own block (bseal.tasm)
+        addi r12, r12, 7
+        li   r16, -8
+        and  r12, r12, r16
+        add  r11, r11, r12
+        addi r11, r11, 32                  ; the record's head
+        jmp  bpg_t
+bpg_n:  addi r9, r9, 1
+        jmp  bpg_s
+bpg_r:  ret
+; bpone: the term at r10 + r11 without rows r24 and r25: a read and a write place walk its blocks; the write
+; place's block ends the list. Uses r13-r15, r0, r1, r16-r19, r26-r37.
+bpone:  addi r16, r11, 8
+        ldx.32 r26, r10, r16               ; the first block
+        jz   r26, bpo_r
+        mov  r27, r26                      ; the block read next
+        mov  r1, r26
+        call hbref
+        mov  r28, r0                       ; the write block: its object, offset, reference
+        mov  r29, r1
+        mov  r30, r26
+        li   r31, 0                        ; postings written in it
+        li   r37, 0                        ; in all
+        addi r16, r29, 6
+        ldx.16 r16, r28, r16
+        li   r17, 4
+        shl  r32, r17, r16
+        addi r32, r32, -1                  ; its room
+bpo_b:  jz   r27, bpo_e
+        mov  r1, r27
+        call hbref
+        mov  r33, r0
+        mov  r34, r1
+        addi r16, r34, 4
+        ldx.16 r35, r33, r16
+        ldx.32 r27, r33, r34               ; its next (no write touches it)
+        li   r36, 0
+bpo_p:  lt   r16, r36, r35
+        jz   r16, bpo_b
+        li   r16, 3
+        shl  r16, r36, r16
+        add  r16, r16, r34
+        addi r16, r16, 8
+        ldx.64 r13, r33, r16
+        addi r36, r36, 1
+        ldc  r17, 0xFFFFFFFF
+        and  r14, r13, r17
+        eq   r16, r14, r24
+        jnz  r16, bpo_p
+        eq   r16, r14, r25
+        jnz  r16, bpo_p
+        lt   r16, r31, r32
+        jnz  r16, bpo_w
+        addi r16, r29, 4                   ; the write block is full: on to its next
+        stx.16 r28, r31, r16
+        ldx.32 r30, r28, r29
+        mov  r1, r30
+        call hbref
+        mov  r28, r0
+        mov  r29, r1
+        addi r16, r29, 6
+        ldx.16 r16, r28, r16
+        li   r17, 4
+        shl  r32, r17, r16
+        addi r32, r32, -1
+        li   r31, 0
+bpo_w:  li   r16, 3
+        shl  r16, r31, r16
+        add  r16, r16, r29
+        addi r16, r16, 8
+        stx.64 r28, r13, r16
+        mov  r15, r13                      ; the last posting kept
+        addi r31, r31, 1
+        addi r37, r37, 1
+        jmp  bpo_p
+bpo_e:  jnz  r37, bpo_k
+        mov  r1, r26                       ; nothing left: every block freed
+        call bpofr
+        li   r16, 0
+        addi r17, r11, 8
+        stx.32 r10, r16, r17
+        addi r17, r11, 12
+        stx.32 r10, r16, r17
+        addi r17, r11, 16                  ; its postings: none
+        stx.32 r10, r16, r17
+        addi r17, r11, 24                  ; no last block, no last tf
+        stx.64 r10, r16, r17
+        li   r16, -1
+        addi r17, r11, 20
+        stx.32 r10, r16, r17
+        ret
+bpo_k:  addi r16, r29, 4
+        stx.16 r28, r31, r16
+        ldx.32 r1, r28, r29
+        li   r16, 0
+        stx.32 r28, r16, r29
+        addi r17, r11, 12
+        stx.32 r10, r30, r17
+        addi r17, r11, 16                  ; its postings: those kept
+        stx.32 r10, r37, r17
+        addi r17, r11, 24                  ; the write block is the last: its postings and room
+        stx.16 r10, r31, r17
+        addi r17, r11, 26
+        stx.16 r10, r32, r17
+        ldc  r16, 0xFFFFFFFF               ; and the last posting kept: its row and tf
+        and  r17, r15, r16
+        addi r16, r11, 20
+        stx.32 r10, r17, r16
+        li   r16, 32
+        shr  r17, r15, r16
+        addi r16, r11, 28
+        stx.32 r10, r17, r16
+        call bpofr
+bpo_r:  ret
+; bpofr: the blocks from r1 on freed. Uses r0, r1, r14, r15, r16-r19.
+bpofr:  jz   r1, bpf_r
+        mov  r15, r1
+        call hbref
+        ldx.32 r14, r0, r1
+        mov  r1, r15
+        call bbfree
+        mov  r1, r14
+        jmp  bpofr
+bpf_r:  ret
+
+; bremove: 0.9.0's bm25_remove(r1 deleted, r2 the last row), after the swap, before the rows go down: the deleted
+; row (and the last, moved) tombstoned and purged, then the deleted slot re-added with the cell now there. r0 1, or
+; 0 when the re-add ran out of the handle (the caller drops the index). Uses r9-r15 (saved), r0-r5, r16-r37.
+bremove: save r9, r15
+        mov  r9, r1
+        mov  r10, r2
+        li   r16, 0
+        lt   r17, r9, r16
+        jnz  r17, brm_ok
+        ld.32 r16, r8, 20
+        lt   r17, r9, r16
+        jz   r17, brm_ok
+        mov  r1, r9
+        call bdead
+        li   r11, -1
+        eq   r16, r10, r9
+        jnz  r16, brm_p
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, brm_p
+        ld.32 r16, r8, 20
+        lt   r17, r10, r16
+        jz   r17, brm_p
+        mov  r1, r10
+        call bdead
+        mov  r11, r10
+brm_p:  mov  r1, r9
+        mov  r2, r11
+        call bpurge
+        eq   r16, r10, r9
+        jnz  r16, brm_ok                   ; a tail delete: the slot stays tombstoned
+        mov  r1, r9
+        call bdlc
+        li   r16, 0
+        stx.32 r0, r16, r1
+        ld.32 r1, r8, 0
+        call colbase
+        mov  r1, r0
+        mov  r2, r9
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r9
+        call badd
+        jnz  r0, brm_ok
+        mov  r1, r9
+        call bdlc
+        li   r16, -1
+        stx.32 r0, r16, r1
+        li   r0, 0
+        ret
+brm_ok: li   r0, 1
+        ret
+
+; bbuild: 0.9.0's bm25_build on the string column r1 of the table r47 (k1 r2, b r3): a new root, then each row
+; added in order. r0 its root's slab, or 0 when the handle ran out (nothing kept). Uses r8-r12 (saved), r0-r7,
+; r16-r37.
+bbuild: save r8, r12
+        mov  r10, r1
+        call broot
+        jz   r0, bbu_r
+        mov  r11, r0
+        mov  r1, r11
+        call slab
+        mov  r8, r0
+        mov  r1, r10
+        call colbase
+        mov  r12, r0
+        li   r9, 0
+bbu_l:  ld.32 r16, r47, 4
+        lt   r17, r9, r16
+        jz   r17, bbu_ok
+        mov  r1, r12
+        mov  r2, r9
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r9
+        call badd
+        jz   r0, bbu_d
+        addi r9, r9, 1
+        jmp  bbu_l
+bbu_ok: mov  r0, r11
+        ret
+bbu_d:  mov  r1, r11
+        call bdestroy
+        li   r0, 0
+bbu_r:  ret
+
+; bsrch: bm25_search, k r4, of the bytes [r2, r3) of object r1 (its first 256 tokens) in the index whose root
+; object is r8: r0 the hits shown (at most k), best first, in the chunked array r57 as KNN's entries (the key << 32
+; | the row; the key a positive binary32's bits with the sign set). 0.9.0's, with 1.1.0's two rules: the unique
+; query terms in first-seen order each add idf x w, w = tf (k1 + 1) / (tf + (A + B dl)), to their rows' binary32
+; scores with one rounding (R1; idf from the host's log, live df kept in each term); the k best by score, then by
+; row (R2), kept in a heap in one pass over the rows. r0 -1 when the engine's memory ran out (galloc, r62: 4 bytes
+; a slot up to dl_high, then 8 a hit shown). Uses r8-r15 (saved), r0-r7, r16-r37, r57.
+bsrch:  save r8, r15
+        ldd  r16, s_bsf
+        st.64 r16, r5, 0
+        mov  r9, r1
+        mov  r10, r2
+        mov  r11, r3
+        mov  r7, r4
+        li   r13, 0                        ; the unique terms found
+        li   r14, 0                        ; the tokens
+        li   r16, 0
+        le   r17, r7, r16
+        jnz  r17, bsr_0
+bsr_t:  ldc  r16, 256
+        lt   r17, r14, r16
+        jz   r17, bsr_s
+        mov  r1, r9
+        mov  r2, r10
+        mov  r3, r11
+        call btok
+        jz   r0, bsr_s
+        mov  r10, r2
+        addi r14, r14, 1
+        call bfind
+        jz   r0, bsr_t
+        ldd  r16, s_bq
+        li   r17, 0
+bsr_d:  lt   r18, r17, r13
+        jz   r18, bsr_q
+        li   r18, 2
+        shl  r18, r17, r18
+        ldx.32 r18, r16, r18
+        eq   r18, r18, r0
+        jnz  r18, bsr_t                    ; a term seen before in the query
+        addi r17, r17, 1
+        jmp  bsr_d
+bsr_q:  li   r18, 2
+        shl  r18, r13, r18
+        stx.32 r16, r0, r18
+        addi r13, r13, 1
+        jmp  bsr_t
+bsr_s:  jz   r13, bsr_0
+        ld.32 r15, r8, 24                  ; dl_high
+        li   r16, 0
+        le   r17, r15, r16
+        jnz  r17, bsr_0
+        ld.32 r16, r8, 28
+        li   r17, 0
+        le   r17, r16, r17
+        jnz  r17, bsr_0                    ; num_active <= 0
+        ld.32 r16, r8, 28
+        i2f  r29, r16                      ; num_active
+        ld.64 r16, r8, 32
+        i2f  r17, r16
+        fdiv r24, r17, r29                 ; avgdl
+        ldc  r16, 0x3EB0C6F7A0B5ED8D       ; 1e-6
+        flt  r17, r24, r16
+        jz   r17, bsr_a
+        ldc  r24, 0x3FF0000000000000
+bsr_a:  ld.32 r16, r8, 8
+        s2f  r25, r16                      ; b
+        ldc  r31, 0x3FF0000000000000       ; 1.0
+        fsub r26, r31, r25                 ; 1.0 - b
+        ld.32 r16, r8, 4
+        s2f  r27, r16                      ; k1
+        fadd r28, r27, r31                 ; k1 + 1.0
+        ldc  r30, 0x3FE0000000000000       ; 0.5
+        li   r3, 1                         ; r3 1 while the rows touched are exactly the hits:
+        li   r16, 0                        ; k1 in (0, 100), b in [0, 1], every idf in (0, +inf)
+        flt  r17, r16, r27
+        jz   r17, bsr_x
+        ldc  r16, 0x4059000000000000       ; 100.0
+        flt  r17, r27, r16
+        jz   r17, bsr_x
+        li   r16, 0
+        fle  r17, r16, r25
+        jz   r17, bsr_x
+        fle  r17, r25, r31
+        jnz  r17, bsr_y
+bsr_x:  li   r3, 0
+bsr_y:  li   r6, 0                         ; the live postings of all the terms
+        li   r10, 0
+bsr_tl: lt   r16, r10, r13                 ; each term's live df and idf, in order
+        jz   r16, bsr_2
+        ldd  r16, s_bq
+        li   r17, 2
+        shl  r17, r10, r17
+        ldx.32 r1, r16, r17
+        call hbref
+        addi r16, r1, 8
+        ldx.32 r11, r0, r16                ; its first block
+        addi r16, r1, 16
+        ldx.32 r12, r0, r16                ; live df: its postings, each one's row live
+        jmp  bsr_cd
+        mov  r22, r12                      ; BM25_DFASSERT: walked as before, a trap when the two differ
+        li   r12, 0
+        mov  r14, r11
+        li   r0, 13
+        ldc  r1, 8191
+        li   r2, 2
+        li   r23, 0
+        li   r33, -1                       ; dl's chunk (r19): none yet
+bsr_c:  jz   r14, bsr_cx
+        li   r16, 16                       ; hbref, inline
+        shr  r17, r14, r16
+        shl  r32, r17, r16
+        add  r32, r32, r50
+        ldc  r16, 65535
+        and  r35, r14, r16
+        addi r16, r35, 4
+        ldx.16 r34, r32, r16
+        ldx.32 r14, r32, r35
+        addi r35, r35, 8
+        li   r16, 3
+        shl  r34, r34, r16
+        add  r34, r34, r35
+bsr_cp: lt   r16, r35, r34
+        jz   r16, bsr_c
+        ldx.32 r21, r32, r35
+        addi r35, r35, 8
+        shr  r17, r21, r0                  ; dl's chunk, kept while the rows stay in it
+        eq   r16, r17, r33
+        jnz  r16, bsr_ck
+        mov  r33, r17
+        add  r17, r17, r17                 ; bdlc, inline
+        ldc  r16, 2144
+        add  r17, r17, r16
+        ldx.16 r17, r8, r17
+        li   r16, 16
+        shl  r19, r17, r16
+        add  r19, r19, r50
+bsr_ck: and  r21, r21, r1
+        shl  r21, r21, r2
+        ldx.32 r16, r19, r21
+        lt   r17, r16, r23
+        jnz  r17, bsr_cp                   ; tombstoned
+        addi r12, r12, 1
+        jmp  bsr_cp
+bsr_cx: eq   r16, r12, r22
+        jnz  r16, bsr_cd
+        li   r16, 0
+        ld.64 r16, r16, 0                  ; the trap
+bsr_cd: li   r36, 0
+        jnz  r12, bsr_cl
+        li   r11, 0                        ; no live posting: the term adds nothing
+        jmp  bsr_cs
+bsr_cl: add  r6, r6, r12
+        i2f  r16, r12                      ; idf = log(((N - df) + 0.5) / (df + 0.5) + 1.0)
+        fsub r17, r29, r16
+        fadd r17, r17, r30
+        fadd r16, r16, r30
+        fdiv r17, r17, r16
+        fadd r1, r17, r31
+        call n_log                         ; Trine's log (flog.tasm; 4122 LOG before)
+        mov  r36, r0
+        li   r16, 0
+        flt  r17, r16, r36
+        jz   r17, bsr_ci
+        ldc  r16, 0x7FF0000000000000       ; +inf
+        flt  r17, r36, r16
+        jnz  r17, bsr_cs
+bsr_ci: li   r3, 0
+bsr_cs: ldd  r16, s_bterm                  ; the term: its first block (0: none live), its idf
+        li   r17, 4
+        shl  r17, r10, r17
+        stx.64 r16, r11, r17
+        addi r17, r17, 8
+        stx.64 r16, r36, r17
+        addi r10, r10, 1
+        jmp  bsr_tl
+bsr_2:  fmul r26, r27, r26                 ; A = k1 (1 - b) and B = (k1 b) / avgdl, binary64
+        fmul r25, r27, r25
+        fdiv r25, r25, r24
+        li   r24, 0                        ; the table of w, s_bwt: with k1 and b in range and
+        jz   r3, bsr_wn                    ; 64 live postings or more; kept while A, B and k1 + 1
+        ldc  r16, 64                       ; stay the same
+        lt   r17, r6, r16
+        jnz  r17, bsr_wn
+        ldd  r24, s_bwt
+        ldc  r16, 32768
+        ldx.64 r17, r24, r16
+        ne   r17, r17, r26
+        jnz  r17, bsr_wc
+        ldc  r16, 32776
+        ldx.64 r17, r24, r16
+        ne   r17, r17, r25
+        jnz  r17, bsr_wc
+        ldc  r16, 32784
+        ldx.64 r17, r24, r16
+        ne   r17, r17, r28
+        jz   r17, bsr_wn
+bsr_wc: ldc  r16, 32792                    ; another key: the entries filled (listed) cleared
+        ldx.64 r18, r24, r16
+        ldc  r19, 32800
+        add  r18, r18, r18
+        add  r18, r18, r19
+        li   r21, 0
+bsr_wl: lt   r16, r19, r18
+        jz   r16, bsr_wk
+        ldx.16 r17, r24, r19
+        stx.64 r24, r21, r17
+        addi r19, r19, 2
+        jmp  bsr_wl
+bsr_wk: ldc  r16, 32792
+        stx.64 r24, r21, r16
+        ldc  r16, 32768
+        stx.64 r24, r26, r16
+        ldc  r16, 32776
+        stx.64 r24, r25, r16
+        ldc  r16, 32784
+        stx.64 r24, r28, r16
+bsr_wn: li   r4, 0
+        jz   r3, bsr_2s
+        addi r16, r13, -1                  ; one term: no scores at all, bsone goes on to bsr_hx
+        jz   r16, bsone
+bsr_w1:
+        ldc  r16, 2048                     ; the sparse form: exact, live postings at most 2,048 (s_bht's
+        lt   r17, r16, r6                  ; 4,096 slots half full), 16 times them at most dl_high: no array of
+        jnz  r17, bsr_wd                   ; scores, bsparse comes back at bsr_h with r4 3
+        li   r16, 4
+        shl  r16, r6, r16
+        lt   r17, r15, r16
+        jz   r17, bsparse
+bsr_wd:                                    ; the form with a score for every row (bmany.tasm)
+bsr_2s: mov  r10, r3                       ; the array of scores, made once the form is chosen: r3 is
+        mov  r14, r24                      ; bsnew's, and r24 is bzero's when the line's array is used again
+        mov  r1, r15
+        call bprune                        ; bsnew, and the pruning (bprune.tasm)
+        jz   r0, bsr_m
+        mov  r9, r0                        ; the scores, binary32, zero: r6 their counts' offset, r30 the list's mask
+        mov  r3, r10
+        mov  r24, r14
+        mov  r11, r28                      ; k1 + 1
+        li   r5, 0                         ; the rows touched in the chunk at hand (their score +0 until then)
+        li   r0, 13
+        ldc  r1, 8191
+        li   r2, 2
+        ldc  r4, 32768                     ; a chunk's list, after its scores
+        li   r23, 0
+        li   r10, 0
+        li   r29, 4                        ; the table's shifts
+        li   r31, 3
+        li   r33, -1                       ; the chunk of dl (r21) and of the scores (r28): none yet, a reference all
+        ldd  r28, s_bwt                    ; the same (the loop's three references are checked where it is entered)
+        mov  r21, r28
+; The loop is written to the hot-loop rule, as bsone's: the block's slab in r16, the chunk of dl in r21, the chunk of
+; scores with its list in r28, none written inside the innermost loop (bsr_ep): the next term, the next block and
+; another chunk leave it backwards. The table of w is read through r24, the one checked access a posting.
+bsr_t2: lt   r17, r10, r13                 ; each term's postings scored, in order
+        jz   r17, bsr_hd
+        ldd  r17, s_bterm
+        li   r18, 4
+        shl  r18, r10, r18
+        addi r10, r10, 1
+        ldx.64 r14, r17, r18
+        addi r18, r18, 8
+        ldx.64 r36, r17, r18               ; idf
+bsr_e:  jz   r14, bsr_t2
+        li   r17, 16                       ; hbref, inline
+        shr  r18, r14, r17
+        shl  r16, r18, r17
+        add  r16, r16, r50
+        ldc  r17, 65535
+        and  r35, r14, r17
+        addi r17, r35, 4
+        ldx.16 r34, r16, r17
+        ldx.32 r14, r16, r35
+        addi r35, r35, 8
+        li   r17, 3
+        shl  r34, r34, r17
+        add  r34, r34, r35
+        jz   r14, bsr_ep
+        li   r17, 16                       ; the block after it read from now
+        shr  r18, r14, r17
+        shl  r18, r18, r17
+        add  r18, r18, r50
+        ldc  r17, 65535
+        and  r17, r14, r17
+        ldx.32 r17, r18, r17
+        jmp  bsr_ep
+bsr_nk: lt   r18, r33, r23                 ; another chunk, 8,192 rows: the count of the one left kept
+        jnz  r18, bsr_nl
+        shl  r18, r33, r31
+        add  r18, r18, r6
+        stx.64 r9, r5, r18
+bsr_nl: mov  r33, r17
+        shl  r18, r17, r31
+        ldx.64 r28, r9, r18                ; its scores
+        add  r18, r18, r6
+        ldx.64 r5, r9, r18
+        add  r18, r17, r17                 ; bdlc, inline
+        ldc  r19, 2144
+        add  r18, r18, r19
+        ldx.16 r18, r8, r18
+        li   r19, 16
+        shl  r21, r18, r19
+        add  r21, r21, r50
+bsr_ep: lt   r17, r35, r34
+        jz   r17, bsr_e
+        ldx.32 r12, r16, r35               ; the row
+        shr  r17, r12, r0
+        ne   r18, r17, r33
+        jnz  r18, bsr_nk
+        addi r17, r35, 4
+        ldx.32 r37, r16, r17               ; tf
+        addi r35, r35, 8
+        and  r27, r12, r1                  ; the row's place in its chunk
+        shl  r22, r27, r2
+        ldx.32 r17, r21, r22               ; dl
+        lt   r18, r17, r23
+        jnz  r18, bsr_ep                   ; tombstoned
+        jz   r24, bsr_ec                   ; no table
+        shr  r18, r17, r29
+        or   r18, r18, r37
+        shr  r18, r18, r29
+        jnz  r18, bsr_ec                   ; tf 16 or more, or dl 256 or more
+        shl  r19, r37, r29
+        shl  r19, r19, r29
+        or   r19, r19, r17
+        shl  r19, r19, r31                 ; w's entry: (tf << 8 | dl) x 8
+        ldx.64 r18, r24, r19
+        jnz  r18, bsr_ew                   ; filled (w > 0)
+        i2f  r20, r37
+        fmul r18, r20, r11
+        i2f  r32, r17
+        fmul r32, r25, r32
+        fadd r32, r26, r32
+        fadd r32, r20, r32
+        fdiv r18, r18, r32                 ; w, as below
+        stx.64 r24, r18, r19
+        ldc  r20, 32792                    ; and listed, for its clearing
+        ldx.64 r32, r24, r20
+        addi r32, r32, 1
+        stx.64 r24, r32, r20
+        add  r32, r32, r32
+        ldc  r20, 32798
+        add  r32, r32, r20
+        stx.16 r24, r19, r32
+        jmp  bsr_ew
+bsr_ec: i2f  r20, r37
+        fmul r18, r20, r11                 ; tf (k1 + 1)
+        i2f  r32, r17
+        fmul r32, r25, r32                 ; B dl
+        fadd r32, r26, r32                 ; A + B dl
+        fadd r32, r20, r32                 ; tf + (A + B dl)
+        fdiv r18, r18, r32                 ; w
+bsr_ew: fmul r18, r36, r18                 ; the term: idf w
+        ldx.32 r17, r28, r22
+        jnz  r17, bsr_eo
+        and  r19, r5, r30                  ; a first touch: the row's place listed in its chunk, at the count
+        add  r19, r19, r19                 ; (masked: a chunk past its list wraps, and is read whole)
+        add  r19, r19, r4
+        stx.16 r28, r27, r19
+        addi r5, r5, 1
+bsr_eo: s2f  r17, r17
+        fadd r17, r17, r18
+        f2s  r17, r17
+        stx.32 r28, r17, r22               ; scores[row] = binary32(scores[row] + it): one rounding
+        jmp  bsr_ep
+bsr_hd: lt   r16, r33, r23                 ; the last chunk's count kept
+        jnz  r16, bsr_hc0
+        shl  r16, r33, r31
+        add  r16, r16, r6
+        stx.64 r9, r5, r16
+bsr_hc0: ldc r16, 8191                     ; the rows touched: every chunk's
+        add  r16, r15, r16
+        shr  r16, r16, r0
+        shl  r16, r16, r31
+        add  r16, r16, r6
+        mov  r17, r6
+        li   r5, 0
+bsr_hc1: lt  r18, r17, r16
+        jz   r18, bsr_hc2
+        ldx.64 r18, r9, r17
+        add  r5, r5, r18
+        addi r17, r17, 8
+        jmp  bsr_hc1
+bsr_hc2: mov r36, r6                       ; bhch's
+        li   r4, 0                         ; the pass for the best: every row's score when not exact (bhits),
+        jz   r3, bsr_h
+        li   r4, 2                         ; else chunk by chunk (bhch)
+bsr_h:  mov  r34, r3
+        mov  r35, r4
+        mov  r11, r5                       ; exact: the hits are the rows touched
+        jnz  r34, bsr_hn
+        li   r6, 0                         ; else counted first: scores above 0.0f (not a NaN)
+        call bhits
+bsr_hn: jz   r11, bsr_0
+        mov  r12, r11                      ; min(hits, k): the heap's room
+        lt   r16, r7, r12
+        jz   r16, bsr_k
+        mov  r12, r7
+bsr_k:  mov  r1, r12
+        call sqhnew                        ; bhnew (sqlnear.tasm): bcnew's, or only as long as the hits
+        jz   r0, bsr_hm
+        mov  r57, r0
+        li   r6, 2                         ; the k best, in a heap, in one pass
+        li   r13, 1                        ; its threshold: worst + 1, and 0x7F800000 - worst (worst 0 until full)
+        ldc  r14, 0x7F800000
+        jnz  r35, bsr_hl
+        call bhits
+        jmp  bsr_hx
+bsr_hl: addi r16, r35, -2
+        jnz  r16, bsr_hp
+        call bhch                          ; only the chunks touched, through their lists
+        jmp  bsr_hx
+bsr_hp: call bhxs                          ; the sparse form's slots, then each zeroed
+        call bhxc
+bsr_hx: call sqhsort                       ; bhsort (sqlnear.tasm)
+        mov  r0, r12
+        ret
+bsr_hm:
+bsr_hc: addi r16, r35, -3                  ; the scores' lists need no clearing; the sparse form's slots do
+        jnz  r16, bsr_m
+        call bhxc
+        jmp  bsr_m
+bsr_0:  li   r0, 0
+        ret
+bsr_m:  li   r0, -1
+        ret
+; bcnew: anew; or, when bsrch's r5 asked for it (BSEARCH: one search per scoring atom), the array this line made
+; before at s_bsc + r3 (0 the scores, 16 the hits) when it holds r1 elements, its first r1 zeroed. Uses r8-r11
+; (anew's), r12-r14 (saved), r16-r24.
+bcnew:  ldd  r16, s_bsf
+        ld.64 r16, r16, 0
+        jz   r16, anew
+        save r12, r14
+        mov  r12, r1
+        mov  r13, r2
+        mov  r14, r3
+        ldd  r16, s_bsc
+        ldx.64 r0, r16, r14
+        jz   r0, bcn_n
+        addi r17, r14, 8
+        ldx.64 r17, r16, r17
+        lt   r17, r17, r12
+        jnz  r17, bcn_n
+        mov  r1, r0
+        shl  r2, r12, r13
+        mov  r12, r0
+        call bzero
+        mov  r0, r12
+        ret
+bcn_n:  mov  r1, r12
+        mov  r2, r13
+        call anew
+        jz   r0, bcn_r
+        ldd  r16, s_bsc
+        stx.64 r16, r0, r14
+        addi r17, r14, 8
+        stx.64 r16, r12, r17
+bcn_r:  ret
+; bzero: the first r2 bytes of the chunked array r1 (chunks of 32 KiB) zero, copied from slfree's zero object.
+; Uses r16-r24.
+bzero:  ld.64 r22, r51, 64
+        jnz  r22, bz_go
+        ldc  r16, 65528
+        alloc.arena r22, r16
+        st.64 r51, r22, 64
+bz_go:  li   r23, 0
+        li   r21, 0
+        li   r19, 0
+bz_lp:  li   r16, 0
+        lt   r17, r16, r2
+        jz   r17, bz_r
+        ldx.64 r20, r1, r19
+        ldc  r24, 32768
+        lt   r17, r2, r24
+        jz   r17, bz_c
+        mov  r24, r2
+bz_c:   copy r20, r22, r24
+        sub  r2, r2, r24
+        addi r19, r19, 8
+        jmp  bz_lp
+bz_r:   ret
+.data s_bsf
+.zero 8
+.data s_bsc
+.zero 32
+.data s_bterm
+.zero 4096
+.data s_bwt
+.zero 40992

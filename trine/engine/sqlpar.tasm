@@ -1,0 +1,711 @@
+; ---- SQL: expressions read into nodes --------------------------------------------------------------------
+; An expression becomes a run of nodes in the order they are worked out (a + b * c: a, b, c, *, +), ended by oc_end.
+; A node is 32 bytes of r53: +0 u32 what to do (its place in the function table, sqlev.tasm), +4 u32 its type,
+; +8 a, +16 b, +24 c. AND and OR have a node between their sides that leaves early. An aggregate's own expression
+; stands inside the one it is part of, stepped over (oc_skip), with its own end.
+; Levels, loosest first: OR, AND, NOT, = <> IS IN LIKE BETWEEN MATCH, < <= > >=, <-> <=> <#>, + -, * / %, ||, a sign.
+; State: S+160 how deep   +168 1 inside an aggregate   +176 1 where one may stand   +184 1 when MATCH was seen
+;   +96 the aggregates' count, each 40 bytes from S+7,168: +0 which (0 COUNT(*), 1 COUNT, 2 SUM, 3 AVG, 4 MIN, 5 MAX)
+;   +8 DISTINCT   +16 its expression   +24 its type   +32 its place in a group's record
+; The parser's own state is in saved registers; every routine leaves the next word at hand.
+
+; emit: a node: r1 what, r2 a, r3 b; r0 its place. Uses r16.
+emit:   ld.64 r16, r52, 216
+        addi r0, r54, 32
+        lt   r16, r16, r0
+        jnz  r16, em_full
+        stx.64 r53, r1, r54                ; (the type 0 with it)
+        addi r16, r54, 8
+        stx.64 r53, r2, r16
+        addi r16, r54, 16
+        stx.64 r53, r3, r16
+        mov  r0, r54
+        addi r54, r54, 32
+        ret
+em_full: ldd r1, m_big
+        tail sqer0
+
+; expr: an expression and its end; r0 its first node.
+expr:   save r8, r8
+        mov  r8, r54
+        call px_or
+        li   r1, @oc_end
+        call emit
+        mov  r0, r8
+        ret
+
+; deeper: one level more; each takes up to eleven frames of the 1,024.
+deeper: ld.64 r16, r52, 160
+        addi r16, r16, 1
+        st.64 r52, r16, 160
+        li   r17, 60
+        lt   r16, r17, r16
+        jnz  r16, dp_no
+        ret
+dp_no:  ldd  r1, m_deep
+        tail sqer0
+upper:  ld.64 r16, r52, 160
+        addi r16, r16, -1
+        st.64 r52, r16, 160
+        ret
+
+px_or:  save r8, r8
+        call deeper
+        call px_and
+po_l:   ldc  r1, 0x524F                    ; "OR"
+        call acw
+        jz   r0, po_q
+        li   r1, @oc_orj
+        call emit
+        mov  r8, r0
+        call px_and
+        li   r1, @oc_or
+        call emit
+        addi r16, r8, 8
+        stx.64 r53, r54, r16
+        jmp  po_l
+po_q:   tail upper
+
+px_and: save r8, r8
+        call px_not
+pa_l:   ldc  r1, 0x444E41                  ; "AND"
+        call acw
+        jz   r0, pa_q
+        li   r1, @oc_andj
+        call emit
+        mov  r8, r0
+        call px_not
+        li   r1, @oc_and
+        call emit
+        addi r16, r8, 8
+        stx.64 r53, r54, r16
+        jmp  pa_l
+pa_q:   ret
+
+px_not: ldc  r1, 0x544F4E                  ; "NOT"
+        call acw
+        jz   r0, px_eq
+        call deeper
+        call px_not
+        li   r1, @oc_not
+        call emit
+        tail upper
+
+; px_eq: r8 1 after a NOT, r9 a count.
+px_eq:  save r8, r9
+        call px_rel
+pe_l:   li   r1, 61                        ; '='
+        call acs
+        jnz  r0, pe_eq
+        li   r1, 258
+        call acs
+        jnz  r0, pe_ne
+        ldc  r1, 0x5349                    ; "IS"
+        call acw
+        jnz  r0, pe_is
+        ldc  r1, 0x544F4E                  ; "NOT"
+        call acw
+        mov  r8, r0
+        ldc  r1, 0x4E49                    ; "IN"
+        call acw
+        jnz  r0, pe_in
+        ldc  r1, 0x454B494C                ; "LIKE"
+        call acw
+        jnz  r0, pe_like
+        ldc  r1, 0x4E454557544542          ; "BETWEEN"
+        call acw
+        jnz  r0, pe_betw
+        ldc  r1, 0x484354414D              ; "MATCH"
+        call acw
+        jnz  r0, pe_mat
+        jnz  r8, ac_syn
+        ret
+pe_eq:  call px_rel
+        li   r2, 0
+        jmp  pe_cmp
+pe_ne:  call px_rel
+        li   r2, 1
+pe_cmp: li   r1, @oc_cmp
+        li   r3, 0
+        call emit
+        jmp  pe_l
+pe_is:  ldc  r1, 0x544F4E                  ; "NOT"
+        call acw
+        mov  r8, r0
+        mov  r9, r54
+        call px_rel                        ; (x IS NULL * 2 is x IS (NULL * 2))
+        addi r16, r54, -32
+        ne   r17, r16, r9
+        jnz  r17, pe_is2
+        ldx.32 r17, r53, r16
+        li   r18, @oc_null
+        ne   r17, r17, r18
+        jnz  r17, pe_is2
+        mov  r54, r16
+        li   r1, @oc_isnul
+        mov  r2, r8
+        call emit
+        jmp  pe_l
+pe_is2:                                    ; IS between two values: NULL is NULL
+        li   r1, @oc_cmp
+        mov  r2, r8
+        li   r3, 1
+        call emit
+        jmp  pe_l
+pe_in:  li   r1, 40                        ; '('
+        call needs
+        ldc  r1, 0x5443454C4553            ; "SELECT"
+        call isw
+        jnz  r0, pe_sub
+        li   r9, 0
+        li   r1, 41                        ; x IN () is false
+        call acs
+        jnz  r0, pe_in2
+pe_in1: call px_or
+        addi r9, r9, 1
+        li   r1, 44
+        call acs
+        jnz  r0, pe_in1
+        li   r1, 41
+        call needs
+pe_in2: li   r1, @oc_in
+        mov  r2, r9
+        call emit
+        jmp  pe_neg
+pe_like: call px_rel
+        li   r9, 0
+        ldc  r1, 0x455041435345            ; "ESCAPE"
+        call acw
+        jz   r0, pe_lk
+        call px_rel
+        li   r9, 1
+pe_lk:  li   r1, @oc_like
+        mov  r2, r9
+        call emit
+        jmp  pe_neg
+pe_betw: call px_rel
+        ldc  r1, 0x444E41                  ; "AND"
+        call needw
+        call px_rel
+        li   r1, @oc_betw
+        call emit
+pe_neg: jz   r8, pe_l
+        li   r1, @oc_not
+        call emit
+        jmp  pe_l
+pe_mat: call px_rel
+        li   r1, @oc_match
+        li   r2, 0
+        li   r3, 0
+        call emit
+        li   r16, 1
+        st.64 r52, r16, 184
+        jmp  pe_neg
+pe_sub: ldd  r1, m_sub
+        tail sqer
+
+; px_rel, px_dst, px_add, px_mul, px_cat: a level of signs, from the left; r8 the sign's a.
+px_rel: save r8, r8
+        call px_dst
+pr_l:   li   r16, 6
+        ne   r16, r55, r16
+        jnz  r16, pr_q
+        li   r8, 2
+        li   r16, 60                       ; '<'
+        eq   r16, r58, r16
+        jnz  r16, pr_go
+        li   r8, 3
+        li   r16, 256
+        eq   r16, r58, r16
+        jnz  r16, pr_go
+        li   r8, 4
+        li   r16, 62                       ; '>'
+        eq   r16, r58, r16
+        jnz  r16, pr_go
+        li   r8, 5
+        li   r16, 257
+        eq   r16, r58, r16
+        jnz  r16, pr_go
+pr_q:   ret
+pr_go:  call tok
+        call px_dst
+        li   r1, @oc_cmp
+        mov  r2, r8
+        li   r3, 0
+        call emit
+        jmp  pr_l
+
+px_dst: save r8, r8
+        call px_add
+pd_l:   li   r16, 6
+        ne   r16, r55, r16
+        jnz  r16, pd_q
+        addi r8, r58, -260                 ; 0 <->  1 <=>  2 <#>
+        li   r16, 3
+        ltu  r16, r8, r16
+        jz   r16, pd_q
+        call tok
+        call px_add
+        li   r1, @oc_dist
+        mov  r2, r8
+        li   r3, 0
+        call emit
+        li   r16, 0                        ; (the node's memory is an earlier line's)
+        addi r17, r0, 24
+        stx.64 r53, r16, r17
+        jmp  pd_l
+pd_q:   ret
+
+px_add: save r8, r8
+        call px_mul
+pp_l:   li   r8, @oc_add
+        li   r1, 43                        ; '+'
+        call acs
+        jnz  r0, pp_go
+        li   r8, @oc_sub
+        li   r1, 45                        ; '-'
+        call acs
+        jnz  r0, pp_go
+        ret
+pp_go:  call px_mul
+        mov  r1, r8
+        call emit
+        jmp  pp_l
+
+px_mul: save r8, r8
+        call px_cat
+pm_l:   li   r8, @oc_mul
+        li   r1, 42                        ; '*'
+        call acs
+        jnz  r0, pm_go
+        li   r8, @oc_div
+        li   r1, 47                        ; '/'
+        call acs
+        jnz  r0, pm_go
+        li   r8, @oc_mod
+        li   r1, 37                        ; '%'
+        call acs
+        jnz  r0, pm_go
+        ret
+pm_go:  call px_cat
+        mov  r1, r8
+        call emit
+        jmp  pm_l
+
+px_cat: call px_un
+pc_l:   li   r1, 259
+        call acs
+        jz   r0, pc_q
+        call px_un
+        li   r1, @oc_cat
+        call emit
+        jmp  pc_l
+pc_q:   ret
+
+px_un:  li   r1, 45
+        call acs
+        jnz  r0, pu_neg
+        li   r1, 43
+        call acs
+        jz   r0, px_prim
+        call deeper
+        call px_un
+        tail upper
+pu_neg: call deeper
+        call px_un
+        addi r16, r54, -32                 ; a number's sign goes into the number
+        ldx.32 r17, r53, r16
+        li   r18, @oc_num
+        ne   r17, r17, r18
+        jnz  r17, pu_n1
+        addi r16, r54, -16
+        ldx.64 r17, r53, r16
+        jz   r17, pu_nq
+        ldc  r18, -9223372036854775808
+        xor  r17, r17, r18
+        stx.64 r53, r17, r16
+pu_nq:  tail upper
+pu_n1:  li   r1, @oc_neg
+        call emit
+        tail upper
+
+; px_prim: a value, a name, a call, or an expression in brackets. r8, r9 a name's start and length, r10 its word.
+px_prim: save r8, r11
+        li   r16, 3
+        eq   r16, r55, r16
+        jnz  r16, pq_num
+        li   r16, 4
+        eq   r16, r55, r16
+        jnz  r16, pq_text
+        li   r16, 5
+        eq   r16, r55, r16
+        jnz  r16, pq_val
+        li   r1, 40
+        call acs
+        jnz  r0, pq_br
+        li   r16, 2
+        eq   r16, r55, r16
+        jnz  r16, pq_name
+        li   r16, 1
+        ne   r16, r55, r16
+        jnz  r16, ac_syn
+        ldc  r1, 0x4C4C554E                ; "NULL"
+        call acw
+        jnz  r0, pq_null
+        ldc  r1, 0x45555254                ; "TRUE"
+        call acw
+        ldc  r3, 0x3FF0000000000000
+        jnz  r0, pq_one
+        ldc  r1, 0x45534C4146              ; "FALSE"
+        call acw
+        li   r3, 0
+        jnz  r0, pq_one
+        call reserved
+        jnz  r0, pq_res
+pq_name: mov r8, r56
+        mov  r9, r57
+        mov  r10, r58
+        mov  r11, r55
+        call tok
+        li   r1, 46                        ; '.'
+        call acs
+        jnz  r0, pq_dot
+        li   r1, 40
+        call acs
+        jnz  r0, pq_call
+        li   r3, 0
+        jmp  pq_n1
+pq_dot: call name
+        li   r16, 32
+        shl  r3, r2, r16
+        or   r3, r3, r1
+pq_n1:  li   r16, 32
+        shl  r2, r9, r16
+        or   r2, r2, r8
+        li   r1, @oc_name
+        call emit
+        ret
+pq_res: ldc  r1, 0x45534143                ; "CASE"
+        call isw
+        jz   r0, pq_r1
+        ldd  r1, m_case
+        tail sqer
+pq_r1:  ldc  r1, 0x535453495845            ; "EXISTS"
+        call isw
+        jz   r0, ac_syn
+        ldd  r1, m_sub
+        tail sqer
+pq_num: li   r1, @oc_num
+        li   r2, 0
+        mov  r3, r58
+        call emit
+        ld.64 r17, r52, 136
+        jmp  pq_nt
+pq_one: li   r1, @oc_num
+        li   r2, 0
+        call emit
+        ret
+pq_nt:  xor  r17, r17, r38                 ; whole: type 0, else 1
+        li   r16, 254
+        eq   r17, r17, r16
+        li   r16, 1
+        sub  r17, r16, r17
+        addi r16, r0, 4
+        stx.32 r53, r17, r16
+        call tok
+        ret
+pq_text: li  r1, @oc_text
+        mov  r2, r56
+        mov  r3, r57
+        call emit
+        call tok
+        ret
+pq_val: ld.64 r16, r52, 120
+        li   r17, 24
+        mul  r17, r58, r17
+        ldx.64 r18, r16, r17               ; its kind
+        addi r19, r17, 8
+        ldx.64 r2, r16, r19
+        addi r19, r17, 16
+        ldx.64 r3, r16, r19
+        jz   r18, pq_vn
+        li   r19, 1
+        ne   r19, r18, r19
+        jnz  r19, pq_vt
+        mov  r8, r3
+        mov  r3, r2
+        li   r2, 0
+        li   r1, @oc_num
+        call emit
+        mov  r17, r8
+        jmp  pq_nt
+pq_vt:  li   r1, @oc_text
+        call emit
+        call tok
+        ret
+pq_vn:  li   r1, @oc_null
+        call emit
+        call tok
+        ret
+pq_null: li  r1, @oc_null
+        call emit
+        ret
+pq_br:  ldc  r1, 0x5443454C4553            ; "SELECT"
+        call isw
+        jnz  r0, pe_sub
+        call px_or
+        li   r1, 41
+        call needs
+        ret
+
+; a call: r10 the function's word, '(' read
+pq_call: li  r16, 1
+        ne   r16, r11, r16
+        jnz  r16, pf_no
+        ldd  r16, s_fns
+        li   r17, 0
+        li   r19, 320                      ; the table's bytes
+pf_l:   ldx.64 r18, r16, r17
+        eq   r18, r18, r10
+        jnz  r18, pf_hit
+        addi r17, r17, 16
+        lt   r18, r17, r19
+        jnz  r18, pf_l
+pf_no:  mov  r56, r8
+        mov  r57, r9
+        ldd  r1, m_nofn
+        tail sqer
+pf_hit: addi r17, r17, 8
+        ldx.64 r11, r16, r17               ; which
+        li   r16, 16
+        lt   r16, r11, r16
+        jnz  r16, pf_agg
+        addi r11, r11, -16
+        li   r10, 0                        ; the values
+        li   r1, 41
+        call acs
+        jnz  r0, pf_n
+pf_a:   call px_or
+        addi r10, r10, 1
+        li   r1, 44
+        call acs
+        jnz  r0, pf_a
+        li   r1, 41
+        call needs
+pf_n:   ldd  r16, s_fna                    ; how many it takes: least, most, and its node
+        li   r17, 24
+        mul  r17, r11, r17
+        ldx.64 r18, r16, r17
+        lt   r18, r10, r18
+        jnz  r18, pf_cnt
+        addi r17, r17, 8
+        ldx.64 r18, r16, r17
+        lt   r18, r18, r10
+        jnz  r18, pf_cnt
+        mov  r1, r11
+        call fnop
+        mov  r1, r0
+        mov  r2, r10
+        call emit
+        ret
+pf_cnt: mov  r56, r8
+        mov  r57, r9
+        ldd  r1, m_nargs
+        tail sqer
+; an aggregate: r11 which (1 COUNT to 5 MAX)
+pf_agg: ld.64 r16, r52, 176
+        ld.64 r17, r52, 168
+        jz   r16, pf_abad
+        jnz  r17, pf_abad
+        ld.64 r10, r52, 96
+        li   r16, 32
+        lt   r16, r10, r16
+        jz   r16, em_full
+        addi r16, r10, 1
+        st.64 r52, r16, 96
+        li   r16, 40
+        mul  r10, r10, r16
+        addi r16, r10, 2000
+        addi r16, r16, 2000
+        addi r10, r16, 2000
+        addi r10, r10, 1168                ; its record
+        li   r16, 0
+        addi r17, r10, 8
+        stx.64 r52, r16, r17
+        li   r1, @oc_skip
+        li   r2, 0
+        call emit
+        mov  r8, r0
+        addi r16, r10, 16
+        stx.64 r52, r54, r16
+        li   r16, 1
+        ne   r16, r11, r16
+        jnz  r16, pf_ae
+        li   r1, 42                        ; COUNT(*)
+        call acs
+        jz   r0, pf_ae
+        li   r11, 0
+        li   r1, @oc_null
+        call emit
+        jmp  pf_ac
+pf_ae:  ldc  r1, 0x54434E4954534944        ; "DISTINCT"
+        call acw
+        addi r16, r10, 8
+        stx.64 r52, r0, r16
+        li   r16, 1
+        st.64 r52, r16, 168
+        call px_or
+        li   r16, 0
+        st.64 r52, r16, 168
+pf_ac:  li   r1, 41
+        call needs
+        li   r1, @oc_end
+        call emit
+        stx.64 r52, r11, r10
+        addi r16, r8, 8
+        stx.64 r53, r54, r16
+        li   r1, @oc_agg
+        mov  r2, r10
+        call emit
+        ret
+pf_abad: mov r56, r8
+        mov  r57, r9
+        ldd  r1, m_agg
+        tail sqer
+
+; fnop: r0 the node of the function r1. (The table can hold no "@name".)
+fnop:   jz   r1, fo_0
+        addi r1, r1, -1
+        jz   r1, fo_1
+        addi r1, r1, -1
+        jz   r1, fo_2
+        addi r1, r1, -1
+        jz   r1, fo_3
+        addi r1, r1, -1
+        jz   r1, fo_4
+        addi r1, r1, -1
+        jz   r1, fo_5
+        addi r1, r1, -1
+        jz   r1, fo_6
+        li   r0, @oc_score
+        ret
+fo_0:   li   r0, @oc_abs
+        ret
+fo_1:   li   r0, @oc_len
+        ret
+fo_2:   li   r0, @oc_low
+        ret
+fo_3:   li   r0, @oc_up
+        ret
+fo_4:   li   r0, @oc_coal
+        ret
+fo_5:   li   r0, @oc_round
+        ret
+fo_6:   li   r0, @oc_sub3
+        ret
+
+; reserved: r0 1 when the word at hand cannot be a name without quotes.
+reserved: li r0, 0
+        li   r16, 1
+        ne   r16, r55, r16
+        jnz  r16, re_q
+        ldd  r17, s_res
+        rlen r18, r17
+        li   r16, 0
+re_l:   ldx.64 r19, r17, r16
+        eq   r19, r19, r58
+        jnz  r19, re_y
+        addi r16, r16, 8
+        lt   r19, r16, r18
+        jnz  r19, re_l
+        ret
+re_y:   li   r0, 1
+re_q:   ret
+
+.data m_big
+.ascii "the statement is too long"
+.data m_deep
+.ascii "too many brackets inside each other"
+.data m_sub
+.ascii "a query inside a query is not supported"
+.data m_case
+.ascii "CASE is not supported"
+.data m_nofn
+.ascii "no such function"
+.data m_nargs
+.ascii "wrong number of values for this function"
+.data m_agg
+.ascii "an aggregate cannot stand here"
+; the functions' words and which: 1 to 5 aggregates, from 16 the others in fnop's order
+.data s_fns
+.i64 0x544E554F43, 1                       ; "COUNT"
+.i64 0x4D5553, 2                           ; "SUM"
+.i64 0x475641, 3                           ; "AVG"
+.i64 0x4E494D, 4                           ; "MIN"
+.i64 0x58414D, 5                           ; "MAX"
+.i64 0x534241, 16                          ; "ABS"
+.i64 0x4854474E454C, 17                    ; "LENGTH"
+.i64 0x5245574F4C, 18                      ; "LOWER"
+.i64 0x5245505055, 19                      ; "UPPER"
+.i64 0x454353454C414F43, 20                ; "COALESCE"
+.i64 0x4C4C554E4649, 20                    ; "IFNULL"
+.i64 0x444E554F52, 21                      ; "ROUND"
+.i64 0x525453425553, 22                    ; "SUBSTR"
+.i64 0x4E495254534255D3, 22                ; "SUBSTRING"
+.i64 0x45524F4353, 23                      ; "SCORE"
+.zero 80
+; the others' least and most values
+.data s_fna
+.i64 1, 1, 0
+.i64 1, 1, 0
+.i64 1, 1, 0
+.i64 1, 1, 0
+.i64 2, 32, 0
+.i64 1, 2, 0
+.i64 2, 3, 0
+.i64 0, 0, 0
+; words that need quotes to be a name
+.data s_res
+.i64 0x5443454C4553                        ; "SELECT"
+.i64 0x4D4F5246                            ; "FROM"
+.i64 0x4552454857                          ; "WHERE"
+.i64 0x50554F5247                          ; "GROUP"
+.i64 0x474E49564148                        ; "HAVING"
+.i64 0x524544524F                          ; "ORDER"
+.i64 0x54494D494C                          ; "LIMIT"
+.i64 0x54455346464F                        ; "OFFSET"
+.i64 0x4E494F4A                            ; "JOIN"
+.i64 0x5446454C                            ; "LEFT"
+.i64 0x5448474952                          ; "RIGHT"
+.i64 0x4C4C5546                            ; "FULL"
+.i64 0x52454E4E49                          ; "INNER"
+.i64 0x53534F5243                          ; "CROSS"
+.i64 0x4C41525554414E                      ; "NATURAL"
+.i64 0x4E4F                                ; "ON"
+.i64 0x474E495355                          ; "USING"
+.i64 0x444E41                              ; "AND"
+.i64 0x524F                                ; "OR"
+.i64 0x544F4E                              ; "NOT"
+.i64 0x5349                                ; "IS"
+.i64 0x4E49                                ; "IN"
+.i64 0x454B494C                            ; "LIKE"
+.i64 0x4E454557544542                      ; "BETWEEN"
+.i64 0x5341                                ; "AS"
+.i64 0x544553                              ; "SET"
+.i64 0x5345554C4156                        ; "VALUES"
+.i64 0x4F544E49                            ; "INTO"
+.i64 0x4E4F494E55                          ; "UNION"
+.i64 0x545045435845                        ; "EXCEPT"
+.i64 0x4345535245544EC9                    ; "INTERSECT"
+.i64 0x45534143                            ; "CASE"
+.i64 0x535453495845                        ; "EXISTS"
+.i64 0x54434E4954534944                    ; "DISTINCT"
+.i64 0x4C4C554E                            ; "NULL"
+.i64 0x455441455243                        ; "CREATE"
+.i64 0x454C424154                          ; "TABLE"
+.i64 0x5952414D495250                      ; "PRIMARY"
+.i64 0x455551494E55                        ; "UNIQUE"
+.i64 0x4B43454843                          ; "CHECK"
+.i64 0x434E4552454645D2                    ; "REFERENCES"
+.i64 0x49415254534E4FC3                    ; "CONSTRAINT"
+.i64 0x544C5541464544                      ; "DEFAULT"

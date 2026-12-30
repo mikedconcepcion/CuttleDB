@@ -1,0 +1,77 @@
+; ---- GROUPBY's one-object table counted a chunk of rows an instruction --------------------------------
+; gdirect.tasm's xa form again (3,276 slots at most), by Trine's vgroup.f64: the instruction counts a
+; chunk's rows into the table as xa_row does, keeps the list of first-seen slots after the slots, and stops at a
+; key that is not a whole number (rows taken < rows given).
+; gv_al: called from gd_rng (gdirect.tasm) in the place of its call of gp_al, and returns what gp_al does: r0 the
+; table, or 0. When worker VMs counted the table (gpar.tasm: r9 left 0) nothing is done here. Otherwise the scan
+; is made here and r9 is left 0, so gd_go finds no row and goes to gd_out with r55 the groups. A key that is not a
+; whole number: r0 0 with gd_bail's registers, and gd_rng goes to wf_row from row 0 as for no memory (the table
+; path has written nothing wf_row reads).
+; Why here: no instruction before this file changes but the target of gd_rng's call (rule 10).
+; Registers: vgroup.f64 r20, r16, r24 reads r20-r23 (the table, its offset, the slots, the groups: written),
+; r16-r19 (the key chunk and the value chunk, each with its offset), r24-r27 (the rows: written with the rows
+; taken; the op; the least key; the chunk's first row). r8 the chunk's first row, r29 its rows, r30 the slots,
+; r56 cells a chunk, r57 and r58 the key and value columns' directories, r59 the chunk. All of them are set again
+; by gd_go, or are gpar's own.
+gv_al:  call gp_al
+        jz   r0, gv_rt
+        jz   r9, gv_rt
+        ld.64 r26, r15, 344                ; the least key
+        li   r34, 4
+        li   r37, 16
+        addi r16, r13, 100
+        ldx.32 r56, r47, r16               ; cells a chunk
+        addi r16, r13, 84
+        ldx.32 r57, r47, r16
+        shl  r57, r57, r37
+        add  r57, r57, r50                 ; the key column's directory
+        mov  r58, r57                      ; COUNT reads no value: the key's chunk stands in
+        jz   r10, gv_c0
+        addi r16, r11, 84
+        ldx.32 r58, r47, r16
+        shl  r58, r58, r37
+        add  r58, r58, r50
+gv_c0:  li   r59, 0
+        li   r8, 0
+        ld.64 r30, r15, 352                ; the slots
+        mov  r25, r10                      ; the op: AVG adds, as SUM does
+        eq   r17, r10, r34
+        jz   r17, gv_ch
+        li   r25, 1
+gv_ch:  lt   r17, r8, r9
+        jz   r17, gv_dn
+        add  r17, r59, r59
+        ldx.16 r18, r57, r17
+        shl  r18, r18, r37
+        add  r16, r18, r50                 ; the key chunk
+        ldx.16 r18, r58, r17
+        shl  r18, r18, r37
+        add  r18, r18, r50                 ; the value chunk
+        ld.64 r20, r15, 328
+        sub  r29, r9, r8
+        lt   r17, r56, r29
+        jz   r17, gv_c1
+        mov  r29, r56
+gv_c1:  mov  r24, r29
+        li   r17, 0
+        li   r19, 0
+        li   r21, 0
+        mov  r22, r30
+        mov  r23, r55
+        mov  r27, r8
+        vgroup.f64 r20, r16, r24
+        mov  r55, r23
+        ne   r17, r24, r29
+        jnz  r17, gv_no
+        add  r8, r8, r29
+        addi r59, r59, 1
+        jmp  gv_ch
+gv_dn:  li   r9, 0                         ; counted: no row is left for gd_go's scan
+        ld.64 r0, r15, 328
+gv_rt:  ret
+gv_no:  li   r55, 0                        ; as gd_bail leaves them
+        li   r8, 0
+        li   r14, 0
+        st.64 r15, r14, 312
+        li   r0, 0
+        ret

@@ -1,0 +1,769 @@
+; ---- KNN by brute force (0.9.0's verb) -------------------------------------
+; KNN <hid> <tid> <col> <k> <v0>|...|<v_dim-1> [WHERE <pred> [AND <pred>]...]: the k rows nearest the query by
+; cosine, scored and ordered as 0.9.0's brute force does, but summed in HNSW's order:
+; one vdot2.f32x16 a row gives the row's dot product and its own sum of squares in one pass, and
+; vdot.f32x16 the query's; the rest is 0.9.0's arithmetic one binary32 operation at a time (the binary64 one, then
+; f2s): the norm's clamp and root, then dot / (vn x qn).
+; The scores live in the engine's own memory (rel.tasm's galloc): 8 bytes a row scored, as kfin
+; packs them. A WHERE on a vector column replies -ERR bad.
+; Handler registers: r8 the dim, r9 cells a chunk, r10 the column's base (mode B: the row), r11 k, r12 the query,
+; r13 the chunk directory, r14 the rows, r15 qn (binary64 of a binary32), r52 the predicates, r53 their count,
+; r54 (unused; its place in s_bkc is kept), r55 the destination (4,095 slots of
+; 16 bytes), r56 the chunk vector, r57 the scores,
+; r58 how many, r59 a batch's chunks (mode A) or rows (mode B), r60 its first row (A) or chunk (B), r61 its rows,
+; r62 the memory taken (rel.tasm).
+v_knn:  li   r62, 0
+        ldd  r16, s_kmode                  ; KNN's own reply
+        li   r17, 0
+        st.64 r16, r17, 0
+        li   r42, 4
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0                        ; hid
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0                        ; tid
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0                       ; col
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r11, r0                       ; k, an int
+        call sksp
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 0
+        call table
+        jz   r0, bad
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, bad
+        ld.32 r16, r47, 0
+        lt   r17, r10, r16
+        jz   r17, bad
+        mov  r1, r10
+        call colbase
+        mov  r10, r0
+        addi r16, r10, 68
+        ldx.32 r17, r47, r16
+        li   r18, 3
+        ne   r19, r17, r18
+        jnz  r19, bad                      ; not a vector
+        addi r16, r10, 96
+        ldx.32 r17, r47, r16
+        jz   r17, bad                      ; dim <= 0
+        addi r16, r10, 72
+        ldx.32 r8, r47, r16                ; dim, 1..16,382
+        li   r16, 2
+        shl  r1, r8, r16
+        call galloc
+        jz   r0, kn_oom
+        mov  r12, r0
+        mov  r1, r42
+        mov  r2, r8
+        mov  r3, r12
+        call n_qvec                        ; 0.9.0's loop, strtof each element (num.tasm)
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, bad
+        mov  r42, r0
+        li   r53, 0
+kn_sp:  lt   r16, r42, r41                 ; spaces, then "WHERE "
+        jz   r16, kn_nw
+        ldx.8 r17, r40, r42
+        li   r18, 32
+        ne   r16, r17, r18
+        jnz  r16, kn_w
+        addi r42, r42, 1
+        jmp  kn_sp
+kn_w:   ldd  r1, s_where
+        li   r2, 6
+        call lmatch
+        jz   r0, kn_nw                     ; anything else after the vector is ignored
+        addi r42, r42, 6
+        ldc  r1, 2304
+        call galloc
+        jz   r0, kn_oom
+        mov  r52, r0
+        mov  r1, r52
+        call wparse
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, bad
+        mov  r53, r0
+kn_nw:  ld.32 r14, r47, 4                  ; rows
+        lt   r16, r14, r11
+        jz   r16, kn_k1
+        mov  r11, r14                      ; k > nr: k = nr
+kn_k1:  li   r16, 0
+        lt   r17, r11, r16
+        jz   r17, kn_k2
+        li   r11, 0                        ; k < 0: k = 0
+kn_k2:  jnz  r11, kn_hn
+        ldd  r1, s_knn0                    ; 0.9.0 scores every row, then shows none
+        li   r2, 8
+        call out_lit
+        jmp  finish
+kn_hn:  addi r16, r10, 372                 ; the column's HNSW index, when there is one (hverb.tasm)
+        ldx.32 r16, r47, r16
+        jnz  r16, hk_go
+kn_go:  ldd  r16, s_kmode                  ; BSEARCH (s_kmode 2): this line's arrays again (dsl.tasm, s_bkc)
+        ld.64 r16, r16, 0
+        li   r17, 2
+        ne   r17, r16, r17
+        jnz  r17, kn_ga
+        ldd  r16, s_bkc
+        ld.64 r57, r16, 0
+        jz   r57, kn_ga
+        ld.64 r54, r16, 8
+        ld.64 r55, r16, 16
+        ld.64 r56, r16, 24
+        jmp  kn_gb
+kn_ga:  ldd  r16, s_kmode                  ; BSEARCH: the line's rows array (dsl.tasm)
+        ld.64 r16, r16, 0
+        li   r17, 2
+        ne   r17, r16, r17
+        jnz  r17, kn_gn
+        ldd  r16, s_bsc
+        ld.64 r57, r16, 16
+        jz   r57, kn_gn
+        ld.64 r17, r16, 24
+        lt   r17, r17, r14
+        jz   r17, kn_gm
+kn_gn:  mov  r1, r14
+        li   r2, 3
+        call anew
+        jz   r0, kn_oom
+        mov  r57, r0
+kn_gm:  li   r1, 64
+        call galloc
+        jz   r0, kn_oom
+        mov  r54, r0
+        ldc  r1, 65520
+        call galloc
+        jz   r0, kn_oom
+        mov  r55, r0
+        ldc  r1, 65528
+        call galloc
+        jz   r0, kn_oom
+        mov  r56, r0
+        ldd  r16, s_bkc
+        st.64 r16, r57, 0
+        st.64 r16, r54, 8
+        st.64 r16, r55, 16
+        st.64 r16, r56, 24
+        st.64 r16, r14, 40                 ; r57's rows: SEARCH lends it to BM25's hits (sr_lend)
+kn_gb:  mov  r24, r12                      ; qn: the query's own sum of squares
+        li   r25, 0
+        mov  r1, r8
+        vdot.f32x16 r1, r24, r24
+        call kw_go                         ; knorm, or the workers (kvw.tasm)
+        mov  r15, r0
+        addi r16, r10, 100
+        ldx.32 r9, r47, r16                ; cells a chunk
+        addi r16, r10, 84
+        ldx.32 r16, r47, r16
+        li   r17, 16
+        shl  r13, r16, r17
+        add  r13, r13, r50                 ; the chunk directory
+        li   r58, 0
+        jnz  r53, kn_b
+        ldc  r16, 4095
+        lt   r17, r16, r9
+        jnz  r17, kn_b
+; mode A, no WHERE: whole chunks, as many a call as 4,095 slots hold, rows 0.. of the first
+        div  r59, r16, r9
+        li   r60, 0
+ka_lp:  lt   r16, r60, r14
+        jz   r16, kn_sort
+        div  r20, r60, r9                  ; the batch's first chunk
+        li   r21, 0
+ka_f:   lt   r16, r21, r59
+        jz   r16, ka_v
+        add  r22, r20, r21
+        mul  r23, r22, r9
+        lt   r16, r23, r14
+        jz   r16, ka_v                     ; past the last row
+        add  r16, r22, r22
+        ldx.16 r17, r13, r16               ; the chunk's slab
+        li   r18, 16
+        shl  r17, r17, r18
+        add  r17, r17, r50
+        li   r18, 3
+        shl  r18, r21, r18
+        stx.64 r56, r17, r18
+        addi r21, r21, 1
+        jmp  ka_f
+ka_v:   mul  r61, r21, r9
+        sub  r16, r14, r60
+        lt   r17, r16, r61
+        jz   r17, ka_n
+        mov  r61, r16
+ka_n:   mov  r1, r8
+        mov  r2, r61
+        mov  r3, r21
+        mov  r4, r9
+        li   r5, 0
+        call kvop_n
+        mov  r1, r60
+        li   r2, 0
+        call kfin
+        add  r60, r60, r61
+        jmp  ka_lp
+; mode B, a WHERE or chunks of more than 4,095 cells: the rows that pass, gathered (their numbers from the batch's
+; first chunk), up to 4,095 a call and within 8,191 chunks of the first
+kn_b:   ldd  r16, s_bkc                    ; BSEARCH: made before in this line (s_kmode 2 only stores it)
+        ld.64 r59, r16, 32
+        ldd  r17, s_kmode
+        ld.64 r17, r17, 0
+        li   r18, 2
+        ne   r17, r17, r18
+        jnz  r17, kn_bn
+        jnz  r59, kn_bm
+kn_bn:  ldc  r1, 16380
+        call galloc
+        jz   r0, kn_oom
+        mov  r59, r0
+        ldd  r16, s_bkc
+        st.64 r16, r59, 32
+kn_bm:  li   r16, 0
+        li   r60, -1
+        li   r61, 0
+        li   r10, 0
+kb_lp:  lt   r16, r10, r14
+        jz   r16, kb_end
+        jz   r53, kb_in
+        mov  r1, r10
+        call weval
+        jz   r0, kb_nx
+kb_in:  div  r20, r10, r9                  ; the row's chunk
+        li   r16, 0
+        lt   r17, r60, r16
+        jnz  r17, kb_new
+        sub  r16, r20, r60
+        ldc  r17, 8191
+        lt   r18, r16, r17
+        jz   r18, kb_fx
+        ldc  r17, 4095
+        lt   r18, r61, r17
+        jnz  r18, kb_add
+kb_fx:  call kbflush
+        div  r20, r10, r9
+kb_new: mov  r60, r20
+kb_add: mul  r16, r60, r9
+        sub  r16, r10, r16
+        li   r17, 4
+        shl  r17, r61, r17
+        stx.64 r55, r16, r17               ; the slot's row, from the first chunk
+        li   r17, 2
+        shl  r17, r61, r17
+        stx.32 r59, r10, r17               ; and the row itself, for kfin
+        addi r61, r61, 1
+kb_nx:  addi r10, r10, 1
+        jmp  kb_lp
+kb_end: call kbflush
+; the first k (at most those scored), 0.9.0's selection sort, then the reply
+kn_sort: lt  r16, r58, r11
+        jz   r16, kn_ke
+        mov  r11, r58
+kn_ke:  call ksort
+kn_fin: ldd  r16, s_kmode                  ; a stream for SEARCH or BSEARCH (search.tasm), not a reply
+        ld.64 r16, r16, 0
+        jnz  r16, kn_ret
+kn_out: call bigrep
+        ldd  r1, s_okbr
+        li   r2, 5
+        call out_lit
+        li   r10, 0
+ko_lp:  lt   r16, r10, r11
+        jz   r16, ko_end
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, ko_end
+        li   r16, 12
+        shr  r17, r10, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r1, r57, r17                ; the chunk of 4,096 (i is a multiple of 4,096)
+        sub  r2, r11, r10
+        ldc  r16, 4096
+        lt   r17, r16, r2
+        jz   r17, ko_c
+        mov  r2, r16
+ko_c:   mov  r3, r45
+        mov  r4, r10
+        call n_knnfmt                      ; "%d:%.4f", ';' between (fmt.tasm; was 4119 KNNFMT)
+        mov  r45, r0
+        ldc  r16, 4096
+        add  r10, r10, r16
+        jmp  ko_lp
+ko_end: ldc  r16, 65533
+        lt   r17, r45, r16
+        jz   r17, finish                   ; send_n + 3 < 65,536, else no terminator
+        li   r1, 93                        ; ']'
+        call out_b
+        li   r1, 13
+        call out_b
+        li   r1, 10
+        call out_b
+        jmp  finish
+kn_oom: li   r45, 0
+        ldd  r1, s_oom
+        li   r2, 10
+        call out_lit
+        jmp  finish
+
+; kvop: r2 rows of dim r1 against the query r12, each by one vdot2.f32x16 (S32X16, HNSW's
+; order), into the destination r55's 16-byte slots: the dot product, then the row's own sum of squares. The
+; chunk vector r56 holds r3 chunks of r4 rows; r5 0 takes the rows 0.. of its first chunk on, r5 GATHER (1 << 32)
+; takes slot i's row (counted from the first chunk) from the slot's first 8 bytes. Uses r16-r27.
+kvop:   li   r16, 2
+        shl  r17, r1, r16                  ; a row's bytes
+        mov  r26, r12                      ; y: the query, from offset 0
+        li   r27, 0
+        li   r18, 0                         ; slot i's offset, 16 i
+        li   r16, 4
+        shl  r19, r2, r16                  ; and its end
+        li   r20, 0                        ; without GATHER: the chunk,
+        li   r21, 0                        ; the row in it,
+        ld.64 r24, r56, 0                  ; x: the chunk
+        li   r25, 0                        ; and the row's offset
+kv_lp:  lt   r16, r18, r19
+        jz   r16, kv_e
+        jz   r5, kv_d
+        ldx.64 r16, r55, r18               ; GATHER: the slot's row
+        div  r20, r16, r4
+        mod  r21, r16, r4
+        li   r22, 3
+        shl  r22, r20, r22
+        ldx.64 r24, r56, r22
+        mul  r25, r21, r17
+kv_d:   mov  r22, r1
+        vdot2.f32x16 r22, r24, r26
+        stx.64 r55, r22, r18               ; dot
+        addi r16, r18, 8
+        stx.64 r55, r23, r16               ; the row's own
+        addi r18, r18, 16
+        jnz  r5, kv_lp
+        add  r25, r25, r17                 ; the next row: on in this chunk, or the next chunk's first
+        addi r21, r21, 1
+        ne   r16, r21, r4
+        jnz  r16, kv_lp
+        li   r21, 0
+        li   r25, 0
+        addi r20, r20, 1
+        lt   r16, r20, r3
+        jz   r16, kv_lp                     ; no chunk past the last (and no row either)
+        li   r16, 3
+        shl  r16, r20, r16
+        ldx.64 r24, r56, r16
+        jmp  kv_lp
+kv_e:   ret
+
+; knorm: r0 = (r1 > 1e-12f) ? (float)sqrt((double)r1) : 1e-6f, binary64 of binary32 in and out. Uses r16, r17.
+knorm:  ldc  r16, 0x2B8CBCCC               ; 1e-12f
+        s2f  r16, r16
+        flt  r17, r16, r1                  ; a NaN: false
+        jz   r17, kq_c
+        fsqrt r0, r1
+        f2s  r0, r0
+        s2f  r0, r0
+        ret
+kq_c:   ldc  r0, 0x358637BD                ; 1e-6f
+        s2f  r0, r0
+        ret
+
+; kbflush: mode B's batch (r61 rows from chunk r60) through the verb and kfin, then an empty batch. Uses r0-r7,
+; r16-r37.
+kbflush: jz  r61, kx_e
+        addi r16, r61, -1
+        li   r17, 2
+        shl  r16, r16, r17
+        ldx.32 r16, r59, r16
+        div  r21, r16, r9
+        sub  r21, r21, r60
+        addi r21, r21, 1                   ; the chunks the batch spans
+        li   r20, 0
+kx_f:   lt   r16, r20, r21
+        jz   r16, kx_v
+        add  r16, r60, r20
+        add  r16, r16, r16
+        ldx.16 r17, r13, r16
+        li   r18, 16
+        shl  r17, r17, r18
+        add  r17, r17, r50
+        li   r18, 3
+        shl  r18, r20, r18
+        stx.64 r56, r17, r18
+        addi r20, r20, 1
+        jmp  kx_f
+kx_v:   mov  r1, r8
+        mov  r2, r61
+        mov  r3, r21
+        mov  r4, r9
+        li   r5, 1
+        li   r16, 32
+        shl  r5, r5, r16                   ; GATHER
+        call kvop
+        li   r1, 0
+        li   r2, 1
+        call kfin
+        li   r60, -1
+        li   r61, 0
+kx_e:   ret
+
+; kfin: the r61 slots of the destination r55 (dot, then the sum of squares) finished as 0.9.0 finishes a row, and
+; appended to the scores r57 at r58 (which grows): row r1 + i, or (r2 1) the i-th of the rows r59. A score is
+; packed in 8 bytes: bits 0-30 the row, bit 31 set when the score is -0, bits 32-63 its key: 0 for a NaN, else the
+; binary32 bits with the sign flipped (positive) or all flipped (negative), -0 keyed as +0, so that unsigned keys
+; order as 0.9.0's '>' does and a NaN is never greater (ksort; the host's KNNFMT turns a key back).
+; Uses r16-r37.
+kfin:   ldc  r24, 0x2B8CBCCC
+        s2f  r24, r24                      ; 1e-12f
+        ldc  r25, 0x358637BD
+        s2f  r25, r25                      ; 1e-6f
+        mov  r32, r1
+        mov  r33, r2
+        li   r26, 0
+        li   r35, 32
+        ldc  r36, 0x80000000
+        ldc  r37, 0x7FFFFFFF
+kf_lp:  lt   r16, r26, r61
+        jz   r16, kf_end
+        li   r16, 4
+        shl  r27, r26, r16
+        ldx.64 r28, r55, r27               ; dot
+        addi r27, r27, 8
+        ldx.64 r29, r55, r27               ; vn
+        flt  r16, r24, r29
+        jz   r16, kf_c
+        fsqrt r29, r29
+        f2s  r29, r29
+        s2f  r29, r29
+        jmp  kf_m
+kf_c:   mov  r29, r25
+kf_m:   fmul r29, r29, r15
+        f2s  r29, r29
+        s2f  r29, r29
+        fdiv r29, r28, r29
+        f2s  r29, r29                      ; the score, binary32 bits
+        li   r30, 0
+        ne   r16, r29, r36
+        jnz  r16, kf_k
+        li   r29, 0                        ; -0: keyed as +0, bit 31 kept for the reply
+        mov  r30, r36
+kf_k:   and  r16, r29, r37
+        ldc  r17, 0x7F800000
+        ltu  r18, r17, r16
+        li   r31, 0
+        jnz  r18, kf_s                     ; a NaN: key 0
+        and  r16, r29, r36
+        jz   r16, kf_p
+        ldc  r17, 0xFFFFFFFF
+        xor  r31, r29, r17
+        jmp  kf_s
+kf_p:   or   r31, r29, r36
+kf_s:   shl  r31, r31, r35
+        or   r31, r31, r30
+        jnz  r33, kf_r
+        add  r16, r32, r26
+        jmp  kf_w
+kf_r:   li   r16, 2
+        shl  r16, r26, r16
+        ldx.32 r16, r59, r16
+kf_w:   or   r31, r31, r16
+        li   r16, 12
+        shr  r17, r58, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r18, r57, r17
+        ldc  r16, 4095
+        and  r19, r58, r16
+        li   r16, 3
+        shl  r19, r19, r16
+        stx.64 r18, r31, r19
+        addi r58, r58, 1
+        addi r26, r26, 1
+        jmp  kf_lp
+kf_end: ret
+
+; ksort: 0.9.0's selection sort of the first r11 of the r58 scores (r57), its result found faster. Pass i swaps i
+; with the leftmost entry after it holding the greatest key, when that key is greater than i's: 0.9.0's scan with a
+; strict '>' finds exactly that entry (a NaN, key 0, is never greater, and one at i stays). Blocks of 64 entries keep
+; their greatest key and its leftmost place, so a pass reads the rest of i's block, the summaries after it and,
+; after a swap, the block that changed: about 128 + n/64 entries, not n - i. When the summaries do not fit, kslow.
+; Uses r8-r15 (saved; r8 the summaries, for ksum), r0-r7, r16-r37.
+ksort:  save r8, r15
+        addi r1, r58, 63
+        li   r16, 6
+        shr  r9, r1, r16                   ; the blocks
+        mov  r1, r9
+        li   r2, 3
+        call anew
+        jz   r0, kq_slow
+        mov  r8, r0
+        li   r10, 0
+kq_bl:  lt   r16, r10, r9
+        jz   r16, kq_go
+        mov  r1, r10
+        call ksum
+        addi r10, r10, 1
+        jmp  kq_bl
+kq_go:  li   r10, 0                        ; i
+        li   r35, 32
+kq_i:   lt   r16, r10, r11
+        jz   r16, kq_end
+        li   r16, 12
+        shr  r17, r10, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r21, r57, r17               ; i's chunk (its block's too)
+        ldc  r16, 4095
+        and  r22, r10, r16
+        li   r16, 3
+        shl  r22, r22, r16
+        ldx.64 r23, r21, r22               ; entry i
+        shr  r24, r23, r35                 ; the best key so far: i's
+        jz   r24, kq_nx                    ; a NaN at i stays
+        mov  r12, r10                      ; the best place
+        addi r13, r10, 1                   ; the rest of i's block
+        li   r16, 6
+        shr  r14, r10, r16
+        addi r14, r14, 1                   ; the next block
+        shl  r15, r14, r16
+        lt   r17, r58, r15
+        jz   r17, kq_rb
+        mov  r15, r58
+kq_rb:  addi r25, r22, 8
+kq_r:   lt   r16, r13, r15
+        jz   r16, kq_s
+        ldx.64 r26, r21, r25
+        shr  r26, r26, r35
+        ltu  r16, r24, r26
+        jz   r16, kq_rn
+        mov  r24, r26
+        mov  r12, r13
+kq_rn:  addi r25, r25, 8
+        addi r13, r13, 1
+        jmp  kq_r
+kq_s:   lt   r16, r14, r9                  ; the summaries of the blocks after
+        jz   r16, kq_sw
+        li   r16, 12
+        shr  r17, r14, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r27, r8, r17
+        ldc  r16, 4095
+        and  r28, r14, r16
+        li   r16, 3
+        shl  r28, r28, r16
+        ldc  r29, 32768
+        sub  r29, r29, r28                 ; to this chunk's end
+        sub  r30, r9, r14
+        li   r16, 3
+        shl  r30, r30, r16                 ; to the last block
+        lt   r16, r30, r29
+        jz   r16, kq_sc
+        mov  r29, r30
+kq_sc:  add  r29, r29, r28
+kq_sl:  ldx.64 r26, r27, r28
+        shr  r31, r26, r35
+        ltu  r16, r24, r31
+        jnz  r16, kq_sb
+kq_sn:  addi r28, r28, 8
+        addi r14, r14, 1
+        lt   r16, r28, r29
+        jnz  r16, kq_sl
+        jmp  kq_s
+kq_sb:  mov  r24, r31
+        li   r16, 6
+        shl  r12, r14, r16
+        li   r16, 63
+        and  r26, r26, r16
+        or   r12, r12, r26
+        jmp  kq_sn
+kq_sw:  eq   r16, r12, r10
+        jnz  r16, kq_nx
+        li   r16, 12
+        shr  r17, r12, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r27, r57, r17               ; the best's chunk
+        ldc  r16, 4095
+        and  r28, r12, r16
+        li   r16, 3
+        shl  r28, r28, r16
+        ldx.64 r26, r27, r28
+        stx.64 r21, r26, r22               ; swap, not rotate
+        stx.64 r27, r23, r28
+        li   r16, 6
+        shr  r1, r12, r16
+        shr  r17, r10, r16
+        eq   r16, r1, r17
+        jnz  r16, kq_nx                    ; the best was in i's block: its summary is never read again
+        call ksum
+kq_nx:  addi r10, r10, 1
+        jmp  kq_i
+kq_slow: call kslow
+kq_end: ret
+
+; ksum: block r1's summary (its greatest key << 32 | the leftmost place of it in the block) into ksort's r8, from the
+; r58 scores r57. Uses r16-r27.
+ksum:   li   r16, 6
+        shl  r17, r1, r16
+        addi r18, r17, 64
+        lt   r19, r58, r18
+        jz   r19, ku_e
+        mov  r18, r58
+ku_e:   li   r16, 12
+        shr  r19, r17, r16
+        li   r16, 3
+        shl  r19, r19, r16
+        ldx.64 r20, r57, r19
+        ldc  r16, 4095
+        and  r21, r17, r16
+        li   r16, 3
+        shl  r21, r21, r16
+        li   r22, 0
+        li   r23, 0
+        li   r24, 0
+        sub  r25, r18, r17
+        li   r26, 32
+ku_lp:  lt   r16, r24, r25
+        jz   r16, ku_w
+        ldx.64 r27, r20, r21
+        shr  r27, r27, r26
+        ltu  r16, r22, r27
+        jz   r16, ku_n
+        mov  r22, r27
+        mov  r23, r24
+ku_n:   addi r21, r21, 8
+        addi r24, r24, 1
+        jmp  ku_lp
+ku_w:   shl  r22, r22, r26
+        or   r22, r22, r23
+        li   r16, 12
+        shr  r17, r1, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r19, r8, r17
+        ldc  r16, 4095
+        and  r17, r1, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        stx.64 r19, r22, r17
+        ret
+
+; kslow: 0.9.0's selection sort as it is written, each pass scanning every entry after i (ksort's fallback, and the
+; a test's, which rotates instead of swapping). Uses r16-r37.
+kslow:  li   r20, 0
+        li   r35, 32
+ks_i:   lt   r16, r20, r11
+        jz   r16, ks_end
+        li   r16, 12
+        shr  r17, r20, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r21, r57, r17               ; i's chunk
+        ldc  r16, 4095
+        and  r22, r20, r16
+        li   r16, 3
+        shl  r22, r22, r16                 ; and offset
+        ldx.64 r23, r21, r22
+        shr  r24, r23, r35                 ; the best key
+        jz   r24, ks_nx                    ; a NaN at i stays
+        mov  r25, r21
+        mov  r26, r22
+        addi r27, r20, 1                   ; j
+        addi r16, r58, -1
+        li   r17, 12
+        shr  r34, r16, r17                 ; the last chunk
+        ldc  r17, 4095
+        and  r36, r16, r17
+        addi r36, r36, 1
+        li   r17, 3
+        shl  r36, r36, r17                 ; its end
+ks_c:   lt   r16, r27, r58
+        jz   r16, ks_sw
+        li   r16, 12
+        shr  r28, r27, r16
+        li   r16, 3
+        shl  r17, r28, r16
+        ldx.64 r29, r57, r17
+        ldc  r16, 4095
+        and  r30, r27, r16
+        li   r16, 3
+        shl  r30, r30, r16
+        ldc  r31, 32768
+        ne   r16, r28, r34
+        jnz  r16, ks_in
+        mov  r31, r36
+ks_in:  ldx.64 r32, r29, r30
+        shr  r32, r32, r35
+        ltu  r33, r24, r32
+        jnz  r33, ks_b
+ks_n:   addi r30, r30, 8
+        lt   r33, r30, r31
+        jnz  r33, ks_in
+        addi r27, r28, 1
+        li   r16, 12
+        shl  r27, r27, r16
+        jmp  ks_c
+ks_b:   mov  r24, r32
+        mov  r25, r29
+        mov  r26, r30
+        jmp  ks_n
+ks_sw:  ldx.64 r16, r25, r26               ; swap, not rotate
+        stx.64 r21, r16, r22
+        stx.64 r25, r23, r26
+ks_nx:  addi r20, r20, 1
+        jmp  ks_i
+ks_end: ret
+
+; kstab (for a test only): the best moved to i, the entries from i to it shifted up one: a stable
+; selection. r20 i, r25 and r26 the best's chunk and offset, r23 entry i. Uses r16-r19, r27-r31.
+kstab:  ldx.64 r27, r25, r26               ; the best
+        li   r16, 12
+        shr  r17, r20, r16
+        mov  r28, r20                      ; walk j from i, carrying the entry being moved up
+        mov  r29, r23
+ksb_lp: li   r16, 12
+        shr  r17, r28, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r30, r57, r17
+        ldc  r16, 4095
+        and  r31, r28, r16
+        li   r16, 3
+        shl  r31, r31, r16
+        eq   r16, r30, r25
+        eq   r17, r31, r26
+        and  r16, r16, r17
+        jnz  r16, ksb_e                    ; at the best: it takes the carried entry
+        ldx.64 r18, r30, r31
+        stx.64 r30, r29, r31
+        mov  r29, r18
+        addi r28, r28, 1
+        jmp  ksb_lp
+ksb_e:  stx.64 r30, r29, r31
+        li   r16, 12
+        shr  r17, r20, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r30, r57, r17
+        ldc  r16, 4095
+        and  r31, r20, r16
+        li   r16, 3
+        shl  r31, r31, r16
+        stx.64 r30, r27, r31
+        ret
+
+.data s_where
+.ascii "WHERE "
+.data s_and
+.ascii "AND "
+.data s_knn0
+.ascii "+OK []\r\n"

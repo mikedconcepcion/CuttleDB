@@ -1,0 +1,262 @@
+; ---- SQL: CREATE TABLE done ----------------------------------------------------------------------------
+; sqcmake: r8 columns, r10 keys, r12 1 IF NOT EXISTS, r13 the name. First the DEFAULTs, then everything that can refuse,
+; then the table, as v_create makes one (store.tasm). r9 the column at hand, r11 the slab, r14 its record, r15 its base.
+sqcmake: call sqmdef
+        mov  r15, r8                       ; (sqlend's r8 is the handle)
+        li   r1, 1
+        call sqlend
+        jmp  sqm_s
+
+; sqmdef: the DEFAULTs of the r8 columns read, worked out: plain values of their types. Uses r9, r14.
+sqmdef: li   r9, 0
+        ldc  r14, 9472
+sqm_d:  addi r16, r14, 24
+        ldx.64 r16, r52, r16
+        li   r17, 2
+        and  r16, r16, r17
+        jz   r16, sqm_dn
+        addi r16, r14, 40
+        ldx.64 r1, r52, r16
+        call rs
+        mov  r3, r0
+        addi r16, r14, 8
+        ldx.64 r1, r52, r16
+        li   r16, 3
+        eq   r16, r1, r16
+        jnz  r16, sqm_df                   ; a vector has none
+        addi r16, r14, 40
+        ldx.64 r2, r52, r16
+        call fitst
+        addi r16, r14, 40
+        ldx.64 r1, r52, r16
+        call ev
+        addi r16, r14, 8
+        ldx.64 r5, r52, r16
+        call fitval
+        jnz  r4, sqm_df
+        addi r16, r14, 32
+        stx.64 r52, r0, r16
+        li   r16, 2
+        ne   r16, r0, r16
+        jnz  r16, sqm_ds
+        ne   r16, r1, r40                  ; as it stands in the statement, 255 bytes at most
+        jnz  r16, sqm_df
+        lt   r16, r38, r3
+        jnz  r16, sqm_df
+        mov  r1, r2
+sqm_ds: addi r16, r14, 40
+        stx.64 r52, r1, r16
+        addi r16, r14, 48
+        stx.64 r52, r3, r16
+sqm_dn: addi r14, r14, 64
+        addi r9, r9, 1
+        lt   r16, r9, r8
+        jnz  r16, sqm_d
+        ret
+
+sqm_s:  mov  r1, r13
+        call sqtab
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqm_new
+        jnz  r12, sqm_is
+        ldd  r1, m_exist
+        tail sqer0
+sqm_is: li   r1, 0
+        li   r2, 0
+        tail sqok
+sqm_df: ldd  r1, m_dflt
+        tail sqer0
+sqm_new: call sqplace                      ; sqlalt.tasm: a dropped table's place, or the next
+        ld.64 r16, r52, 528
+        li   r17, 256
+        lt   r16, r16, r17
+        jnz  r16, sqm_rm
+        ldd  r1, m_tabs
+        tail sqer0
+sqm_rm: li   r1, 1
+        call txck
+        jz   r0, sqfinx
+        add  r1, r10, r10                  ; the table's slab, and two for each key
+        addi r1, r1, 1
+        call take
+        jz   r0, sqfinx
+        call newslab
+        mov  r11, r0
+        mov  r1, r0
+        call slab
+        mov  r47, r0
+        li   r16, 32
+        shr  r2, r13, r16
+        st.32 r47, r2, 12
+        mov  r20, r47
+        li   r21, 16
+        mov  r22, r40
+        ldc  r16, 0xFFFFFFFF
+        and  r23, r13, r16
+        copy r20, r22, r2
+        mov  r12, r15                      ; columns
+        li   r9, 0
+        ldc  r14, 9472
+        li   r15, 128
+sqm_c:  call sqmcol
+        addi r14, r14, 64
+        addi r15, r15, 384
+        addi r9, r9, 1
+        lt   r16, r9, r12
+        jnz  r16, sqm_c
+        st.32 r47, r12, 0
+        ld.64 r9, r52, 528                 ; published (cr_pub)
+        st.32 r47, r9, 80
+        li   r17, 2
+        shl  r14, r9, r17
+        addi r14, r14, 64
+        ldx.32 r1, r46, r14
+        ld.32 r16, r46, 8
+        lt   r16, r9, r16
+        jnz  r16, sqm_pl
+        li   r1, 0
+        addi r17, r9, 1
+        st.32 r46, r17, 8
+sqm_pl: stx.32 r46, r11, r14
+        jz   r1, sqm_pk
+        call slfree                        ; the empty one that stood there
+sqm_pk:
+        ldc  r12, 11520
+        jz   r10, sqm_lg
+sqm_k:  mov  r1, r52                       ; the keys: an index each, with its rule
+        mov  r2, r12
+        addi r16, r12, 32
+        ldx.64 r3, r52, r16
+        call cbuild
+        jz   r0, sqfinx                    ; (cannot be: the slabs were taken)
+        mov  r15, r0
+        mov  r1, r0
+        call cxput
+        mov  r1, r15
+        call slab
+        addi r16, r12, 40
+        ldx.64 r17, r52, r16
+        ldc  r16, 65000
+        stx.32 r0, r17, r16
+        ldc  r16, 28872
+        li   r18, 1
+        stx.32 r47, r18, r16
+        li   r16, 2                        ; one whole-number column: it numbers itself
+        ne   r16, r17, r16
+        jnz  r16, sqm_kn
+        addi r16, r12, 32
+        ldx.64 r16, r52, r16
+        ne   r16, r16, r18
+        jnz  r16, sqm_kn
+        ldx.8 r17, r52, r12
+        mov  r1, r17
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r16, r47, r16
+        jnz  r16, sqm_kn
+        addi r17, r17, 1
+        ldc  r16, 28876
+        stx.32 r47, r17, r16
+sqm_kn: addi r12, r12, 48
+        addi r10, r10, -1
+        jnz  r10, sqm_k
+sqm_lg: jz   r48, sqm_l1
+        call txhid
+        li   r1, 3
+        li   r2, 4                         ; UNDO_CREATE_TABLE
+        mov  r3, r8
+        mov  r4, r9
+        li   r5, 0
+        li   r6, 0
+        li   r7, 0
+        host 4115
+sqm_l1: host 4108                          ; LOGLINE
+        jmp  sqm_is
+
+; sqmcol: the column r9 of the new table r47 at base r15, from the record r14. Uses r0-r3, r16-r23.
+sqmcol: ldx.64 r1, r52, r14
+        li   r16, 32
+        shr  r2, r1, r16
+        addi r16, r15, 64
+        stx.32 r47, r2, r16
+        mov  r20, r47
+        mov  r21, r15
+        mov  r22, r40
+        ldc  r16, 0xFFFFFFFF
+        and  r23, r1, r16
+        copy r20, r22, r2
+        addi r16, r14, 8
+        ldx.64 r3, r52, r16
+        addi r16, r15, 68
+        stx.32 r47, r3, r16
+        li   r1, 8                         ; bytes a cell
+        li   r16, 3
+        ne   r16, r3, r16
+        jnz  r16, sqm_b
+        addi r16, r14, 16
+        ldx.64 r1, r52, r16
+        addi r16, r15, 72
+        stx.32 r47, r1, r16
+        li   r16, 2
+        shl  r1, r1, r16
+sqm_b:  addi r16, r15, 96
+        stx.32 r47, r1, r16
+        ldc  r17, 65528
+        div  r17, r17, r1
+        addi r16, r15, 100
+        stx.32 r47, r17, r16
+        addi r16, r14, 24                  ; the rules
+        ldx.64 r2, r52, r16
+        ldc  r16, 28840
+        add  r16, r16, r9
+        stx.8 r47, r2, r16
+        li   r16, 1
+        and  r17, r2, r16
+        jz   r17, sqm_b1
+        ldc  r17, 28872
+        stx.32 r47, r16, r17
+sqm_b1: li   r16, 2
+        and  r16, r2, r16
+        jz   r16, sqf_q
+        addi r16, r14, 32
+        ldx.64 r1, r52, r16                ; DEFAULT
+        jnz  r1, sqm_b2
+        ldc  r16, 28840                    ; DEFAULT NULL is none
+        add  r16, r16, r9
+        li   r17, 5
+        and  r2, r2, r17
+        stx.8 r47, r2, r16
+        ret
+sqm_b2: addi r16, r14, 40
+        ldx.64 r23, r52, r16
+        li   r16, 2
+        eq   r16, r1, r16
+        jnz  r16, sqm_b3
+        li   r16, 3
+        shl  r16, r9, r16
+        ldc  r17, 28896
+        add  r16, r16, r17
+        stx.64 r47, r23, r16
+        ret
+sqm_b3: addi r16, r14, 48
+        ldx.64 r2, r52, r16
+        ldc  r16, 29152
+        add  r16, r16, r9
+        stx.8 r47, r2, r16
+        jz   r2, sqf_q
+        mov  r20, r47
+        li   r16, 8
+        shl  r21, r9, r16
+        ldc  r16, 40960
+        add  r21, r21, r16
+        mov  r22, r40
+        copy r20, r22, r2
+        ret
+
+.data m_exist
+.ascii "the table is there already"
+.data m_tabs
+.ascii "256 tables already"
+.data m_dflt
+.ascii "DEFAULT takes a plain value of the column's type, 255 bytes at most"

@@ -15,6 +15,10 @@
 // The class API is identical across transports. The only knobs are the
 // transport name and its options.
 
+import { exportFrom, exportPath, importInto, importPath } from "./files.js";
+import { parseSql, sqlLine } from "./sql.js";
+export { SqlResult } from "./sql.js";
+
 const DEFAULT_RECV_CAP = 65536;
 
 // Client-side field encryption (v0.9.0). Prefix marks an AES-256-GCM
@@ -52,9 +56,11 @@ class TcpTransport {
     }
 
     _onData(chunk) {
+        let from = this._buf.length;            // what came before has no line end
         this._buf += chunk;
         let nl;
-        while ((nl = this._buf.indexOf("\n")) !== -1) {
+        while ((nl = this._buf.indexOf("\n", from)) !== -1) {
+            from = 0;
             let line = this._buf.slice(0, nl);
             this._buf = this._buf.slice(nl + 1);
             if (line.endsWith("\r")) line = line.slice(0, -1);
@@ -119,6 +125,7 @@ class WsTransport {
             throw new Error("WsTransport: no WebSocket available. Use Node 22+ or pass opts.WebSocket.");
         }
         this.socket = null;
+        this._part = "";
         this._waiters = [];
         this._eventListeners = new Set();
     }
@@ -144,8 +151,11 @@ class WsTransport {
     _onMessage(text) {
         // A frame may contain one response line, or (in subscriber mode) a
         // response interleaved with one or more >EVT lines. Split on newline,
-        // route each non-empty line.
-        for (const raw of text.split("\n")) {
+        // route each non-empty line. A line without its end goes on in the next message (servers before 1.1.0
+        // cut a long response so).
+        const lines = (this._part + text).split("\n");
+        this._part = lines.pop();
+        for (const raw of lines) {
             const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
             if (!line) continue;
             if (line.startsWith(">EVT ")) {
@@ -268,6 +278,45 @@ export class CuttleDB {
         if (tid === undefined) return parseKv(await this.send(`STATS ${hid}`));
         return parseKv(await this.send(`STATS ${hid} ${tid}`));
     }
+
+    // ── SQL ──────────────────────────────────────────────────────
+
+    /** Run one SQL statement in the database `hid`. Values stand as `?` (or `?1`, `$1`) in the text and are sent
+     *  beside it, so what a user typed is never read as SQL:
+     *      await db.sql(hid, "SELECT id, title FROM notes WHERE body MATCH ?", [words]);
+     *  An array of numbers (or a Float32Array) is a vector, a Date a DATETIME, null is NULL. Throws the server's
+     *  reason; a refused statement has changed nothing. */
+    async sql(hid, statement, values = []) { return parseSql(await this.send(sqlLine(hid, statement, values))); }
+
+    /** The same statement once for each of `rows`, sent together: how many rows were changed in all. Each one
+     *  stands for itself: when some are refused, the others are done all the same and the first refusal is thrown. */
+    async sqlMany(hid, statement, rows) {
+        const lines = Array.from(rows, r => sqlLine(hid, statement, r));
+        let done = 0;
+        for (let k = 0; k < lines.length; k += 500) {
+            for (const b of await this.sendBatch(lines.slice(k, k + 500))) done += parseSql(b).changed;
+        }
+        return done;
+    }
+
+    // ── CSV and JSON ─────────────────────────────────────────────
+
+    /** Load CSV or JSON from a string into `table`: how many rows went in. `format` is "csv", "json" or "jsonl". A
+     *  table that is not there is made, each column's type taken from all of its values; `types` names one instead:
+     *  `{ types: { zip: "TEXT", id: "INTEGER PRIMARY KEY" } }`. All rows go in or, when one is refused, none, and the
+     *  error names the line. docs/FILES.md has the other options. Await it before the next command on this connection:
+     *  it runs in a transaction of its own. */
+    async importText(hid, table, text, format, options) {
+        return (await importInto(this, hid, table, text, format, options)).rows;
+    }
+    /** The same from a file, in Node. The format follows the name: .csv, .tsv, .txt, .json, .jsonl. */
+    async importFile(hid, table, path, options) { return (await importPath(this, hid, table, path, options)).rows; }
+    /** A table, or the answer of a SELECT, as CSV or JSON in one string. */
+    async exportText(hid, what, format = "csv", options) {
+        return (await exportFrom(this, hid, what, format, options)).text;
+    }
+    /** The same into a file, in Node: how many rows. A file of that name is replaced once the new one is whole. */
+    async exportFile(hid, what, path, options) { return exportPath(this, hid, what, path, options); }
 
     // ── DDL ──────────────────────────────────────────────────────
 
@@ -493,7 +542,7 @@ export class CuttleDB {
         }
         if (having != null) {
             const [hOp, hThr] = having;
-            cmd += ` HAVING ${parseInt(hOp, 10)} ${parseInt(hThr, 10)}`;
+            cmd += ` HAVING ${parseInt(hOp, 10)} ${Number(hThr)}`;
         }
         if (order != null) {
             const [oField, oDir] = order;

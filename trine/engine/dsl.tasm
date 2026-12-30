@@ -1,0 +1,642 @@
+; ---- BSEARCH <hid> <tid> <k> <expression> (0.9.0's cuttledb_dsl.c) ----------------------------
+; The expression is parsed by an explicit stack, not by calls (Trine's 1,024 frames would stop near 340 brackets),
+; into postfix form: each atom an entry, then AND (3) and OR (4) as 0.9.0's precedence and left association put
+; them. At most 4,000 brackets open: one more is -ERR bad_expr (0.9.0 dies near 5,300). Entries
+; (the program, 8 bytes): the kind (0 a number test, 1 a string test, 2 a scoring atom, 3 AND, 4 OR) | the index of
+; its two data words << 3. Data: word 0 the column's base | the operator (or 0 a vector, 1 a text) << 32 | a NaN
+; number << 40 (tests) or the column << 40 (atoms); word 1 the number's key (wkey), the string's start | length << 32
+; in the strings object, or the vector's object. The scoring atoms then run in source order (KNN's code for vectors,
+; s_kmode 2, back at bs_knn; bsrch for text, building the index when there is none), each adding 1.0f / (60.0f +
+; rank) to its rows; every row that passes the expression (scoring atoms true) gets its sum, 1e-9f for none, or
+; 1.0f when there is no scoring atom; 0.9.0's selection sort of the first k; "%d:%.6f". s_dst:
+;   +0 k   +8 rows   +16 pool   +24 the program   +32 its entries   +40 the data   +48 the strings
+;   +56 the sums   +64 the next entry to run   +72 the scoring atoms
+v_bsearch: ldd r1, s_bsea
+        li   r2, 8
+        call lmatch
+        jz   r0, bad
+        li   r62, 0
+        li   r42, 8
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0                        ; hid
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0                        ; tid
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0                       ; k
+        call sksp
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call table
+        jz   r0, bad
+        li   r16, 0
+        le   r17, r10, r16
+        jnz  r17, bad                      ; k <= 0, before the expression
+        ldd  r20, s_dst
+        st.64 r20, r10, 0
+        li   r16, 0                        ; this line's arrays to reuse: none yet
+        ldd  r20, s_bkc
+        st.64 r20, r16, 0
+        st.64 r20, r16, 32
+        ldd  r20, s_bsc
+        st.64 r20, r16, 0
+        st.64 r20, r16, 16
+        addi r1, r41, 2
+        li   r2, 3
+        call anew
+        jz   r0, kn_oom
+        mov  r8, r0                        ; the program
+        li   r9, 0
+        addi r1, r41, 2
+        li   r2, 3
+        call anew
+        jz   r0, kn_oom
+        mov  r10, r0                       ; the data
+        li   r11, 0
+        ldc  r1, 12008
+        call galloc
+        jz   r0, kn_oom
+        mov  r14, r0                       ; the operators: '(' 1, AND 3, OR 4
+        li   r15, 0
+        call dbuf
+        jz   r0, kn_oom
+        mov  r12, r0                       ; the strings, unescaped
+        li   r13, 0
+        li   r54, 0                        ; brackets open
+        li   r55, 0                        ; scoring atoms
+; an atom: '(' (pushed), or a column and its test or scoring
+ds_atom: call dskip
+        call atp
+        li   r16, 40                       ; '('
+        ne   r17, r0, r16
+        jnz  r17, ds_col
+        addi r42, r42, 1
+        ldc  r16, 4000
+        lt   r17, r54, r16
+        jz   r17, ds_bad                   ; nested too deep
+        addi r54, r54, 1
+        li   r16, 1
+        stx.8 r14, r16, r15
+        addi r15, r15, 1
+        jmp  ds_atom
+ds_col: call dint
+        jnz  r1, ds_bad
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, ds_bad
+        ld.32 r16, r47, 0
+        lt   r17, r0, r16
+        jz   r17, ds_bad
+        mov  r56, r0                       ; the column
+        mov  r1, r0
+        call colbase
+        mov  r57, r0
+        addi r16, r57, 68
+        ldx.32 r58, r47, r16               ; its type
+        call dskip
+        call atp
+        li   r16, 126                      ; '~'
+        ne   r17, r0, r16
+        jnz  r17, ds_cmp
+        addi r42, r42, 1
+        call dskip
+        call atp
+        li   r16, 34                       ; '"'
+        eq   r17, r0, r16
+        jnz  r17, ds_txt
+        li   r16, 86                       ; 'V'
+        ne   r17, r0, r16
+        jnz  r17, ds_bad
+        li   r1, 1
+        call dat
+        li   r16, 91                       ; '['
+        ne   r17, r0, r16
+        jnz  r17, ds_bad
+        li   r16, 3
+        ne   r17, r58, r16
+        jnz  r17, ds_bad                   ; not a vector column
+        addi r16, r57, 96
+        ldx.32 r17, r47, r16
+        jz   r17, ds_bad                   ; dim <= 0: never equal
+        addi r16, r57, 72
+        ldx.32 r59, r47, r16               ; dim
+        ldc  r16, 4096
+        lt   r17, r16, r59
+        jnz  r17, ds_bad                   ; above 0.9.0's 4,096 elements: never equal
+        li   r16, 2
+        shl  r1, r59, r16
+        call galloc
+        jz   r0, kn_oom
+        mov  r60, r0                       ; the vector, binary32
+        addi r42, r42, 2
+        li   r61, 0
+dv_el:  ldc  r16, 4096                     ; 0.9.0's loop: at most 4,096 elements, each up to 63 bytes
+        lt   r17, r61, r16
+        jz   r17, dv_cnt
+        call dskip
+        mov  r7, r42
+dv_tk:  call atp
+        jz   r0, dv_te
+        li   r16, 124                      ; '|'
+        eq   r17, r0, r16
+        jnz  r17, dv_te
+        li   r16, 93                       ; ']'
+        eq   r17, r0, r16
+        jnz  r17, dv_te
+        li   r16, 32
+        eq   r17, r0, r16
+        jnz  r17, dv_te
+        sub  r16, r42, r7
+        li   r17, 63
+        lt   r16, r16, r17
+        jz   r16, dv_te
+        addi r42, r42, 1
+        jmp  dv_tk
+dv_te:  sub  r2, r42, r7
+        jz   r2, ds_bad
+        lt   r16, r61, r59
+        jz   r16, ds_bad                   ; more than dim: never equal
+        mov  r1, r7
+        call n_strtodn                     ; strtod of the token, then (float) (num.tasm)
+        f2s  r0, r0
+        li   r16, 2
+        shl  r16, r61, r16
+        stx.32 r60, r0, r16
+        addi r61, r61, 1
+        call dskip
+        call atp
+        li   r16, 93
+        eq   r17, r0, r16
+        jnz  r17, dv_cl
+        li   r16, 124
+        ne   r17, r0, r16
+        jnz  r17, ds_bad
+        addi r42, r42, 1
+        jmp  dv_el
+dv_cl:  addi r42, r42, 1
+dv_cnt: ne   r16, r61, r59
+        jnz  r16, ds_bad
+        li   r16, 40
+        shl  r3, r56, r16
+        or   r3, r3, r57
+        mov  r4, r60
+        jmp  ds_sc
+ds_txt: li   r16, 2
+        ne   r17, r58, r16
+        jnz  r17, ds_bad                   ; not a string column
+        ldc  r1, 1024
+        call dquo
+        jnz  r0, ds_bad
+        li   r16, 32
+        shl  r4, r2, r16
+        or   r4, r4, r1
+        li   r16, 40
+        shl  r3, r56, r16
+        or   r3, r3, r57
+        li   r16, 1
+        li   r17, 32
+        shl  r16, r16, r17
+        or   r3, r3, r16
+ds_sc:  li   r5, 2
+        addi r55, r55, 1
+        jmp  ds_pr
+ds_cmp: call dop
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, ds_bad
+        mov  r59, r0                       ; the operator
+        call dskip
+        call atp
+        li   r16, 34
+        ne   r17, r0, r16
+        jnz  r17, ds_num
+        li   r16, 2
+        ne   r17, r58, r16
+        jnz  r17, ds_bad                   ; a quoted value needs a string column
+        ldc  r1, 256
+        call dquo
+        jnz  r0, ds_bad
+        li   r16, 32
+        shl  r4, r2, r16
+        or   r4, r4, r1
+        shl  r3, r59, r16
+        or   r3, r3, r57
+        li   r5, 1
+        jmp  ds_pr
+ds_num: li   r16, 2
+        eq   r17, r58, r16
+        jnz  r17, ds_bad
+        li   r16, 3
+        eq   r17, r58, r16
+        jnz  r17, ds_bad
+        mov  r7, r42                       ; 0.9.0's scan: a sign, then [0-9.eE] and a sign after e or E
+        call atp
+        li   r16, 45
+        eq   r17, r0, r16
+        li   r16, 43
+        eq   r18, r0, r16
+        or   r17, r17, r18
+        jz   r17, dnm_lp
+        addi r42, r42, 1
+dnm_lp:  call atp
+        addi r16, r0, -48
+        li   r17, 10
+        ltu  r18, r16, r17
+        jnz  r18, dnm_ok
+        li   r16, 46
+        eq   r17, r0, r16
+        jnz  r17, dnm_ok
+        li   r16, 101
+        eq   r17, r0, r16
+        jnz  r17, dnm_ok
+        li   r16, 69
+        eq   r17, r0, r16
+        jnz  r17, dnm_ok
+        li   r16, 45
+        eq   r17, r0, r16
+        li   r16, 43
+        eq   r18, r0, r16
+        or   r17, r17, r18
+        jz   r17, dnm_end
+        lt   r17, r7, r42
+        jz   r17, dnm_end
+        li   r1, -1
+        call dat
+        li   r16, 101
+        eq   r17, r0, r16
+        li   r16, 69
+        eq   r18, r0, r16
+        or   r17, r17, r18
+        jz   r17, dnm_end
+dnm_ok:  addi r42, r42, 1
+        jmp  dnm_lp
+dnm_end: eq   r16, r42, r7
+        jnz  r16, ds_bad
+        mov  r1, r7
+        call n_strtod                      ; strtod from the token's start, over the rest of the line
+        mov  r1, r0
+        call wkey
+        li   r16, 32
+        shl  r3, r59, r16
+        or   r3, r3, r57
+        li   r16, 40
+        shl  r1, r1, r16
+        or   r3, r3, r1
+        mov  r4, r0
+        li   r5, 0
+; ds_pr: the atom's data (r3, r4) and its entry (kind r5)
+ds_pr:  mov  r6, r4
+        mov  r1, r10
+        mov  r2, r11
+        call eput
+        mov  r1, r10
+        addi r2, r11, 1
+        mov  r3, r6
+        call eput
+        li   r16, 3
+        shl  r1, r11, r16
+        or   r1, r1, r5
+        call demit
+        addi r11, r11, 2
+; after an atom: AND, OR, a ')' when one is open, else the end (the rest of the line is not read)
+ds_aft: ldd  r1, s_dand
+        li   r2, 3
+        call dkw
+        jz   r0, ds_or
+        addi r42, r42, 3
+dsa_p:  jz   r15, dsa_u                    ; AND is left-associative: an AND before it goes first
+        addi r16, r15, -1
+        ldx.8 r17, r14, r16
+        li   r18, 3
+        ne   r19, r17, r18
+        jnz  r19, dsa_u
+        mov  r15, r16
+        li   r1, 3
+        call demit
+        jmp  dsa_p
+dsa_u:  li   r16, 3
+        stx.8 r14, r16, r15
+        addi r15, r15, 1
+        jmp  ds_atom
+ds_or:  ldd  r1, s_dor
+        li   r2, 2
+        call dkw
+        jz   r0, ds_cls
+        addi r42, r42, 2
+dso_p:  jz   r15, dso_u                    ; every AND and OR since the last '(' goes first
+        addi r16, r15, -1
+        ldx.8 r17, r14, r16
+        li   r18, 3
+        lt   r19, r17, r18
+        jnz  r19, dso_u
+        mov  r15, r16
+        mov  r1, r17
+        call demit
+        jmp  dso_p
+dso_u:  li   r16, 4
+        stx.8 r14, r16, r15
+        addi r15, r15, 1
+        jmp  ds_atom
+ds_cls: jz   r54, dse_end
+        call dskip
+        call atp
+        li   r16, 41                       ; ')'
+        ne   r17, r0, r16
+        jnz  r17, ds_bad
+        addi r42, r42, 1
+        addi r54, r54, -1
+dsc_p:  addi r15, r15, -1
+        ldx.8 r17, r14, r15
+        li   r18, 1
+        eq   r19, r17, r18
+        jnz  r19, ds_aft                   ; the bracket was an atom
+        mov  r1, r17
+        call demit
+        jmp  dsc_p
+dse_end: jz   r15, ds_ok
+        addi r15, r15, -1
+        ldx.8 r1, r14, r15
+        call demit
+        jmp  dse_end
+ds_bad: li   r45, 0
+        ldd  r1, s_bbe
+        li   r2, 15
+        call out_lit
+        jmp  finish
+; the scoring atoms, in source order; pool = k x 4 (an int), at least 50, at most the rows
+ds_ok:  ldd  r20, s_dst
+        st.64 r20, r8, 24
+        st.64 r20, r9, 32
+        st.64 r20, r10, 40
+        st.64 r20, r12, 48
+        st.64 r20, r55, 72
+        li   r16, 0
+        st.64 r20, r16, 64
+        ld.32 r14, r47, 4                  ; rows
+        st.64 r20, r14, 8
+        ld.64 r16, r20, 0
+        li   r17, 2
+        shl  r16, r16, r17
+        li   r17, 32
+        shl  r16, r16, r17
+        sar  r16, r16, r17
+        li   r17, 50
+        lt   r18, r16, r17
+        jz   r18, bs_p1
+        li   r16, 50
+bs_p1:  lt   r18, r14, r16
+        jz   r18, bs_p2
+        mov  r16, r14
+bs_p2:  st.64 r20, r16, 16
+        li   r9, 0
+        jz   r14, bs_f0
+        mov  r1, r14
+        li   r2, 2
+        call anew
+        jz   r0, kn_oom
+        mov  r9, r0                        ; the sums, binary32, zero
+        mov  r1, r14                       ; one rows array for the line: each vector atom's
+        li   r2, 3                         ; entries (knn.tasm), each text atom's hits (bcnew), the filter's
+        call anew                          ; entries, each done with before the next
+        jz   r0, kn_oom
+        ldd  r16, s_bsc
+        st.64 r16, r0, 16
+        st.64 r16, r14, 24
+        ldd  r20, s_dst
+bs_f0:  st.64 r20, r9, 56
+bs_lp:  ldd  r20, s_dst
+        ld.64 r16, r20, 64
+        ld.64 r17, r20, 32
+        lt   r18, r16, r17
+        jz   r18, bs_flt
+        addi r18, r16, 1
+        st.64 r20, r18, 64
+        ld.64 r1, r20, 24
+        mov  r2, r16
+        call ent
+        li   r16, 7
+        and  r17, r0, r16
+        li   r16, 2
+        ne   r17, r17, r16
+        jnz  r17, bs_lp
+        li   r16, 3
+        shr  r12, r0, r16
+        ld.64 r1, r20, 40
+        mov  r2, r12
+        call ent
+        mov  r13, r0                       ; word 0
+        ld.64 r1, r20, 40
+        addi r2, r12, 1
+        call ent
+        mov  r15, r0                       ; word 1
+        ldc  r16, 0xFFFFFFFF
+        and  r10, r13, r16                 ; the column's base
+        li   r16, 32
+        shr  r17, r13, r16
+        li   r16, 255
+        and  r17, r17, r16
+        jnz  r17, bs_txt
+        ld.64 r11, r20, 16                 ; a vector: KNN's code, k the pool, no WHERE
+        jz   r11, bs_lp
+        ld.64 r14, r20, 8
+        addi r16, r10, 72
+        ldx.32 r8, r47, r16
+        mov  r12, r15
+        li   r53, 0
+        ldd  r16, s_kmode
+        li   r17, 2
+        st.64 r16, r17, 0
+        jmp  kn_hn
+bs_txt: li   r16, 40
+        shr  r1, r13, r16
+        call bgetq                         ; built now when there is none; a failed build: no stream
+        jz   r0, bs_lp
+        mov  r1, r0
+        call slab
+        mov  r8, r0
+        ldd  r20, s_dst
+        ld.64 r4, r20, 16
+        jz   r4, bs_lp
+        ld.64 r1, r20, 48
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r15, r16
+        li   r16, 32
+        shr  r3, r15, r16
+        add  r3, r2, r3
+        li   r5, 1                         ; reuse this line's arrays
+        call bsrch
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, kn_oom
+        mov  r13, r0
+        jmp  bk_go
+; bs_knn: KNN's code has ranked the atom's rows (r57, r11 of them)
+bs_knn: mov  r13, r11
+bk_go:  mov  r10, r57
+        ldd  r20, s_dst
+        ld.64 r9, r20, 56
+        ld.64 r14, r20, 8
+        li   r12, 0
+bk_lp:  lt   r16, r12, r13
+        jz   r16, bs_lp
+        mov  r1, r10
+        mov  r2, r12
+        call ent
+        ldc  r16, 0x7FFFFFFF
+        and  r2, r0, r16
+        mov  r1, r12
+        call rrf
+        addi r12, r12, 1
+        jmp  bk_lp
+; the rows that pass, by slot: their sums (1e-9f for none), or 1.0f with no scoring atom
+bs_flt: ld.64 r14, r20, 8
+        li   r11, 0
+        jz   r14, sr_out
+        call dbuf
+        jz   r0, kn_oom
+        mov  r15, r0                       ; the evaluation's stack
+        ldd  r16, s_bsc                    ; the entries: the line's rows array
+        ld.64 r57, r16, 16
+        ld.64 r17, r16, 24
+        lt   r17, r17, r14
+        jz   r17, bf_sh
+        mov  r1, r14
+        li   r2, 3
+        call anew
+        jz   r0, kn_oom
+        mov  r57, r0
+bf_sh:  call dcomp                         ; the program compiled (dslc.tasm), or 0: deval
+        mov  r12, r0
+        ldd  r20, s_dst
+        ld.64 r9, r20, 56
+        ld.64 r13, r20, 72
+        li   r10, 0
+        jnz  r12, bf_bk
+bf_lp:  lt   r16, r10, r14
+        jz   r16, bf_end
+        mov  r1, r10
+        ld.64 r2, r20, 24
+        ld.64 r3, r20, 32
+        ld.64 r4, r20, 40
+        ld.64 r5, r20, 48
+        mov  r6, r15
+        call deval
+        ldd  r20, s_dst
+        jz   r0, bf_nx
+        call bfput
+bf_nx:  addi r10, r10, 1
+        jmp  bf_lp
+bf_bk:  lt   r16, r10, r14                 ; compiled: a block of rows at a time (dblock)
+        jz   r16, bf_end
+        sub  r23, r14, r10
+        ld.64 r16, r12, 8
+        lt   r17, r16, r23
+        jz   r17, bfb_n
+        mov  r23, r16                      ; the block's rows
+bfb_n:  mov  r1, r12
+        mov  r2, r23
+        call dblock
+        mov  r24, r0                       ; a byte a row: 1 passes
+        mov  r23, r1
+        li   r22, 0
+        ldc  r26, 32768                    ; the entry r11 at (r25, r26): renewed at the first
+        ldc  r27, 32768
+        li   r28, -1                       ; the sums' chunk (r29): none yet
+        li   r30, 13
+        ldc  r31, 8191
+        li   r32, 2
+        ldc  r33, 0xFFFFFFFF
+        ldc  r34, 0x80000000
+        li   r35, 32
+        li   r36, 3
+bfb_r:  ldx.8 r16, r24, r22
+        jz   r16, bfb_x
+        ldc  r21, 0x3F800000               ; bfput, inline: 1.0f with no scoring atom
+        jz   r13, bfb_s
+        shr  r17, r10, r30
+        eq   r16, r17, r28
+        jnz  r16, bfb_k
+        mov  r28, r17
+        shl  r17, r17, r36
+        ldx.64 r29, r9, r17
+bfb_k:  and  r17, r10, r31
+        shl  r17, r17, r32
+        ldx.32 r21, r29, r17
+        and  r21, r21, r33                 ; a sum is +0 or above
+        jnz  r21, bfb_s
+        ldc  r21, 0x3089705F               ; 1e-9f
+bfb_s:  or   r21, r21, r34
+        shl  r21, r21, r35
+        or   r21, r21, r10
+        lt   r16, r26, r27
+        jnz  r16, bfb_w
+        li   r16, 12                       ; the entries' next chunk (r11 below the rows, so it is there)
+        shr  r17, r11, r16
+        shl  r17, r17, r36
+        ldx.64 r25, r57, r17
+        ldc  r16, 4095
+        and  r26, r11, r16
+        shl  r26, r26, r36
+bfb_w:  stx.64 r25, r21, r26
+        addi r26, r26, 8
+        addi r11, r11, 1
+bfb_x:  addi r10, r10, 1
+        addi r22, r22, 1
+        lt   r16, r22, r23
+        jnz  r16, bfb_r
+        jmp  bf_bk
+bf_end: mov  r58, r11
+        ldd  r20, s_dst
+        ld.64 r16, r20, 0
+        lt   r17, r16, r11
+        jz   r17, bf_k
+        mov  r11, r16
+bf_k:   jz   r11, sr_out
+        call ksort
+        jmp  sr_out
+; bfput: row r10 passes: its entry into r57 at r11 (its sum in r9, 1e-9f for none, or 1.0f with no scoring atom,
+; r13 0), r11 one more. Uses r1-r3, r16-r21.
+bfput:  ldc  r21, 0x3F800000               ; 1.0f
+        jz   r13, bf_s
+        li   r16, 13
+        shr  r17, r10, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r18, r9, r17
+        ldc  r16, 8191
+        and  r17, r10, r16
+        li   r16, 2
+        shl  r17, r17, r16
+        ldx.32 r21, r18, r17
+        ldc  r16, 0xFFFFFFFF
+        and  r21, r21, r16                 ; a sum is +0 or above
+        jnz  r21, bf_s
+        ldc  r21, 0x3089705F               ; 1e-9f
+bf_s:   ldc  r16, 0x80000000
+        or   r21, r21, r16
+        li   r16, 32
+        shl  r21, r21, r16
+        or   r3, r21, r10
+        mov  r1, r57
+        mov  r2, r11
+        call eput
+        addi r11, r11, 1
+        ret
+
+.data s_bsea
+.ascii "BSEARCH "
+.data s_dand
+.ascii "AND"
+.data s_dor
+.ascii "OR"
+.data s_bbe
+.ascii "-ERR bad_expr\r\n"
+.data s_dst
+.zero 80
+.data s_bkc
+.zero 48

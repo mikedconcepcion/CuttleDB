@@ -1,0 +1,381 @@
+; ---- msvcrt's qsort for the KNN entries, with its helpers; moved from hinsert.tasm --------------
+
+; hqs: msvcrt's qsort of the r2 entries at object r1 from 0 with cmp_cand_desc: the greater key
+; first, a NaN equal to everything. hqsp: only positions below r3 as the full sort leaves them (for the speed
+; of text search): a range that starts at or past r3 is dropped, since the sort then only moves elements inside it. Uses
+; r8-r15 (saved), r0-r7, r16-r27.
+hqs:    mov  r3, r2
+hqsp:   save r8, r15
+        li   r24, 0                        ; r24: chunk 0 when the whole array is in it (hqe, hqk, hqsw go flat)
+        ldc  r16, 4096
+        lt   r17, r16, r2
+        jnz  r17, hq_0
+        ld.64 r24, r1, 0
+hq_0:
+        mov  r15, r1
+        li   r16, 2
+        lt   r17, r2, r16
+        jnz  r17, hq_end
+        li   r8, 0                         ; lo
+        addi r9, r2, -1                    ; hi
+        li   r13, 0                        ; the stack's depth
+        li   r14, 1024                     ; the stack: PK's upper half, 64 x (lo, hi)
+hq_rec: sub  r16, r9, r8
+        addi r16, r16, 1
+        li   r17, 8
+        lt   r18, r17, r16
+        jnz  r18, hq_part
+hq_s1:  lt   r16, r8, r9                   ; shortsort: the greatest by cmp moved to hi, again and again
+        jz   r16, hq_pop
+        mov  r10, r8                       ; mx
+        addi r11, r8, 1
+hq_s2:  lt   r16, r9, r11
+        jnz  r16, hq_s3
+        mov  r1, r11
+        mov  r2, r10
+        call hqgt
+        jz   r0, hq_s4
+        mov  r10, r11
+hq_s4:  addi r11, r11, 1
+        jmp  hq_s2
+hq_s3:  mov  r1, r10
+        mov  r2, r9
+        call hqsw
+        addi r9, r9, -1
+        jmp  hq_s1
+hq_part: sub r16, r9, r8
+        addi r16, r16, 1
+        li   r17, 1
+        shr  r16, r16, r17
+        add  r10, r8, r16                  ; mid
+        mov  r1, r8
+        mov  r2, r10
+        call hqgt
+        jz   r0, hq_p1
+        mov  r1, r8
+        mov  r2, r10
+        call hqsw
+hq_p1:  mov  r1, r8
+        mov  r2, r9
+        call hqgt
+        jz   r0, hq_p2
+        mov  r1, r8
+        mov  r2, r9
+        call hqsw
+hq_p2:  mov  r1, r10
+        mov  r2, r9
+        call hqgt
+        jz   r0, hq_p3
+        mov  r1, r10
+        mov  r2, r9
+        call hqsw
+hq_p3:  mov  r1, r10                       ; the pivot's key, r25: the pivot moves with mid, so it stays
+        call hqk1
+        mov  r25, r16
+        mov  r11, r8                       ; loguy, walked as (r20 its chunk, r21 its byte)
+        mov  r12, r9                       ; higuy, as (r22, r23); a byte off the chunk is renewed before a load
+        li   r26, 32
+        ldc  r27, 32768
+        call hqnl
+        call hqnh
+hq_lp:  lt   r16, r11, r10
+        jz   r16, hq_l2
+hq_l1:  addi r11, r11, 1                   ; do loguy++ while loguy < mid and cmp(loguy, mid) <= 0
+        addi r21, r21, 8
+        lt   r16, r11, r10
+        jz   r16, hq_l2
+        lt   r16, r21, r27
+        jnz  r16, hl1_k
+        call hqnl
+hl1_k:  ldx.64 r16, r20, r21
+        shr  r16, r16, r26
+        jz   r16, hq_l1                    ; a NaN: cmp 0
+        ltu  r17, r16, r25
+        jz   r17, hq_l1
+hq_l2:  lt   r16, r11, r10
+        jnz  r16, hq_h
+hq_l3:  addi r11, r11, 1                   ; mid <= loguy: do loguy++ while loguy <= hi and cmp <= 0
+        addi r21, r21, 8
+        lt   r16, r9, r11
+        jnz  r16, hq_h
+        lt   r16, r21, r27
+        jnz  r16, hl3_k
+        call hqnl
+hl3_k:  ldx.64 r16, r20, r21
+        shr  r16, r16, r26
+        jz   r16, hq_l3
+        ltu  r17, r16, r25
+        jz   r17, hq_l3
+hq_h:   addi r12, r12, -1                  ; do higuy-- while higuy > mid and cmp(higuy, mid) > 0
+        addi r23, r23, -8
+        lt   r16, r10, r12
+        jz   r16, hq_hc
+        shr  r16, r23, r26
+        jz   r16, hh_k
+        call hqnh
+hh_k:   ldx.64 r16, r22, r23
+        shr  r16, r16, r26
+        jz   r16, hq_hc
+        ltu  r17, r16, r25
+        jnz  r17, hq_h
+hq_hc:  lt   r16, r12, r11
+        jnz  r16, hq_brk
+        lt   r16, r21, r27                 ; swap(loguy, higuy), inline
+        jnz  r16, hc_1
+        call hqnl
+hc_1:   shr  r16, r23, r26
+        jz   r16, hc_2
+        call hqnh
+hc_2:   ldx.64 r16, r20, r21
+        ldx.64 r17, r22, r23
+        stx.64 r20, r17, r21
+        stx.64 r22, r16, r23
+        eq   r16, r10, r12
+        jz   r16, hq_lp
+        mov  r10, r11
+        jmp  hq_lp
+hq_brk: addi r12, r12, 1
+        addi r23, r23, 8
+        lt   r16, r10, r12
+        jz   r16, hq_e2
+hq_e1:  addi r12, r12, -1                  ; do higuy-- while higuy > mid and cmp(higuy, mid) == 0
+        addi r23, r23, -8
+        lt   r16, r10, r12
+        jz   r16, hq_e2
+        shr  r16, r23, r26
+        jz   r16, he1_k
+        call hqnh
+he1_k:  ldx.64 r16, r22, r23
+        shr  r16, r16, r26
+        jz   r16, hq_e1                    ; a NaN on either side: cmp 0
+        jz   r25, hq_e1
+        eq   r17, r16, r25
+        jnz  r17, hq_e1
+hq_e2:  lt   r16, r10, r12
+        jnz  r16, hq_sd
+hq_e3:  addi r12, r12, -1                  ; mid >= higuy: do higuy-- while higuy > lo and cmp == 0
+        addi r23, r23, -8
+        lt   r16, r8, r12
+        jz   r16, hq_sd
+        shr  r16, r23, r26
+        jz   r16, he3_k
+        call hqnh
+he3_k:  ldx.64 r16, r22, r23
+        shr  r16, r16, r26
+        jz   r16, hq_e3                    ; a NaN on either side: cmp 0
+        jz   r25, hq_e3
+        eq   r17, r16, r25
+        jnz  r17, hq_e3
+hq_sd:  lt   r16, r11, r3                  ; [loguy, hi] at or past the limit: dropped
+        jnz  r16, hq_sk
+        lt   r16, r8, r12
+        jz   r16, hq_pop
+        mov  r9, r12
+        jmp  hq_rec
+hq_sk:  sub  r16, r12, r8
+        sub  r17, r9, r11
+        lt   r18, r16, r17
+        jnz  r18, hq_sm
+        lt   r16, r8, r12                  ; the low side is the larger: pushed
+        jz   r16, hq_sb
+        mov  r1, r8
+        mov  r2, r12
+        call hqpush
+hq_sb:  lt   r16, r11, r9
+        jz   r16, hq_pop
+        mov  r8, r11
+        jmp  hq_rec
+hq_sm:  lt   r16, r11, r9
+        jz   r16, hq_sc
+        mov  r1, r11
+        mov  r2, r9
+        call hqpush
+hq_sc:  lt   r16, r8, r12
+        jz   r16, hq_pop
+        mov  r9, r12
+        jmp  hq_rec
+hq_pop: jz   r13, hq_end
+        addi r13, r13, -1
+        li   r16, 4
+        shl  r16, r13, r16
+        add  r16, r16, r14
+        ld.64 r17, r58, 224
+        ldx.64 r8, r17, r16
+        addi r16, r16, 8
+        ldx.64 r9, r17, r16
+        jmp  hq_rec
+hq_end: ret
+
+; hss: for a test: a stable insertion sort, the same comparator, in hqs's frame.
+hss:    mov  r15, r1
+        mov  r9, r2
+        li   r10, 1
+hs_i:   lt   r16, r10, r9
+        jz   r16, hq_end
+        mov  r1, r10
+        call hqe
+        ldx.64 r11, r17, r18               ; x
+        addi r12, r10, -1
+hs_j:   li   r16, 0
+        lt   r17, r12, r16
+        jnz  r17, hs_p
+        mov  r1, r12
+        call hqe
+        ldx.64 r13, r17, r18
+        li   r16, 32
+        shr  r19, r13, r16
+        shr  r20, r11, r16
+        jz   r19, hs_p
+        jz   r20, hs_p
+        ltu  r21, r19, r20                 ; cmp(a[j], x) > 0: a[j] moves up
+        jz   r21, hs_p
+        addi r1, r12, 1
+        call hqe
+        stx.64 r17, r13, r18
+        addi r12, r12, -1
+        jmp  hs_j
+hs_p:   addi r1, r12, 1
+        call hqe
+        stx.64 r17, r11, r18
+        addi r10, r10, 1
+        jmp  hs_i
+
+; hqpush: (r1, r2) onto hqs's stack (r13 its depth, r14 its first byte in PK). Uses r16-r18.
+hqpush: li   r16, 4
+        shl  r16, r13, r16
+        add  r16, r16, r14
+        ld.64 r17, r58, 224
+        stx.64 r17, r1, r16
+        addi r16, r16, 8
+        stx.64 r17, r2, r16
+        addi r13, r13, 1
+        ret
+
+; hqe: element r1 of hqs's array (the directory r15, chunks of 4,096; r24 chunk 0 when all of it is there, else 0):
+; r17 its chunk, r18 its offset. Uses r19.
+hqe:    jz   r24, hqe_c
+        mov  r17, r24
+        li   r19, 3
+        shl  r18, r1, r19
+        ret
+hqe_c:  li   r19, 12
+        shr  r17, r1, r19
+        li   r19, 3
+        shl  r17, r17, r19
+        ldx.64 r17, r15, r17
+        ldc  r19, 4095
+        and  r18, r1, r19
+        li   r19, 3
+        shl  r18, r18, r19
+        ret
+
+; hqk: r16 the key of element r1, r20 the key of element r2 of hqs's array. Uses r1, r17-r21.
+hqk:    jz   r24, hqk_c
+        li   r19, 3
+        shl  r17, r1, r19
+        ldx.64 r16, r24, r17
+        shl  r17, r2, r19
+        ldx.64 r20, r24, r17
+        li   r19, 32
+        shr  r16, r16, r19
+        shr  r20, r20, r19
+        ret
+hqk_c:  call hqe
+        ldx.64 r16, r17, r18
+        mov  r21, r16
+        mov  r1, r2
+        call hqe
+        ldx.64 r20, r17, r18
+        li   r19, 32
+        shr  r16, r21, r19
+        shr  r20, r20, r19
+        ret
+
+; hqnl, hqnh: hqs's walk of loguy (r11 into r20, r21) or of higuy (r12 into r22, r23) renewed: its chunk and its
+; byte in it. Use r16, r19.
+hqnl:   jz   r24, hnl_c
+        mov  r20, r24
+        li   r19, 3
+        shl  r21, r11, r19
+        ret
+hnl_c:  li   r19, 12
+        shr  r16, r11, r19
+        li   r19, 3
+        shl  r16, r16, r19
+        ldx.64 r20, r15, r16
+        ldc  r19, 4095
+        and  r21, r11, r19
+        li   r19, 3
+        shl  r21, r21, r19
+        ret
+hqnh:   jz   r24, hnh_c
+        mov  r22, r24
+        li   r19, 3
+        shl  r23, r12, r19
+        ret
+hnh_c:  li   r19, 12
+        shr  r16, r12, r19
+        li   r19, 3
+        shl  r16, r16, r19
+        ldx.64 r22, r15, r16
+        ldc  r19, 4095
+        and  r23, r12, r19
+        li   r19, 3
+        shl  r23, r23, r19
+        ret
+
+; hqk1: r16 the key of element r1 of hqs's array. Uses r17, r19.
+hqk1:   jz   r24, hk1_c
+        li   r19, 3
+        shl  r17, r1, r19
+        ldx.64 r16, r24, r17
+        li   r19, 32
+        shr  r16, r16, r19
+        ret
+hk1_c:  li   r19, 12
+        shr  r17, r1, r19
+        li   r19, 3
+        shl  r17, r17, r19
+        ldx.64 r17, r15, r17
+        ldc  r19, 4095
+        and  r16, r1, r19
+        li   r19, 3
+        shl  r16, r16, r19
+        ldx.64 r16, r17, r16
+        li   r19, 32
+        shr  r16, r16, r19
+        ret
+
+; hqgt: r0 1 when cmp_cand_desc(a[r1], a[r2]) > 0 (a[r1]'s key less than a[r2]'s, neither a NaN). Keeps r1 and
+; r2. Uses r0, r16-r22.
+hqgt:   mov  r22, r1
+        call hqk
+        mov  r1, r22
+        li   r0, 0
+        jz   r16, hqg_r
+        jz   r20, hqg_r
+        ltu  r0, r16, r20
+hqg_r:  ret
+
+; hqsw: elements r1 and r2 of hqs's array swapped. Uses r16-r23.
+hqsw:   jz   r24, hqsw_c
+        li   r19, 3
+        shl  r20, r1, r19
+        shl  r21, r2, r19
+        ldx.64 r23, r24, r20
+        ldx.64 r16, r24, r21
+        stx.64 r24, r16, r20
+        stx.64 r24, r23, r21
+        ret
+hqsw_c: call hqe
+        mov  r20, r17
+        mov  r21, r18
+        mov  r22, r1
+        mov  r1, r2
+        call hqe
+        mov  r1, r22
+        ldx.64 r23, r20, r21
+        ldx.64 r16, r17, r18
+        stx.64 r20, r16, r21
+        stx.64 r17, r23, r18
+        ret

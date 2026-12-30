@@ -1,395 +1,143 @@
 # CuttleDB
 
-[![PyPI](https://img.shields.io/pypi/v/cuttledb?label=PyPI&color=ff7849)](https://pypi.org/project/cuttledb/)
-[![npm](https://img.shields.io/npm/v/cuttledb?label=npm&color=ff7849)](https://www.npmjs.com/package/cuttledb)
+[![PyPI](https://img.shields.io/pypi/v/cuttledb?label=PyPI)](https://pypi.org/project/cuttledb/)
+[![npm](https://img.shields.io/npm/v/cuttledb?label=npm)](https://www.npmjs.com/package/cuttledb)
 [![CI](https://img.shields.io/github/actions/workflow/status/mikedconcepcion/CuttleDB/ci.yml?branch=main&label=CI)](https://github.com/mikedconcepcion/CuttleDB/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![sigstore](https://img.shields.io/badge/sigstore-signed-blueviolet)](SECURITY.md#verifying-a-release-binary)
-[![Platforms](https://img.shields.io/badge/platforms-linux%20%7C%20macos%20%7C%20windows-lightgrey)](#install)
 
-> **CuttleDB — an embedded realtime database with vector search, WAL
-> durability, and event streaming. One self-contained binary, no
-> external runtime dependencies.**
->
-> Five-mode retrieval (KNN, BM25, RRF hybrid, Boolean DSL, filtered
-> KNN), real-time SUB/UNSUB push, ACID transactions, TLS, and an
-> audit log. Releases are sigstore-signed.
+**Insert once. Find it by word, find it by meaning, and hear about it the moment it changes.**
 
-📖 **Docs site:** [mikedconcepcion.github.io/CuttleDB](https://mikedconcepcion.github.io/CuttleDB)
-📦 **Install:** `pip install cuttledb` &middot; `npm install cuttledb` &middot; [binary releases](https://github.com/mikedconcepcion/CuttleDB/releases/latest)
+CuttleDB is one small program that does the work of a database, a search engine, a vector store and a live feed, and you
+talk to it in SQL.
 
-```bash
-$ cuttledb-server --port 7780
-CuttleDB server listening on tcp://0.0.0.0:7780
+## The deleted note that keeps coming back
 
-# Production: gate access, throttle, cap concurrent connections,
-# log slow queries to a structured file, durable WAL:
-$ cuttledb-server --port 7780 \
-    --auth $CUTTLEDB_TOKEN \
-    --rate-limit 1000 \
-    --max-conn 512 \
-    --slow-log-ms 5 --slow-log-file /var/log/cuttledb \
-    --audit-dir /var/log/cuttledb/audit \
-    --wal-dir /var/lib/cuttledb/wal
-```
+Someone deletes a note in your app. The database forgets it at once, but the search engine shows it for another minute,
+the vector store still hands it to your AI assistant, and the other open window has no idea anything happened.
 
-Copy the binary, run it. No external runtime to install.
+Nobody wrote a bug. The app keeps four copies of one note, and copies drift apart.
 
-## Current Status (v0.9)
+CuttleDB keeps one. Delete the note and the very next search can't find it, by word or by meaning, and every screen that
+follows the table has been told.
 
-CuttleDB is **production-orientation, surface still expanding**. The
-substrate is real and tested; the relational + retrieval surface is
-broad as of v0.8; v1.0 ships when graph types and distributed sync
-arrive.
+## Who it's for
 
-**Stable** (shipped, tested, durable):
+- Your AI agent has to remember things, and forget them when it's told to.
+- You're shipping a desktop tool or a small web service, and you'd rather run one file than four services.
+- Your screens should follow the data without asking for it every second.
+- Your data is private. It stays on the machine you run CuttleDB on, and the server calls no one.
 
-- Relational tables (INT, FLOAT, STRING, VEC, DATETIME columns)
-- Hybrid retrieval — KNN, LSEARCH (BM25), SEARCH (RRF fusion),
-  BSEARCH (Boolean DSL), filtered KNN (`KNN ... WHERE`)
-- HNSW ANN index for VEC columns (12.7× faster than brute force at
-  100K × 128)
-- ACID transactions: `BEGIN` / `COMMIT` / `ROLLBACK`
-- Write-ahead log with CRC32 frames + crash-recovery (including
-  mid-transaction kill replay — pinned by integration tests)
-- Real-time push: `SUB` / `UNSUB` / `LOG` per-table change feed
-- Aggregations: O(1) `COUNT`/`SUM`; SIMD `MIN`/`MAX`/`FCOUNT`;
-  `GROUPBY` with COUNT/SUM/MIN/MAX/AVG, multi-column `BY` (tuple
-  keys), `HAVING`, `ORDER`, `LIMIT`
-- Joins (`JOIN` wire verb): hash equi-join (O(N+M)), non-equi
-  `GT`/`LT`, and `left`/`right`/`full` outer joins (-1 NULL sentinel)
-- Composite secondary indexes + `FINDC` (multi-column exact lookup
-  in one wire call)
-- String-column `UPDATE` (`UPDRS` by row id, `UPDATES` by predicate)
-- DDL inside transactions (`CREATE` / `INDEX` / `ALTER` commit or
-  roll back atomically with row mutations)
-- Multi-token auth (`TOKEN ADD`/`LIST`/`REVOKE`), audit log
-  (NDJSON per UTC day), rate limit, idle timeout, slow-query log
-  (NDJSON, day-rotated), `--max-conn` DoS cap, HTTP `/health` probe,
-  Prometheus `/metrics` endpoint
-- TLS (`CUTTLEDB_WITH_TLS=1` build flag): RSA **and** EC keys, mutual
-  TLS (`--tls-client-ca`), cipher allow-list (`--tls-ciphers`), and
-  certificate hot-reload (no restart)
-- Client-side encrypted columns (adapter-side AES-256-GCM; the server
-  stores ciphertext only) — Python `cuttledb[crypto]` extra + JS
-  `node:crypto`
-- Multi-platform CI: Linux + macOS + Windows × Python 3.10/3.12
+Its SQL is a small one ([the whole list](docs/SQL.md)): tables, joins, grouping and transactions are in, queries inside
+queries aren't, and an app written for SQLite or PostgreSQL won't run on it unchanged. It's also the wrong tool if one
+database outgrows 2 GiB of memory, or if the data must live on several machines at once.
 
-**Experimental** (works, but contract may evolve):
+## Try it
 
-- ML wire verbs — `MATMUL`, `MATMUL_B` (binary-framed), `FLASH_ATTN_B`
-  (server-side matmul + attention; useful for ML adapters)
-- `Cluster` adapter + `cuttledb.replicate` companion for client-side
-  composition (no native server-side cluster)
-
-**Not yet implemented** (on the v0.8+ / v1.0 path):
-
-- Graph types + traversal (`MATCH` verb)
-- Native CRDT / distributed sync
-- Reproducible-build attestation
-- `SELECT AS OF <ts>` temporal queries (substrate ready, surface absent)
-- Predicate-filtered `SUB` (substrate ready, surface absent)
-- GPU HNSW index (substrate present; index lives on CPU today)
-
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the path to v1.0.
-
-## Why it exists
-
-Most modern application stacks pull in three or four databases to do
-what one process can do at the substrate level:
-
-- A KV store for low-latency state (Redis ~5 MB)
-- An embedded relational store for structured data (SQLite ~1 MB)
-- A vector index for retrieval (Pinecone, Qdrant ~50 MB)
-- A full-text engine (Elasticsearch ~hundreds of MB)
-- A pub/sub broker for real-time updates
-- A WAL or log layer for durability
-
-Each is its own deploy, monitor, version, and security surface.
-CuttleDB collapses these into one binary that runs as a TCP /
-WebSocket server, with a uniform Redis-style line protocol and
-trivial SDKs in any language. Trade-off: smaller community, less
-ecosystem tooling, no SQL parser.
-
----
-
-## What it solves
-
-| Problem | How CuttleDB handles it |
-|---|---|
-| **Embedded apps want a real DB, not localStorage** | One binary; TCP or WebSocket from a browser. Same data model in every transport. |
-| **Aggregates over thousands of rows have to be fast** | AVX2 SIMD predicate scans + cached O(1) aggregates. `COUNT`/`SUM` are constant-time; `MIN`/`MAX`/`FCOUNT` are sub-millisecond. On 1K-row aggregate workloads, faster than SQLite `:memory:` despite paying for TCP round-trips — see [bench/RESULTS.md](bench/RESULTS.md) for the methodology and the SQLite INSERT loss we don't paper over. |
-| **Polling for changes wastes cycles** | `SUB` / `UNSUB` real-time push. Every insert/update/delete lands on subscribed clients in microseconds. |
-| **Full-text search needs a separate service** | First-class `BM25` index + `LSEARCH` verb. No Elasticsearch, no Meilisearch, no separate process. |
-| **Vector search needs another separate service** | First-class `VEC` columns + `KNN`/HNSW. Top-10 over 10,000 embeddings in 2ms; 100K with HNSW in <1ms. No Pinecone. |
-| **Hybrid ranking should be one call, not three** | `SEARCH` fuses vector + BM25 via Reciprocal Rank Fusion in lockstep. Same wire roundtrip. |
-| **Long-running workers need to catch up after disconnect** | `LOG` per-table ring buffer + cursor tail. Replay the last 1024 events. |
-| **Multiple writers/readers need to coordinate** | Multi-client TCP server, thread-per-conn, mutex-serialized writes, transactions (`BEGIN`/`COMMIT`/`ROLLBACK`). |
-| **You don't want your data on someone else's machine** | Local-first by design. No cloud, no telemetry, no API key, no rate limits. |
-
-See [docs/WHY_CUTTLEDB.md](docs/WHY_CUTTLEDB.md) for the full use-case
-breakdown.
-
----
-
-## Four features that matter
-
-1. **Substrate-level speed.** Column store with running aggregates.
-   COUNT and SUM are O(1). MIN/MAX/FCOUNT are AVX2 SIMD scans.
-   SELECT WHERE runs entirely in C. On 1K-row aggregate workloads,
-   faster than SQLite `:memory:` despite paying for TCP round-trips —
-   see [bench/RESULTS.md](bench/RESULTS.md) for the bench table and
-   the SQLite INSERT loss we don't paper over.
-
-2. **Real-time push.** `SUB <hid> <tid>` registers your client for
-   change events. Every mutation triggers a `>EVT` line on every
-   subscribed socket. Subscribers react instead of polling — UIs
-   update on write, workers process events on arrival, agents react
-   to state changes.
-
-3. **Vector search.** `VEC` columns store fixed-dim f32 embeddings as
-   a packed buffer. `KNN <k> <query>` does AVX2 cosine similarity +
-   partial sort in one C call. Top-10 over 10K vectors: 2ms. For
-   larger corpora, `INDEX <hid> <tid> <col> HNSW` builds an HNSW ANN
-   index in-place; KNN queries on that column auto-route through it.
-   At 100K × 128 dim: **12.7× faster than the SIMD brute-force
-   baseline** (1 ms / query). Index persists in snapshots;
-   INSERT/DELETE maintain it incrementally.
-
-4. **Change feed.** Per-table ring buffer (last 1024 events) with a
-   monotonic cursor. `LOG <hid> <tid> [since]` returns events since
-   the cursor. Long-running workers can disconnect, reconnect, and
-   replay without missing changes.
-
-Full feature breakdown: [docs/FEATURES.md](docs/FEATURES.md).
-
----
-
-## Benchmarks
-
-All benchmark scripts live in [`bench/`](./bench) and reproduce from
-a clean checkout. The full methodology + measured numbers are in
-[**bench/RESULTS.md**](./bench/RESULTS.md) — read it before quoting
-any specific multiplier, because the SQLite comparison runs SQLite
-in-process against CuttleDB over TCP loopback (deliberate, matches
-deployment shape; still asymmetric on the latency axis and the
-results document explains the asymmetry first).
-
-Two reproducible scripts ship today:
-
-- **`bench/bench_sqlite.py`** — CuttleDB (TCP) vs SQLite (in-process)
-  on 1K-row aggregate workloads. Results: SQLite wins bulk INSERT
-  8.4× (TCP overhead dominates a small in-memory load); CuttleDB
-  wins SUM / MIN / COUNT / SELECT WHERE by 1.4–1.8× despite the
-  network handicap.
-- **`bench/bench_hnsw.py`** — HNSW vs brute-force KNN. Apples-to-
-  apples (both inside CuttleDB). At 100K × 128 dim: HNSW **12.7×**
-  faster than the AVX2+FMA SIMD brute-force baseline, recall@10 = 1.0.
-  Full table in [`bench/HNSW_BENCH.md`](./bench/HNSW_BENCH.md).
-
-What we don't yet benchmark (with reproducible scripts) — deferred
-to v0.8+ per [`bench/RESULTS.md`](./bench/RESULTS.md) § 4:
-
-- CuttleDB-over-TCP vs Redis-over-TCP (the fair comparison on the
-  INSERT axis; both sides pay the socket cost)
-- Stress workloads (subscriber fan-out, WAL throughput, recovery time)
-- Cold-start latency + idle memory footprint
-
----
-
-## Quickstart — Docker (server only, ~25 MB image)
+Take the program for your system from the [releases](https://github.com/mikedconcepcion/CuttleDB/releases/latest), save
+it as `cuttledb-server` (`cuttledb-server.exe` on Windows), then:
 
 ```bash
-docker run --rm -p 7780:7780 \
-    ghcr.io/mikedconcepcion/cuttledb-server:latest
+mkdir data                                          # the folder must be there first
+./cuttledb-server --port 7780 --wal-dir ./data      # without --wal-dir nothing is kept on disk
 ```
 
-The container is distroless, runs as non-root (UID 65532), and persists
-WAL via a `/var/lib/cuttledb/wal` volume. Build locally with
-`docker build --build-arg VERSION=0.9.0 -t cuttledb .` — the build
-verifies the binary's sigstore signature against Rekor before assembling
-the image.
-
-## Quickstart — Python
-
-```bash
-pip install cuttledb
-```
+**Python**, `pip install cuttledb`:
 
 ```python
-from cuttledb import CuttleDB, ColType
+from cuttledb import CuttleDB
 
 with CuttleDB.connect("127.0.0.1", 7780) as db:
-    hid = db.open()
-    tid = db.create(hid, "memory", [
-        ("text",      ColType.STRING),
-        ("embedding", ColType.VEC, 768),
-    ])
+    h = db.open()
+    db.sql(h, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, meaning VECTOR(3))")
+    db.sub(h, 0)                                     # follow the first table
 
-    db.insert(hid, tid, ["hello world", [0.1, 0.2, ...]])
+    add = "INSERT INTO notes (body, meaning) VALUES (?, ?)"
+    db.sql(h, add, ["a red fox crosses the river", [0.1, 0.9, 0.2]])
+    db.sql(h, add, ["the lazy dog sleeps", [0.8, 0.1, 0.3]])
 
-    hits = db.knn(hid, tid, col=1, k=5, query=[0.15, 0.18, ...])
-    for row_id, score in hits:
-        print(score, db.get(hid, tid, row_id))
+    by_word = "SELECT id, body FROM notes WHERE body MATCH ?"
+    by_meaning = "SELECT id, body FROM notes ORDER BY meaning <=> ? LIMIT 1"
+    print(db.sql(h, by_word, ["fox"]).rows)          # [(1, 'a red fox crosses the river')]
+    print(db.sql(h, by_meaning, [[0.1, 0.8, 0.2]]).rows)      # the same note
 
-    # Subscribe to live changes — register, then drain pending events
-    # or open a streaming context. The wire protocol delivers events
-    # asynchronously; the SDK exposes both pull (poll_events) and
-    # iterator (stream_events) flavors.
-    db.sub(hid, tid)
-    for evt in db.poll_events(timeout=1.0):
-        print("changed:", evt)
+    db.sql(h, "DELETE FROM notes WHERE id = 1")
+    print(db.sql(h, by_word, ["fox"]).rows)          # []: gone at once
+    print(db.poll_events(1.0))                       # two rows arrived, one left
 ```
 
-See [examples/python_quickstart.py](examples/python_quickstart.py)
-and [cuttledb-cli.py](cuttledb-cli.py) (interactive REPL).
+The numbers in `meaning` come from an embedding model of your choice; three of them keep the example short. What your
+users type goes in where the `?` stands and is never read as SQL.
 
-## Quickstart — Node.js
-
-```bash
-npm install cuttledb
-```
-
-> **Note:** The package is **ESM-only**. Use `import` (ES modules), not
-> `require()` (CommonJS). CJS projects must switch to ESM (or use a
-> dynamic `import()`).
+**JavaScript** (Node 18 or later, ES modules), `npm install cuttledb`:
 
 ```js
 import { CuttleDB } from "cuttledb";
 
 const db = new CuttleDB({ transport: "tcp", host: "127.0.0.1", port: 7780 });
 await db.connect();
+const h = await db.open();
+await db.sql(h, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, price REAL)");
 
-const hid = await db.open();
-const tid = await db.create(hid, "memory", [
-    ["text",      2],
-    ["embedding", 3, 768],
-]);
-
-await db.insert(hid, tid, ["hello world", [0.1, 0.2, /* ... */]]);
-
-const hits = await db.knn(hid, tid, 1, 5, [0.15, 0.18, /* ... */]);
-console.log(hits);
-
-db.on("event", (evt) => console.log("changed:", evt));
-await db.sub(hid, tid);
+db.on("event", (e) => console.log("changed:", e));
+await db.sub(h, 0);
+await db.sql(h, "INSERT INTO notes (body, price) VALUES (?, ?)", ["hello", 2.75]);
+console.log((await db.sql(h, "SELECT * FROM notes WHERE price < ?", [3])).rows);
 ```
 
-## Quickstart — Browser (WebSocket)
+**From a CSV or JSON file**, with the Python client:
 
-```html
-<script type="module">
-import { CuttleDB } from "https://unpkg.com/cuttledb/browser.js";
-
-const db = new CuttleDB({ transport: "ws", url: "ws://localhost:7780" });
-await db.connect();
-
-const hid = await db.open();
-const tid = await db.create(hid, "notes", [["title", 2], ["body", 2]]);
-await db.insert(hid, tid, ["hello", "world"]);
-console.log(await db.count(hid, tid));   // 1
-
-// Real-time: pushed automatically on every change.
-db.on("event", (evt) => console.log("changed:", evt));
-await db.sub(hid, tid);
-</script>
+```bash
+python -m cuttledb import people.csv                # makes the table, each column's type taken from its values
+python -m cuttledb export "SELECT name, score FROM people ORDER BY score DESC" best.json
 ```
 
-Open two tabs against the same server and you have shared state with
-real-time push.
+All rows go in, or none and the error names the line. Both clients do the same from a program
+([docs/FILES.md](docs/FILES.md)).
 
----
+## Speed
 
-## Quickstart — Embeddable (WASM, in-process)
+Timed beside a strong tool of each kind on one desktop PC, it wins some and loses some. Both are here, with the faster
+side in bold. [docs/BENCHMARKS.md](docs/BENCHMARKS.md) has every figure and how it was measured.
 
-No server, no socket, no install: the engine is compiled to WebAssembly
-and runs **inside your Node or browser process**. You don't need to know
-anything about WebAssembly — you `import` one function and call the same
-SDK methods as always; only the transport differs.
+| | CuttleDB | the other |
+|---|---|---|
+| insert a row and commit, logged to an SSD | **4.2 µs** | SQLite 11.5 µs |
+| insert rows, 1,000 a transaction | 1.4 µs | **SQLite 0.5 µs** |
+| sums in 100 groups, a million rows | **0.7 ms** | DuckDB 1.3 ms |
+| sums in 100,000 groups, a million rows | 28 ms | **DuckDB 23 ms** |
+| text search, three words, 60,000 passages | 124 µs | **Tantivy 76 µs**, SQLite FTS5 5,381 µs |
+| text search, one common word | **43 µs** | Tantivy 65 µs |
+| vector search through an index, 384 dimensions | 0.64 ms | **FAISS 0.23 ms** |
 
-```js
-import { connect } from "cuttledb/wasm";   // npm i cuttledb  (>= 0.8.1)
+These are times inside one process. Over a connection, the trip comes on top.
 
-const db  = await connect();                              // boots in-process
-const hid = await db.open();
-const tid = await db.create(hid, "docs", [["body", 2]]);  // 2 = string
-await db.insert(hid, tid, ["a fast red fox leaps across the river"]);
+## Good to know
 
-const hits = await db.lsearch(hid, tid, 0, 5, "fox");     // [{ rowId, score }]
-```
+- Under the SQL there are short, faster commands ([PROTOCOL.md](PROTOCOL.md)), and the Python and JavaScript clients
+  have a call for each. A C program can link the whole engine and skip the server.
+- It listens on your own machine until you say otherwise. To let other machines in, use `--bind` with `--auth` and a
+  long random token, on a network you trust.
+- Data lives in memory, with a log on disk that brings it back after a crash. The log is written every 20 ms, so a
+  power cut can lose the last moment; `--wal-sync always` waits for the disk at every commit.
+- One write runs at a time, and reads run side by side.
 
-Every verb the TCP/WebSocket client exposes (`create`, `insert`, `find`,
-`index`, `lsearch`, `search`, transactions, …) works in-process. Load a
-pre-built snapshot with `await db.loadSnapshot(bytes)` instead of building
-from scratch.
+[docs/LIMITS.md](docs/LIMITS.md) has the whole list.
 
-**Not using npm?** The same kit (`~350 KB` engine + a thin embed layer) is
-vendored at [**wasm/**](wasm/) — import it by relative path instead
-(`import { connect } from "./wasm/cuttledb.mjs"`), keeping the `wasm/` folder
-next to `adapters/cuttledb.js` (the embed layer imports the SDK from there).
-Step-by-step setup, the browser recipe, and a runnable `node demo.mjs` are in
-[wasm/README.md](wasm/README.md).
+## More
 
----
-
-## Scaling out
-
-CuttleDB is single-instance native. Multi-machine deployments
-**compose from existing primitives** — `LOG` (change feed), `SUB`
-(push), and `SAVE`/`LOAD` (snapshots). Five reference architectures
-live in [**docs/DEPLOYMENT.md**](docs/DEPLOYMENT.md):
-
-| Pattern | Use when |
+| | |
 |---|---|
-| **Primary + read replicas** | Read-heavy, single writer |
-| **Sharded** | Data exceeds one machine's RAM |
-| **Geo-replicated reads** | Browser users across regions |
-| **Hot/cold tiering** | Most queries on recent data |
-| **Local-first / mobile** | App must work offline |
+| [docs/SQL.md](docs/SQL.md) | the SQL it takes, and where it differs from SQLite |
+| [docs/FILES.md](docs/FILES.md) | CSV and JSON files, in and out |
+| [PROTOCOL.md](PROTOCOL.md) | every command, with its answer |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | running it on a server |
+| [docs/UPGRADING.md](docs/UPGRADING.md) | **coming from 0.9.0: read this first**, numbers behave differently |
+| [trine/README.md](trine/README.md) | building it from source, and the C library |
+| [SECURITY.md](SECURITY.md) | checking a download's signature, reporting a fault |
 
-Composition uses the `Cluster` adapter class
-(`from cuttledb.cluster import Cluster` /
-`import { Cluster } from "cuttledb/cluster"`) and the
-`cuttledb.replicate` companion script.
+The engine is written in the assembly language of [Trine](https://github.com/mikedconcepcion/Trine), a sandboxed virtual
+machine that compiles it to machine code at start. The server around it is C.
 
----
+## Licence
 
-## Architecture
-
-CuttleDB ships as one self-contained binary. There is no daemon
-hierarchy, no embedded language interpreter, no plugin loader, no
-external runtime — the server, the column store, the indexes, the
-WAL, the subscription broadcast, and the TLS handshake are all the
-same process.
-
-```
-[client] ── line protocol over TCP / WebSocket ── [cuttledb-server]
-                                                         │
-                                                         ├── column store (INT / FLOAT / STRING / VEC / DATETIME)
-                                                         ├── HNSW + BM25 indexes
-                                                         ├── WAL (CRC32-framed, replay-on-start)
-                                                         ├── subscription broadcast (per-table)
-                                                         └── audit + metrics + slow-query log
-```
-
-For the wire format, see [PROTOCOL.md](PROTOCOL.md). For the
-roadmap, see [docs/ROADMAP.md](docs/ROADMAP.md).
-
----
-
-## License
-
-Apache-2.0. See [LICENSE](LICENSE).
-
-All client adapters, SDKs, docs, examples, benchmark scripts, and
-the wire protocol specification in this repository are open source
-under Apache-2.0.
-
-The `cuttledb-server` binary is distributed for free use (development,
-production, commercial). Source for the database engine inside the
-binary is not published in this repository; the binary plus the open
-adapters plus the wire protocol cover every supported integration.
-
-Release binaries are signed via sigstore (`cosign sign-blob` keyless
-flow). See [SECURITY.md](SECURITY.md) for the verification recipe
-and the disclosure policy.
+Apache-2.0 ([LICENSE](LICENSE)).

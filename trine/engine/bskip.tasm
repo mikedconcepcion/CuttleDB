@@ -1,0 +1,207 @@
+; ---- A query of one term passes over whole blocks of postings ------------------------------------------
+; A block of the largest class that is not its term's last ends with four pairs (u16 tf, u16 dl) that bound its
+; postings (bseal.tasm): each posting has tf at most a pair's tf and dl at least that pair's dl, so its
+; contribution idf w(tf, dl) is at most the pair's (k1 over 0, b from 0 to 1, idf over 0: the only range bsone
+; runs in), up to the arithmetic's last digits. When the heap of the best k is full and idf times the greatest of
+; the four w, times 1.000001, is under the binary32 just under the heap's worst score (r3, which the loop keeps to
+; pass over one posting unrounded; 0 until the heap is full), no posting of the block can enter the heap or tie
+; with its worst, and the block is passed over unread.
+; Not passed over: the term's last block (its pairs are not written yet), the small blocks, and every block of an
+; index in which a row may be listed twice or hold postings older than its dl (the root's +92: bprune's guard).
+; Placement (README.md): this file is after everything; it is reached by the target of bsone's call of
+; bhput. bqone puts the posting in the heap as that call did, then takes the search over with a copy of bsone's
+; loop, and returns with the chain ended (r15 0, r35 = r34), so bsone's own loop goes straight to its end. The
+; registers are bsone's (bone.tasm), but for the temporaries: whole numbers in r2, r5, r17, r18, r27, fractions in
+; r0 and r1 only. r24 (which bhput uses) is the root's mark, read again after each call.
+
+; bqone: row r10 (its score's bits r21) into the heap, then the rest of the term's postings. Uses what bsone uses.
+bqone:  call bhput
+        jmp  bq_c2
+bq_e:   ldc  r5, 65535                     ; the next block: bq_s is a loop of its own (the blocks passed over)
+bq_s:   jz   r15, bq_x
+        li   r17, 16
+        shr  r18, r15, r17
+        shl  r32, r18, r17
+        add  r32, r32, r50                 ; its slab
+        and  r35, r15, r5
+        addi r17, r35, 4
+        ldx.32 r34, r32, r17               ; its postings, its class << 16
+        ldx.32 r15, r32, r35               ; its next
+        jz   r15, bq_g
+        jnz  r24, bq_g
+        li   r17, 18
+        shr  r18, r34, r17
+        jz   r18, bq_g                     ; a small block: no pairs
+        addi r17, r35, 496
+        ldx.64 r2, r32, r17                ; the pairs: tf, dl, tf, dl
+        li   r27, 16
+        and  r17, r2, r5
+        shr  r2, r2, r27
+        and  r18, r2, r5
+        shr  r2, r2, r27
+        i2f  r1, r18
+        fmul r1, r25, r1                   ; B dl
+        fadd r1, r26, r1                   ; A + B dl
+        i2f  r0, r17
+        fadd r1, r0, r1                    ; tf + (A + B dl)
+        fmul r0, r0, r9                    ; tf (k1 + 1)
+        fdiv r0, r0, r1                    ; w, as the loop's
+        fmul r0, r36, r0
+        ldc  r1, 0x3FF0000A7C5AC472        ; 1.000001
+        fmul r0, r0, r1
+        flt  r17, r0, r3
+        jz   r17, bq_g                     ; a posting under this pair may reach the worst: the block is read
+        and  r17, r2, r5
+        shr  r2, r2, r27
+        and  r18, r2, r5
+        i2f  r1, r18
+        fmul r1, r25, r1
+        fadd r1, r26, r1
+        i2f  r0, r17
+        fadd r1, r0, r1
+        fmul r0, r0, r9
+        fdiv r0, r0, r1
+        fmul r0, r36, r0
+        ldc  r1, 0x3FF0000A7C5AC472        ; 1.000001
+        fmul r0, r0, r1
+        flt  r17, r0, r3
+        jz   r17, bq_g
+        addi r17, r35, 504
+        ldx.64 r2, r32, r17
+        and  r17, r2, r5
+        shr  r2, r2, r27
+        and  r18, r2, r5
+        shr  r2, r2, r27
+        i2f  r1, r18
+        fmul r1, r25, r1
+        fadd r1, r26, r1
+        i2f  r0, r17
+        fadd r1, r0, r1
+        fmul r0, r0, r9
+        fdiv r0, r0, r1
+        fmul r0, r36, r0
+        ldc  r1, 0x3FF0000A7C5AC472        ; 1.000001
+        fmul r0, r0, r1
+        flt  r17, r0, r3
+        jz   r17, bq_g
+        and  r17, r2, r5
+        shr  r2, r2, r27
+        and  r18, r2, r5
+        i2f  r1, r18
+        fmul r1, r25, r1
+        fadd r1, r26, r1
+        i2f  r0, r17
+        fadd r1, r0, r1
+        fmul r0, r0, r9
+        fdiv r0, r0, r1
+        fmul r0, r36, r0
+        ldc  r1, 0x3FF0000A7C5AC472        ; 1.000001
+        fmul r0, r0, r1
+        flt  r17, r0, r3
+        jz   r17, bq_g
+        jmp  bq_s                          ; passed over
+bq_g:   and  r34, r34, r5                  ; read: its postings from r35 to r34
+        addi r35, r35, 8
+        shl  r34, r34, r31
+        add  r34, r34, r35
+        mov  r16, r32
+        jz   r15, bq_p
+        li   r17, 16                       ; the block after it read from now
+        shr  r18, r15, r17
+        shl  r18, r18, r17
+        add  r18, r18, r50
+        and  r17, r15, r5
+        ldx.32 r17, r18, r17
+        jmp  bq_p
+bq_c:   mov  r21, r22                      ; into the heap: row r10, its score's bits
+        call bhput
+bq_c2:  ld.32 r24, r8, 92                  ; the mark: a row may be listed twice (bpmark.tasm's bp_add)
+        li   r3, 0
+        lt   r17, r11, r12
+        jnz  r17, bq_cr
+        addi r17, r13, -2
+        s2f  r3, r17                       ; full: the binary32 just under the worst's, as a double
+bq_cr:  mov  r16, r32
+        mov  r21, r19
+        li   r23, 0
+        jmp  bq_p
+bq_k:   mov  r33, r17                      ; another chunk of dl, 8,192 rows: bdlc, inline
+        add  r18, r17, r17
+        ldc  r17, 2144
+        add  r18, r18, r17
+        ldx.16 r18, r8, r18
+        li   r17, 16
+        shl  r19, r18, r17
+        add  r19, r19, r50
+        mov  r21, r19
+bq_p:   lt   r17, r35, r34
+        jz   r17, bq_e
+        ldx.32 r10, r16, r35               ; the row
+        shr  r17, r10, r6
+        ne   r18, r17, r33
+        jnz  r18, bq_k
+        addi r17, r35, 4
+        ldx.32 r37, r16, r17               ; tf
+        addi r35, r35, 8
+        and  r27, r10, r7
+        shl  r27, r27, r20
+        ldx.32 r27, r21, r27               ; dl
+        lt   r17, r27, r23
+        jnz  r17, bq_p                     ; tombstoned
+        jz   r30, bq_d                     ; no table
+        shr  r17, r27, r29
+        or   r17, r17, r37
+        shr  r17, r17, r29
+        jnz  r17, bq_d                     ; tf 16 or more, or dl 256 or more
+        shl  r5, r37, r29
+        shl  r5, r5, r29
+        or   r5, r5, r27
+        shl  r5, r5, r31                   ; w's entry: (tf << 8 | dl) x 8
+        ldx.64 r0, r28, r5
+        jnz  r0, bq_w                      ; filled (w > 0)
+        i2f  r0, r37
+        i2f  r1, r27
+        fmul r1, r25, r1
+        fadd r1, r26, r1
+        fadd r1, r0, r1
+        fmul r0, r0, r9
+        fdiv r0, r0, r1                    ; w, as below
+        stx.64 r28, r0, r5
+        ldc  r17, 32792                    ; and listed, for its clearing (bsrch's bsr_wc)
+        ldx.64 r18, r28, r17
+        addi r18, r18, 1
+        stx.64 r28, r18, r17
+        add  r18, r18, r18
+        ldc  r17, 32798
+        add  r18, r18, r17
+        stx.16 r28, r5, r18
+        jmp  bq_w
+bq_d:   i2f  r0, r37
+        i2f  r1, r27
+        fmul r1, r25, r1                   ; B dl
+        fadd r1, r26, r1                   ; A + B dl
+        fadd r1, r0, r1                    ; tf + (A + B dl)
+        fmul r0, r0, r9                    ; tf (k1 + 1)
+        fdiv r0, r0, r1                    ; w
+bq_w:   fmul r0, r36, r0                   ; idf w
+        flt  r17, r0, r3                   ; under the binary32 just under the worst: passed over unrounded
+        jnz  r17, bq_p
+        f2s  r22, r0                       ; the score's bits: one rounding
+        lt   r17, r11, r12
+        jnz  r17, bq_c                     ; room
+        sub  r17, r22, r13
+        ltu  r17, r17, r14                 ; worst < bits <= +inf
+        jnz  r17, bq_c
+        addi r17, r13, -1
+        ne   r17, r22, r17
+        jnz  r17, bq_p                     ; below the worst
+        li   r17, 32                       ; tied with it: the element decides (the rows need not ascend)
+        shl  r18, r22, r17
+        ldc  r17, 0xFFFFFFFF
+        xor  r2, r10, r17
+        or   r18, r18, r2
+        ltu  r17, r4, r18
+        jnz  r17, bq_c
+        jmp  bq_p
+bq_x:   mov  r34, r35                      ; the chain ended: bsone's loop finds no posting and no block
+        ret

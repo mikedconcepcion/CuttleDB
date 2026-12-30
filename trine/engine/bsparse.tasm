@@ -1,0 +1,196 @@
+; bsparse.tasm: bsrch's sparse form: the scores of a search that few rows match, in a table of a fixed
+; size instead of an array of four bytes a row the index has seen (which Trine zeroes, 240,000 bytes for 60,000
+; rows, whatever the search). s_bht is 4,096 slots of 8 bytes: u32 the row + 1 (0: empty), u32 the score's bits.
+; A row's slot is found from bits 20-31 of the row x 0x9E3779B1, then the next slot while another row holds it,
+; round to the first; at most 2,048 are taken (bsrch's bound), so an empty one is always met. The slots taken are
+; listed in s_blst (their byte offsets, 4 bytes each, in the order first taken) and zeroed after the search, so the
+; table is empty between searches; the list is never cleared (nothing reads past its count).
+; The loop's three references are in the registers the compiler keeps checked for the whole loop: r16
+; the block's slab, r21 the table of w (a reference with no table too: r24 says whether it is used), r28 the slots.
+
+; bsparse: phase 2 of bsrch in the sparse form: each term's postings in order, idf x w added to the row's slot with
+; one rounding, as bsrch's loop does in the array. Entered from bsr_wn (r3 1, r6 the live postings,
+; r7 k, r8 the root, r13 the terms, r24-r28 as there); leaves at bsr_h with r4 3, r5 the rows touched, and r36
+; that count again for bhxc. Uses r0-r6, r9-r12, r14, r16-r23, r27-r37.
+bsparse:
+        mov  r9, r28                       ; k1 + 1
+        ldd  r28, s_bht
+        ldd  r21, s_bwt
+        ldd  r11, s_blst
+        ldc  r6, 0x9E3779B1
+        li   r3, 17
+        ldc  r4, 0x7FF8
+        li   r5, 0                         ; the rows touched
+        li   r0, 13
+        ldc  r1, 8191
+        li   r2, 2
+        li   r23, 0
+        li   r10, 0
+        li   r29, 4                        ; the table's shifts
+        li   r30, 8
+        li   r31, 3
+bsp_t:  lt   r17, r10, r13
+        jz   r17, bsp_d
+        ldd  r18, s_bterm
+        li   r17, 4
+        shl  r17, r10, r17
+        addi r10, r10, 1
+        ldx.64 r14, r18, r17               ; the term's first block
+        addi r17, r17, 8
+        ldx.64 r36, r18, r17               ; idf
+        li   r33, -1                       ; the chunk of dl (r19): none yet
+bsp_e:  jz   r14, bsp_t
+        li   r17, 16                       ; hbref, inline
+        shr  r18, r14, r17
+        shl  r16, r18, r17
+        add  r16, r16, r50
+        ldc  r17, 65535
+        and  r35, r14, r17
+        addi r17, r35, 4
+        ldx.16 r34, r16, r17
+        ldx.32 r14, r16, r35
+        addi r35, r35, 8
+        li   r17, 3
+        shl  r34, r34, r17
+        add  r34, r34, r35
+bsp_p:  lt   r17, r35, r34
+        jz   r17, bsp_e
+        ldx.32 r12, r16, r35               ; the row
+        addi r17, r35, 4
+        ldx.32 r37, r16, r17               ; tf
+        addi r35, r35, 8
+        shr  r17, r12, r0                  ; dl's chunk, 8,192 rows
+        eq   r18, r17, r33
+        jnz  r18, bsp_k
+        mov  r33, r17
+        add  r18, r17, r17                 ; bdlc, inline
+        ldc  r17, 2144
+        add  r18, r18, r17
+        ldx.16 r18, r8, r18
+        li   r17, 16
+        shl  r19, r18, r17
+        add  r19, r19, r50
+bsp_k:  and  r27, r12, r1
+        shl  r27, r27, r2
+        ldx.32 r27, r19, r27               ; dl
+        lt   r17, r27, r23
+        jnz  r17, bsp_p                    ; tombstoned
+        jz   r24, bsp_c                    ; no table
+        shr  r17, r37, r29
+        shr  r18, r27, r30
+        or   r17, r17, r18
+        jnz  r17, bsp_c                    ; tf 16 or more, or dl 256 or more
+        shl  r32, r37, r30
+        or   r32, r32, r27
+        shl  r32, r32, r31                 ; w's entry: (tf << 8 | dl) x 8
+        ldx.64 r18, r21, r32
+        jnz  r18, bsp_w                    ; filled (w > 0)
+        i2f  r17, r37
+        fmul r18, r17, r9
+        i2f  r27, r27
+        fmul r27, r25, r27
+        fadd r27, r26, r27
+        fadd r27, r17, r27
+        fdiv r18, r18, r27                 ; w, as below
+        stx.64 r21, r18, r32
+        ldc  r17, 32792                    ; and listed, for its clearing (bsrch's bsr_wc)
+        ldx.64 r27, r21, r17
+        addi r27, r27, 1
+        stx.64 r21, r27, r17
+        add  r27, r27, r27
+        ldc  r17, 32798
+        add  r27, r27, r17
+        stx.16 r21, r32, r27
+        jmp  bsp_w
+bsp_c:  i2f  r17, r37
+        fmul r18, r17, r9                  ; tf (k1 + 1)
+        i2f  r27, r27
+        fmul r27, r25, r27                 ; B dl
+        fadd r27, r26, r27                 ; A + B dl
+        fadd r27, r17, r27                 ; tf + (A + B dl)
+        fdiv r18, r18, r27                 ; w
+bsp_w:  fmul r18, r36, r18                 ; the term: idf w
+        mul  r20, r12, r6
+        shr  r20, r20, r3
+        and  r20, r20, r4                  ; the row's slot
+        addi r27, r12, 1
+bsp_h:  ldx.32 r17, r28, r20
+        eq   r22, r17, r27
+        jnz  r22, bsp_f                    ; the row's own
+        jz   r17, bsp_n                    ; empty: the row's from now
+        addi r20, r20, 8                   ; another row's: the next slot, round to the first
+        and  r20, r20, r4
+        jmp  bsp_h
+bsp_n:  stx.32 r28, r27, r20
+        shl  r17, r5, r2
+        stx.32 r11, r20, r17               ; and listed
+        addi r5, r5, 1
+bsp_f:  addi r20, r20, 4
+        ldx.32 r22, r28, r20
+        s2f  r22, r22
+        fadd r22, r22, r18
+        f2s  r22, r22
+        stx.32 r28, r22, r20               ; the slot's score = binary32(the score + it): one rounding
+        jmp  bsp_p
+bsp_d:  mov  r36, r5
+        li   r3, 1
+        li   r4, 3
+        jmp  bsr_h
+
+; bhxs: the sparse form's hits: bhlst over the r11 slots listed in s_blst, the row and its score's bits read from
+; the slot. The rows are in the order first touched, so a tie with the worst is decided by the element, as there.
+; Uses r0-r5, r10, r11, r16-r24, r27-r29.
+bhxs:   ldd  r27, s_blst
+        ldd  r28, s_bht
+        li   r19, 2
+        shl  r19, r11, r19                 ; the list's bytes
+        addi r19, r19, 0
+        li   r29, 0
+        li   r11, 0
+bhx_l:  lt   r17, r29, r19
+        jz   r17, bhx_r
+        ldx.32 r20, r27, r29               ; the slot
+        addi r29, r29, 4
+        ldx.32 r10, r28, r20
+        addi r10, r10, -1                  ; its row
+        addi r20, r20, 4
+        ldx.32 r21, r28, r20               ; its score's bits
+        lt   r17, r11, r12
+        jnz  r17, bhx_i                    ; room
+        sub  r17, r21, r13
+        ltu  r17, r17, r14                 ; worst < bits <= +inf
+        jnz  r17, bhx_i
+        addi r17, r13, -1
+        ne   r17, r21, r17
+        jnz  r17, bhx_l                    ; below the worst
+        li   r17, 32                       ; tied with it: the element decides
+        shl  r18, r21, r17
+        ldc  r17, 0xFFFFFFFF
+        xor  r20, r10, r17
+        or   r18, r18, r20
+        ltu  r17, r4, r18
+        jz   r17, bhx_l
+bhx_i:  call bhput
+        jmp  bhx_l
+bhx_r:  ret
+
+; bhxc: the r36 slots listed in s_blst zeroed: s_bht empty again (after bhxs, or when the hits array could not be
+; made). Uses r17-r21, r28.
+bhxc:   ldd  r21, s_blst
+        ldd  r28, s_bht
+        li   r19, 2
+        shl  r19, r36, r19
+        li   r18, 0
+        li   r17, 0
+bhc_l:  lt   r20, r18, r19
+        jz   r20, bhc_r
+        ldx.32 r20, r21, r18
+        addi r18, r18, 4
+        stx.64 r28, r17, r20
+        jmp  bhc_l
+bhc_r:  ret
+
+.data s_bht
+.zero 32768
+.data s_blst
+.zero 32768

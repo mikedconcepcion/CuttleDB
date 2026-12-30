@@ -1,0 +1,565 @@
+; ---- SQL: expressions worked out -------------------------------------------------------------------------
+; ev runs an expression's nodes in order over a stack of values (s_sqs), 32 bytes each: +0 0 NULL, 1 a number, 2 a
+; text, 3 a vector; +8 the number's bits, or the object the text or vector stands in; +16 where in it; +24 its bytes
+; (a vector's dimensions). r54 the node, r55 the stack, r56 its first free byte. Each node jumps to the next one's
+; function (tailx); oc_end returns. Handlers use r0-r7, r16-r23 and save what else they touch.
+; Texts made on the way (||, LOWER) stand in up to eight objects of 65,528 bytes, S+2,560: which, S+2,624, and its
+; bytes used, S+2,632, start again with every expression: a text to be kept is copied by the one who keeps it.
+
+evk:    mov  r54, r1
+        jmp  ev_k
+
+; ev: the expression at r1: r0 the value's kind, r1 its bits or object, r2 where, r3 its length.
+ev:     mov  r54, r1
+        li   r16, 0
+        st.64 r52, r16, 2624
+        st.64 r52, r16, 2632
+ev_k:   ld.64 r55, r52, 224                 ; (evk: the texts made before are kept)
+        li   r56, 0
+        ldx.32 r16, r53, r54
+        tailx r16
+
+oc_end: addi r17, r56, -24
+        ldx.64 r1, r55, r17
+        addi r17, r56, -16
+        ldx.64 r2, r55, r17
+        addi r17, r56, -8
+        ldx.64 r3, r55, r17
+        addi r56, r56, -32
+        ldx.64 r0, r55, r56
+        ret
+
+; ev_num: the number r1 on the stack, then the next node. ev_nul: a NULL. ev_txt: the text r1, r2, r3.
+ev_num: li   r16, 1
+        stx.64 r55, r16, r56
+        addi r17, r56, 8
+        stx.64 r55, r1, r17
+        addi r56, r56, 32
+        addi r54, r54, 32
+        ldx.32 r16, r53, r54
+        tailx r16
+ev_nul: li   r16, 0
+        stx.64 r55, r16, r56
+        addi r56, r56, 32
+        addi r54, r54, 32
+        ldx.32 r16, r53, r54
+        tailx r16
+ev_txt: li   r16, 2
+ev_ref: stx.64 r55, r16, r56
+        addi r17, r56, 8
+        stx.64 r55, r1, r17
+        addi r17, r56, 16
+        stx.64 r55, r2, r17
+        addi r17, r56, 24
+        stx.64 r55, r3, r17
+        addi r56, r56, 32
+        addi r54, r54, 32
+        ldx.32 r16, r53, r54
+        tailx r16
+
+oc_num: addi r16, r54, 16
+        ldx.64 r1, r53, r16
+        tail ev_num
+oc_name: tail ev_nul                        ; (never run: rs made it a column)
+oc_null: tail ev_nul
+oc_text: addi r16, r54, 8
+        ldx.64 r2, r53, r16
+        addi r16, r54, 16
+        ldx.64 r3, r53, r16
+        mov  r1, r40
+        tail ev_txt
+oc_skip: addi r16, r54, 8                  ; an aggregate's own expression: past it
+        ldx.64 r54, r53, r16
+        ldx.32 r16, r53, r54
+        tailx r16
+oc_agg: addi r16, r54, 16                  ; its value, as the group left it
+        ldx.64 r4, r53, r16
+        ldx.64 r16, r52, r4
+        addi r17, r4, 8
+        ldx.64 r1, r52, r17
+        addi r17, r4, 16
+        ldx.64 r2, r52, r17
+        addi r17, r4, 24
+        ldx.64 r3, r52, r17
+        tail ev_ref
+
+; a column of the answer, by its name
+oc_ref: save r8, r8
+        mov  r8, r54
+        addi r16, r54, 8
+        ldx.64 r54, r53, r16
+        ldx.32 r16, r53, r54
+        callx r16
+        mov  r54, r8
+        mov  r16, r0
+        tail ev_ref
+
+; a column: its table's row at hand (a the table's record, b the column's base); r47 is that table afterwards
+evcell: addi r16, r54, 8
+        ldx.64 r3, r53, r16
+        addi r16, r54, 16
+        ldx.64 r1, r53, r16
+        ldx.64 r47, r52, r3
+        addi r16, r3, 24
+        ldx.64 r2, r52, r16
+        li   r16, 0
+        lt   r16, r2, r16
+        jnz  r16, evc_no
+        call cellr
+        li   r3, 1
+        ret
+evc_no: li   r3, 0
+        ret
+oc_coln: call evcell
+        jz   r3, oc_null
+        ldx.64 r1, r0, r1
+        feq  r16, r1, r1
+        jz   r16, oc_null                  ; NULL is a NaN
+        tail ev_num
+oc_colt: call evcell
+        jz   r3, oc_null
+        ldx.64 r4, r0, r1
+        ldc  r16, 0x10000
+        eq   r16, r4, r16
+        jnz  r16, oc_null
+        li   r16, 32
+        shr  r3, r4, r16
+        mov  r1, r40
+        li   r2, 0
+        jz   r3, oct_q
+        ldc  r17, 0xFFFF
+        and  r1, r4, r17
+        li   r16, 16
+        shr  r2, r4, r16
+        and  r2, r2, r17
+        shl  r1, r1, r16
+        add  r1, r1, r50
+oct_q:  tail ev_txt
+oc_colv: call evcell
+        jz   r3, oc_null
+        mov  r2, r1
+        mov  r1, r0
+        addi r16, r54, 16
+        ldx.64 r16, r53, r16
+        addi r16, r16, 72
+        ldx.32 r3, r47, r16
+        li   r16, 3
+        tail ev_ref
+
+; ev_two: the two numbers on top taken off: r2, r3; r0 0 when one is NULL (else the kinds multiplied).
+ev_two: addi r56, r56, -64
+        ldx.64 r16, r55, r56
+        addi r17, r56, 32
+        ldx.64 r17, r55, r17
+        mul  r0, r16, r17
+        addi r17, r56, 8
+        ldx.64 r2, r55, r17
+        addi r17, r56, 40
+        ldx.64 r3, r55, r17
+        ret
+
+; ev_cmp: the values at r1 and r2 of the stack, neither NULL: r0 below 0, 0 or above.
+ev_cmp: ldx.64 r16, r55, r1
+        li   r17, 1
+        ne   r16, r16, r17
+        addi r17, r1, 8
+        ldx.64 r18, r55, r17
+        addi r17, r2, 8
+        ldx.64 r19, r55, r17
+        jnz  r16, evq_t
+        flt  r16, r18, r19
+        flt  r17, r19, r18
+        sub  r0, r17, r16
+        ret
+evq_t:  addi r16, r1, 16
+        ldx.64 r20, r55, r16
+        addi r16, r1, 24
+        ldx.64 r3, r55, r16
+        addi r16, r2, 16
+        ldx.64 r5, r55, r16
+        addi r16, r2, 24
+        ldx.64 r6, r55, r16
+        mov  r1, r18
+        mov  r2, r20
+        mov  r4, r19
+        tail scmp
+
+; = <> < <= > >= (a), IS (b 1: NULL is NULL)
+oc_cmp: addi r56, r56, -64
+        addi r2, r56, 32
+        ldx.64 r16, r55, r56
+        ldx.64 r17, r55, r2
+        mul  r18, r16, r17
+        jz   r18, ocm_n
+        mov  r1, r56
+        call ev_cmp
+ocm_s:  addi r16, r54, 8
+        ldx.64 r4, r53, r16
+        li   r16, 0
+        li   r17, 2
+        lt   r17, r4, r17
+        jnz  r17, ocm_e
+        lt   r1, r0, r16                   ; 2 <, 5 >=
+        li   r17, 2
+        eq   r18, r4, r17
+        jnz  r18, ocm_q
+        li   r17, 5
+        eq   r18, r4, r17
+        jnz  r18, ocm_x
+        lt   r1, r16, r0                   ; 4 >, 3 <=
+        li   r17, 4
+        eq   r18, r4, r17
+        jnz  r18, ocm_q
+ocm_x:  li   r17, 1
+        xor  r1, r1, r17
+ocm_q:  i2f  r1, r1
+        tail ev_num
+ocm_e:  eq   r1, r0, r16
+        xor  r1, r1, r4
+        jmp  ocm_q
+ocm_n:  addi r4, r54, 16
+        ldx.64 r4, r53, r4
+        jz   r4, oc_null
+        or   r0, r16, r17                  ; both NULL: the same
+        jmp  ocm_s
+
+; AND and OR leave early when the left side decides; else both sides are looked at (NULL: not known)
+oc_andj: li  r4, 0
+        jmp  oaj
+oc_orj: li   r4, 1
+oaj:    addi r17, r56, -32
+        ldx.64 r16, r55, r17
+        jz   r16, oaj_go
+        addi r17, r56, -24
+        ldx.64 r1, r55, r17
+        li   r16, 0
+        feq  r16, r1, r16
+        eq   r16, r16, r4                  ; AND: go on when it is not 0; OR: when it is
+        jnz  r16, oaj_go
+        addi r16, r54, 8
+        ldx.64 r54, r53, r16
+        i2f  r1, r4
+        stx.64 r55, r1, r17
+        ldx.32 r16, r53, r54
+        tailx r16
+oaj_go: addi r54, r54, 32
+        ldx.32 r16, r53, r54
+        tailx r16
+oc_and: li   r4, 0
+        jmp  oan
+oc_or:  li   r4, 1
+oan:    addi r56, r56, -64
+        ldx.64 r5, r55, r56                ; the left: NULL, or it did not decide
+        addi r17, r56, 32
+        ldx.64 r6, r55, r17
+        jz   r6, oc_null
+        addi r17, r56, 40
+        ldx.64 r1, r55, r17
+        li   r16, 0
+        feq  r1, r1, r16
+        li   r17, 1
+        xor  r1, r1, r17                   ; the right's truth
+        eq   r16, r1, r4
+        jnz  r16, oan_q                    ; it decides
+        jz   r5, oc_null
+oan_q:  i2f  r1, r1
+        tail ev_num
+oc_not: addi r56, r56, -32
+        ldx.64 r16, r55, r56
+        jz   r16, oc_null
+        addi r17, r56, 8
+        ldx.64 r1, r55, r17
+        li   r16, 0
+        feq  r1, r1, r16
+        i2f  r1, r1
+        tail ev_num
+oc_isnul: addi r56, r56, -32
+        ldx.64 r1, r55, r56
+        li   r16, 0
+        eq   r1, r1, r16
+        addi r16, r54, 8
+        ldx.64 r16, r53, r16
+        xor  r1, r1, r16
+        i2f  r1, r1
+        tail ev_num
+
+; x IN (a values): r8 x, r9 the value at hand, r10 1 when one was NULL
+oc_in:  save r8, r11
+        addi r16, r54, 8
+        ldx.64 r11, r53, r16
+        li   r16, 32
+        mul  r16, r11, r16
+        sub  r9, r56, r16
+        addi r8, r9, -32
+        mov  r10, r56
+        mov  r56, r8
+        li   r1, 0
+        jz   r11, oin_n                    ; none: false, for NULL too
+        ldx.64 r16, r55, r8
+        jz   r16, oin_0
+        mov  r11, r10                      ; the end
+        li   r10, 0
+oin_l:  lt   r16, r9, r11
+        jz   r16, oin_e
+        ldx.64 r16, r55, r9
+        jz   r16, oin_u
+        mov  r1, r8
+        mov  r2, r9
+        call ev_cmp
+        jz   r0, oin_y
+oin_x:  addi r9, r9, 32
+        jmp  oin_l
+oin_u:  li   r10, 1
+        jmp  oin_x
+oin_e:  li   r1, 0
+        jz   r10, oin_n
+oin_0:  tail ev_nul
+oin_y:  ldc  r1, 0x3FF0000000000000
+oin_n:  tail ev_num
+
+; x BETWEEN lo AND hi
+oc_betw: save r8, r8
+        addi r56, r56, -96
+        li   r8, 1                         ; 1 true so far, 2 not known
+        ldx.64 r16, r55, r56
+        jz   r16, obt_nn
+        addi r2, r56, 32
+        ldx.64 r16, r55, r2
+        jz   r16, obt_1
+        mov  r1, r56
+        call ev_cmp
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, obt_no
+        jmp  obt_2
+obt_1:  li   r8, 2
+obt_2:  addi r2, r56, 64
+        ldx.64 r16, r55, r2
+        jz   r16, obt_nn
+        mov  r1, r56
+        call ev_cmp
+        li   r16, 0
+        lt   r16, r16, r0
+        jnz  r16, obt_no
+        li   r16, 1
+        ne   r16, r8, r16
+        jnz  r16, obt_nn
+        ldc  r1, 0x3FF0000000000000
+        tail ev_num
+obt_no: li   r1, 0
+        tail ev_num
+obt_nn: jmp  oin_0
+
+; x LIKE pattern (a 1: ESCAPE a character): % any run, _ one character, letters a to z whatever their case.
+; r8 x's object, r9 the place in it, r10 its end; r11, r12, r13 the pattern's; r14, r15 the places after the last %
+; (-1 none); r7 the escape's byte
+oc_like: save r8, r15
+        addi r16, r54, 8
+        ldx.64 r5, r53, r16
+        li   r7, -1
+        jz   r5, olk_a
+        addi r56, r56, -32
+        ldx.64 r16, r55, r56
+        jz   r16, olk_u
+        addi r16, r56, 24
+        ldx.64 r16, r55, r16
+        li   r17, 1
+        ne   r16, r16, r17
+        jnz  r16, olk_e
+        addi r16, r56, 8
+        ldx.64 r17, r55, r16
+        addi r16, r56, 16
+        ldx.64 r16, r55, r16
+        ldx.8 r7, r17, r16
+        and  r7, r7, r38
+olk_a:  addi r56, r56, -64
+        ldx.64 r16, r55, r56
+        addi r17, r56, 32
+        ldx.64 r17, r55, r17
+        mul  r16, r16, r17
+        jz   r16, oin_0
+        addi r16, r56, 8
+        ldx.64 r8, r55, r16
+        addi r16, r56, 16
+        ldx.64 r9, r55, r16
+        addi r16, r56, 24
+        ldx.64 r10, r55, r16
+        add  r10, r10, r9
+        addi r16, r56, 40
+        ldx.64 r11, r55, r16
+        addi r16, r56, 48
+        ldx.64 r12, r55, r16
+        addi r16, r56, 56
+        ldx.64 r13, r55, r16
+        add  r13, r13, r12
+        li   r14, -1
+        li   r15, -1
+olk_l:  lt   r16, r12, r13
+        jz   r16, olk_pe
+        ldx.8 r1, r11, r12
+        and  r1, r1, r38
+        addi r12, r12, 1
+        eq   r16, r1, r7
+        jnz  r16, olk_x
+        li   r16, 37                       ; '%'
+        eq   r16, r1, r16
+        jnz  r16, olk_p
+        li   r16, 95                       ; '_'
+        eq   r16, r1, r16
+        jnz  r16, olk_o
+olk_c:  lt   r16, r9, r10                  ; the byte itself
+        jz   r16, olk_no
+        ldx.8 r2, r8, r9
+        and  r2, r2, r38
+        addi r9, r9, 1
+        eq   r16, r1, r2
+        jnz  r16, olk_l
+        li   r17, 32
+        xor  r16, r1, r2
+        ne   r16, r16, r17
+        jnz  r16, olk_b
+        or   r1, r1, r17
+        addi r1, r1, -97
+        li   r16, 26
+        ltu  r16, r1, r16
+        jnz  r16, olk_l
+olk_b:  li   r16, 0                        ; no: the last % takes one character more
+        lt   r16, r14, r16
+        jnz  r16, olk_no
+        lt   r16, r15, r10
+        jz   r16, olk_no
+        mov  r1, r8
+        mov  r2, r15
+        mov  r3, r10
+        call unext
+        mov  r15, r2
+        mov  r9, r2
+        mov  r12, r14
+        jmp  olk_l
+olk_x:  lt   r16, r12, r13                 ; the escape: the byte after it, as it is
+        jz   r16, olk_no
+        ldx.8 r1, r11, r12
+        and  r1, r1, r38
+        addi r12, r12, 1
+        jmp  olk_c
+olk_p:  mov  r14, r12
+        mov  r15, r9
+        jmp  olk_l
+olk_o:  lt   r16, r9, r10
+        jz   r16, olk_no
+        mov  r1, r8
+        mov  r2, r9
+        mov  r3, r10
+        call unext
+        mov  r9, r2
+        jmp  olk_l
+olk_pe: lt   r16, r9, r10
+        jnz  r16, olk_b
+        ldc  r1, 0x3FF0000000000000
+        tail ev_num
+olk_no: li   r1, 0
+        tail ev_num
+olk_u:  addi r56, r56, -64
+        tail ev_nul
+olk_e:  ldd  r1, m_esc
+        tail sqer0
+
+; unext: the character at r2 of object r1 passed over, to r3 at most: r2 the next one's place. Uses r16-r18.
+unext:  ldx.8 r16, r1, r2
+        and  r16, r16, r38
+        addi r2, r2, 1
+        li   r17, 192
+        lt   r16, r16, r17
+        jnz  r16, un_e
+un_l:   lt   r16, r2, r3
+        jz   r16, un_e
+        ldx.8 r16, r1, r2
+        and  r16, r16, r17
+        li   r18, 128
+        ne   r16, r16, r18
+        jnz  r16, un_e
+        addi r2, r2, 1
+        jmp  un_l
+un_e:   ret
+
+.data m_esc
+.ascii "ESCAPE takes one character"
+; the function table: each node's function, then its types' (sqlres.tasm)
+.func oc_end
+.func rc_end
+.func oc_num
+.func rc_num
+.func oc_text
+.func rc_text
+.func oc_null
+.func rc_null
+.func oc_name
+.func rc_name
+.func oc_coln
+.func rc_num_2
+.func oc_colt
+.func rc_num_3
+.func oc_colv
+.func rc_num_4
+.func oc_ref
+.func rc_num_5
+.func oc_skip
+.func rc_skip
+.func oc_agg
+.func rc_agg
+.func oc_cmp
+.func rc_cmp
+.func oc_andj
+.func rc_andj
+.func oc_and
+.func rc_and
+.func oc_orj
+.func rc_andj_2
+.func oc_or
+.func rc_and_2
+.func oc_not
+.func rc_not
+.func oc_isnul
+.func rc_isnul
+.func oc_in
+.func rc_in
+.func oc_betw
+.func rc_betw
+.func oc_like
+.func rc_like
+.func oc_add
+.func rc_add
+.func oc_sub
+.func rc_add_2
+.func oc_mul
+.func rc_mul
+.func oc_div
+.func rc_mul_2
+.func oc_mod
+.func rc_mul_3
+.func oc_neg
+.func rc_neg
+.func oc_cat
+.func rc_cat
+.func oc_abs
+.func rc_neg_2
+.func oc_len
+.func rc_len
+.func oc_low
+.func rc_low
+.func oc_up
+.func rc_low_2
+.func oc_coal
+.func rc_coal
+.func oc_round
+.func rc_round
+.func oc_sub3
+.func rc_sub3
+.func oc_match
+.func rc_match
+.func oc_dist
+.func rc_dist
+.func oc_score
+.func rc_score
+.func oc_vec
+.func rc_num_6

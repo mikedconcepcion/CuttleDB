@@ -1,0 +1,870 @@
+; ---- SQL: words and vectors in a question ----------------------------------------------------------------
+; body MATCH 'words': the rows whose text has one of the words, by the column's BM25 index (made when there is none, as
+; LSEARCH does); SCORE() is the row's score, 0 for a row without a word. a <-> b, a <=> b, a <#> b: distances of
+; vectors.
+; S+2,672 how many MATCHes, S+2,680 1 when SCORE() was seen; 64 bytes a MATCH from S+2,688, 8 at the most: +0 its
+; table's record, +8 its column's base, +16 where its words begin, +24 where they end, +32 its hits (KNN's entries,
+; 4,096 a chunk), +40 how many, +48 every row's score (a32; 0: not made, the few hits are looked through), +24 then the
+; rows it covers, +56 the hit at hand when the table's rows are found by the hits (sqpath's way 4), or -1.
+
+; rc_match: x a column of texts, the words written in the statement or a value. a becomes the MATCH's record; the
+; same words asked of the same column again are the same MATCH.
+rc_match: addi r16, r54, 8
+        ldx.64 r16, r53, r16
+        jnz  r16, rma_q                    ; settled before
+        save r8, r15
+        addi r16, r56, -24
+        ldx.64 r8, r55, r16                ; the column's node
+        addi r16, r56, -8
+        ldx.64 r9, r55, r16                ; the words'
+        ldx.32 r16, r53, r8
+        li   r17, @oc_colt
+        ne   r16, r16, r17
+        jnz  r16, rma_c
+        addi r16, r8, 32
+        ne   r16, r16, r9
+        jnz  r16, rma_c
+        ldx.32 r16, r53, r9
+        li   r17, @oc_text
+        ne   r16, r16, r17
+        jnz  r16, rma_t
+        addi r16, r9, 32
+        ne   r16, r16, r54
+        jnz  r16, rma_t
+        addi r16, r8, 8
+        ldx.64 r10, r53, r16               ; the table's record
+        addi r16, r8, 16
+        ldx.64 r11, r53, r16               ; the column's base
+        addi r16, r9, 8
+        ldx.64 r12, r53, r16               ; the words
+        addi r16, r9, 16
+        ldx.64 r13, r53, r16
+        li   r14, 2688
+        ld.64 r15, r52, 2672
+        li   r16, 6
+        shl  r15, r15, r16
+        add  r15, r15, r14
+rma_l:  eq   r16, r14, r15
+        jnz  r16, rma_n
+        ldx.64 r16, r52, r14
+        ne   r16, r16, r10
+        jnz  r16, rma_x
+        addi r16, r14, 8
+        ldx.64 r16, r52, r16
+        ne   r16, r16, r11
+        jnz  r16, rma_x
+        addi r16, r14, 16
+        ldx.64 r2, r52, r16
+        addi r16, r14, 24
+        ldx.64 r3, r52, r16
+        sub  r3, r3, r2
+        mov  r1, r40
+        mov  r4, r40
+        mov  r5, r12
+        mov  r6, r13
+        call scmp
+        jz   r0, rma_s
+rma_x:  addi r14, r14, 64
+        jmp  rma_l
+rma_n:  li   r16, 3200
+        eq   r16, r14, r16
+        jnz  r16, rma_m
+        stx.64 r52, r10, r14
+        addi r16, r14, 8
+        stx.64 r52, r11, r16
+        addi r16, r14, 16
+        stx.64 r52, r12, r16
+        add  r13, r13, r12
+        addi r16, r14, 24
+        stx.64 r52, r13, r16
+        li   r17, 0
+        addi r16, r14, 48
+        stx.64 r52, r17, r16
+        li   r17, -1
+        addi r16, r14, 56
+        stx.64 r52, r17, r16
+        ld.64 r16, r52, 2672
+        addi r16, r16, 1
+        st.64 r52, r16, 2672
+rma_s:  addi r16, r54, 8
+        stx.64 r53, r14, r16
+rma_q:  addi r1, r56, -32
+        li   r2, 0
+        tail rset
+rma_c:  ldd  r1, m_mcol
+        tail sqer0
+rma_t:  ldd  r1, m_mtxt
+        tail sqer0
+rma_m:  ldd  r1, m_mmany
+        tail sqer0
+
+rc_score: ld.64 r16, r52, 192              ; no table, no MATCH
+        jz   r16, rsc_n
+        li   r1, 1
+        st.64 r52, r1, 2680
+        tail rpush
+rsc_n:  ldd  r1, m_score
+        tail sqer0
+
+; rc_dist: a vector column beside a vector written as a text (read once, here: oc_vec) or another column. The node: a
+; which distance, +24 1 the right one is written, 2 the left one, 3 neither, b the written one's sum of squares.
+rc_dist: addi r16, r54, 24
+        ldx.64 r16, r53, r16
+        jnz  r16, rdi_q                    ; settled before
+        save r8, r15
+        addi r16, r56, -32
+        ldx.64 r8, r55, r16                ; the left's type and first node, the right's
+        addi r16, r56, -24
+        ldx.64 r9, r55, r16
+        addi r16, r56, -16
+        ldx.64 r10, r55, r16
+        addi r16, r56, -8
+        ldx.64 r11, r55, r16
+        li   r12, 3                        ; how it will stand
+        li   r16, 3
+        eq   r17, r8, r16
+        eq   r18, r10, r16
+        and  r16, r17, r18
+        jnz  r16, rdi_b
+        li   r12, 1
+        mov  r1, r9
+        mov  r13, r11
+        addi r14, r13, 32                  ; the written side is one node
+        ne   r14, r14, r54
+        jnz  r17, rdi_w
+        jz   r18, rdi_no
+        li   r12, 2
+        mov  r1, r11
+        mov  r13, r9
+        addi r14, r13, 32
+        ne   r14, r14, r11
+rdi_w:  jnz  r14, rdi_no
+        ldx.32 r16, r53, r13
+        li   r17, @oc_text
+        ne   r16, r16, r17
+        jnz  r16, rdi_no
+        call rvdim                         ; r47, r15 the column, r0 its numbers
+        mov  r14, r0
+        li   r16, 2
+        shl  r1, r14, r16
+        call sqmem
+        mov  r11, r0
+        addi r16, r13, 8
+        ldx.64 r1, r53, r16
+        addi r16, r13, 16
+        ldx.64 r2, r53, r16
+        add  r2, r2, r1
+        mov  r3, r11
+        mov  r4, r14
+        li   r5, 0
+        call sqvec
+        li   r16, @oc_vec
+        ldc  r17, 0x300000000              ; the type 3
+        or   r16, r16, r17
+        stx.64 r53, r16, r13
+        addi r16, r13, 8
+        stx.64 r53, r11, r16
+        addi r16, r13, 16
+        stx.64 r53, r14, r16
+        mov  r18, r11
+        li   r19, 0
+        mov  r17, r14
+        vdot.f32x16 r17, r18, r18
+        addi r16, r54, 16
+        stx.64 r53, r17, r16
+        jmp  rdi_s
+rdi_b:  mov  r1, r9
+        call rvdim
+        mov  r14, r0
+        mov  r1, r11
+        call rvdim
+        ne   r16, r0, r14
+        jnz  r16, rdi_d
+rdi_s:  addi r16, r54, 24
+        stx.64 r53, r12, r16
+rdi_q:  addi r1, r56, -32
+        li   r2, 1
+        tail rset
+rdi_no: ldd  r1, m_dist
+        tail sqer0
+rdi_d:  ldd  r1, m_dims
+        tail sqer0
+
+; rvdim: the vector column whose node (or the node of an answer's column that is one) is r1: r0 its numbers, r47 its
+; table, r15 its base. Uses r1, r16, r17.
+rvdim:  ldx.32 r16, r53, r1
+        li   r17, @oc_ref
+        ne   r16, r16, r17
+        addi r17, r1, 8
+        ldx.64 r17, r53, r17
+        jnz  r16, rvd_c
+        mov  r1, r17
+        jmp  rvdim
+rvd_c:  ldx.64 r47, r52, r17
+        addi r16, r1, 16
+        ldx.64 r15, r53, r16
+        addi r16, r15, 72
+        ldx.32 r0, r47, r16
+        ret
+
+oc_vec: addi r16, r54, 8
+        ldx.64 r1, r53, r16
+        li   r2, 0
+        addi r16, r54, 16
+        ldx.64 r3, r53, r16
+        li   r16, 3
+        tail ev_ref
+
+oc_match: addi r56, r56, -64
+        ldx.64 r16, r55, r56
+        jnz  r16, oma_g
+        tail oc_null
+oma_g:  addi r16, r54, 8
+        ldx.64 r1, r53, r16
+        call mtscore
+        li   r16, 0
+        ne   r1, r0, r16
+        i2f  r1, r1
+        tail ev_num
+oc_score: li r1, 2688
+        call mtscore
+        jz   r1, osc_n
+        s2f  r1, r0
+        tail ev_num
+osc_n:  tail oc_null
+
+; mtscore: the score of the row at hand in the MATCH whose record is r1: r0 a binary32's bits, 0 without a word of it;
+; r1 0 when the table has no row at hand (LEFT JOIN). Uses r0-r7, r16-r18.
+mtscore: ldx.64 r2, r52, r1
+        addi r2, r2, 24
+        ldx.64 r2, r52, r2
+        li   r0, 0
+        lt   r16, r2, r0
+        jnz  r16, mts_n
+        addi r16, r1, 48
+        ldx.64 r3, r52, r16
+        jz   r3, mts_f
+        addi r16, r1, 24
+        ldx.64 r16, r52, r16
+        lt   r16, r2, r16
+        jz   r16, mts_q                    ; a row the index has not seen: it has no words
+        mov  r1, r3
+        call a32
+        ldx.32 r0, r0, r1
+        li   r1, 1
+        addi r16, r0, -1
+        ldc  r17, 0x7F800000
+        ltu  r16, r16, r17                 ; above 0, as bhits asks (an index of unusual k1 and b)
+        jnz  r16, mts_q
+        li   r0, 0
+        ret
+mts_n:  li   r1, 0
+mts_q:  ret
+mts_f:  addi r16, r1, 40                   ; a few hits: from the one at hand on, round to it
+        ldx.64 r4, r52, r16
+        jz   r4, mts_q
+        addi r16, r1, 32
+        ldx.64 r6, r52, r16
+        ld.64 r6, r6, 0
+        addi r7, r1, 56
+        ldx.64 r5, r52, r7
+        mov  r3, r4
+mts_l:  li   r16, 3
+        shl  r16, r5, r16
+        ldx.64 r17, r6, r16
+        ldc  r16, 0x7FFFFFFF
+        and  r18, r17, r16
+        eq   r18, r18, r2
+        jnz  r18, mts_y
+        addi r5, r5, 1
+        lt   r18, r5, r4
+        jnz  r18, mts_t
+        li   r5, 0
+mts_t:  addi r3, r3, -1
+        jnz  r3, mts_l
+        ret
+mts_y:  stx.64 r52, r5, r7
+        li   r18, 32
+        shr  r0, r17, r18
+        and  r0, r0, r16
+        ret
+
+; oc_dist: 0 straight-line, 1 cosine (1 less the cosine; 1 when one is all zeros), 2 the inner product, negative.
+; Uses r0-r7, r16-r23, r28.
+oc_dist: addi r56, r56, -64
+        addi r17, r56, 32
+        ldx.64 r16, r55, r56
+        ldx.64 r17, r55, r17
+        mul  r16, r16, r17
+        jz   r16, odi_n
+        addi r17, r56, 24
+        ldx.64 r3, r55, r17                ; the numbers in each
+        addi r17, r54, 8
+        ldx.64 r4, r53, r17
+        addi r17, r54, 24
+        ldx.64 r5, r53, r17
+        addi r17, r56, 8
+        ldx.64 r18, r55, r17
+        addi r17, r56, 16
+        ldx.64 r19, r55, r17
+        addi r17, r56, 40
+        ldx.64 r20, r55, r17
+        addi r17, r56, 48
+        ldx.64 r21, r55, r17
+        jz   r4, odi_l
+        li   r16, 2
+        ne   r17, r5, r16
+        jnz  r17, odi_g
+        mov  r6, r18                       ; the written one second
+        mov  r7, r19
+        mov  r18, r20
+        mov  r19, r21
+        mov  r20, r6
+        mov  r21, r7
+odi_g:  mov  r22, r3
+        vdot2.f32x16 r22, r18, r20         ; x y, and r23 x x
+        eq   r17, r4, r16
+        jnz  r17, odi_p
+        addi r17, r54, 16
+        ldx.64 r1, r53, r17
+        li   r16, 3
+        ne   r16, r5, r16
+        jnz  r16, odi_c
+        mov  r1, r3
+        vdot.f32x16 r1, r20, r20
+odi_c:  ldc  r16, 0x3D719799812DEA11       ; 1e-12: a length under 1e-6 counts as 1e-6 (as KNN's)
+        flt  r17, r1, r16
+        jz   r17, odi_c1
+        mov  r1, r16
+odi_c1: flt  r17, r23, r16
+        jz   r17, odi_c2
+        mov  r23, r16
+odi_c2: fmul r1, r1, r23
+        ldc  r17, 0x3FF0000000000000
+        fsqrt r1, r1
+        fdiv r1, r22, r1
+        flt  r16, r17, r1                  ; the rounding may pass 1 or -1
+        jnz  r16, odi_0
+        ldc  r18, 0xBFF0000000000000
+        flt  r16, r1, r18
+        jz   r16, odi_s
+        mov  r1, r18
+odi_s:  fsub r1, r17, r1
+odi_e:  feq  r16, r1, r1                   ; (a NaN is NULL)
+        jz   r16, odi_n
+        tail ev_num
+odi_0:  li   r1, 0
+        tail ev_num
+odi_p:  li   r16, 0
+        fsub r1, r16, r22
+        jmp  odi_e
+odi_n:  tail oc_null
+odi_l:  li   r1, 0                         ; binary64 throughout: no loss when the two are near each other
+        mov  r16, r18
+        mov  r28, r20
+odi_t:  ldx.32 r18, r16, r19
+        ldx.32 r17, r28, r21
+        s2f  r18, r18
+        s2f  r17, r17
+        fsub r17, r18, r17
+        fmul r17, r17, r17
+        fadd r1, r1, r17
+        addi r19, r19, 4
+        addi r21, r21, 4
+        addi r3, r3, -1
+        jnz  r3, odi_t
+        fsqrt r1, r1
+        jmp  odi_e
+
+; sqpmat: a condition of the list whose link stands at S+r1 is a MATCH of the table r9: r0 1, it leaves the list, and
+; the rows of the table's way r8 are its hits (way 4: +40 the MATCH, +48 its hits, +56 how many: mtprep). Uses r1,
+; r2, r16, r17.
+sqpmat: save r12, r13
+        mov  r13, r1
+spm_l:  li   r0, 0
+        ldx.64 r12, r52, r13
+        jz   r12, mts_q
+        ldx.64 r1, r52, r12
+        call ndend
+        sub  r16, r0, r1
+        li   r17, 96
+        ne   r16, r16, r17
+        jnz  r16, spm_n
+        addi r16, r1, 64
+        ldx.32 r16, r53, r16
+        li   r17, @oc_match
+        ne   r16, r16, r17
+        jnz  r16, spm_n
+        addi r16, r1, 72
+        ldx.64 r2, r53, r16
+        ldx.64 r16, r52, r2
+        ne   r16, r16, r9
+        jnz  r16, spm_n
+        addi r16, r12, 8
+        ldx.64 r16, r52, r16
+        stx.64 r52, r16, r13
+        li   r16, 0
+        addi r17, r2, 56
+        stx.64 r52, r16, r17
+        li   r16, 4
+        addi r17, r8, 8
+        stx.64 r52, r16, r17
+        addi r17, r8, 40
+        stx.64 r52, r2, r17
+        li   r0, 1
+        ret
+spm_n:  addi r13, r12, 8
+        jmp  spm_l
+
+; mtprep: after the plan: every MATCH's hits; then the nearest rows by the graph, when the question allows it.
+mtprep: ld.64 r17, r52, 2680
+        jz   r17, mtp_a
+        ld.64 r16, r52, 2672
+        ne   r16, r16, r17
+        jz   r16, mtp_a
+        ldd  r1, m_score
+        tail sqer0
+mtp_a:  save r8, r9
+        ld.64 r8, r52, 2672
+        li   r9, 2688
+mtp_l:  jz   r8, mtp_k
+        mov  r1, r9
+        call mtone
+        addi r9, r9, 64
+        addi r8, r8, -1
+        jmp  mtp_l
+mtp_k:  tail nrpath
+
+; mtone: the hits of the MATCH whose record is r1. r8 bsrch's root, r9 the record, r10 its table's, r11 rows, r12 how
+; many are asked for, r13 how many came, r14 the scores, r15 the hit at hand.
+mtone:  save r8, r15
+        mov  r9, r1
+        ldx.64 r10, r52, r9
+        ldx.64 r47, r52, r10
+        addi r16, r10, 32
+        ldx.64 r11, r52, r16
+        li   r13, 0
+        jz   r11, mto_e
+        addi r16, r9, 8
+        ldx.64 r1, r52, r16
+        addi r1, r1, -128
+        li   r16, 384
+        div  r1, r1, r16
+        call bgetq
+        jz   r0, sqmem_no
+        mov  r1, r0
+        call slab
+        mov  r8, r0
+        call mttop
+        mov  r12, r0
+        jnz  r0, mto_s
+        mov  r12, r11                      ; all of them, as they come
+        ldd  r16, s_sqh
+        li   r17, 1
+        st.64 r16, r17, 0
+mto_s:  mov  r1, r40
+        addi r16, r9, 16
+        ldx.64 r2, r52, r16
+        addi r16, r9, 24
+        ldx.64 r3, r52, r16
+        mov  r4, r12
+        li   r5, 0
+        call bsrch
+        ldd  r16, s_sqh
+        ld.64 r15, r16, 0
+        ld.64 r14, r16, 8
+        ld.64 r5, r16, 16
+        li   r17, 0
+        st.64 r16, r17, 0
+        st.64 r16, r17, 8
+        jnz  r14, mto_w
+        lt   r16, r0, r17
+        jnz  r16, sqmem_no
+        mov  r13, r0
+        jz   r13, mto_e
+        addi r16, r9, 32
+        stx.64 r52, r57, r16
+        jz   r15, mto_e                    ; the best only, best first
+        addi r16, r9, 56
+        ldx.64 r12, r52, r16               ; below 0: any row may be asked for
+        li   r16, 0
+        lt   r16, r12, r16
+        jnz  r16, mto_d
+        li   r16, 256
+        lt   r16, r16, r13
+        jz   r16, mto_e
+mto_d:  mov  r1, r11
+        li   r2, 2
+        call anew
+        jz   r0, sqmem_no
+        mov  r14, r0
+        li   r15, 0
+mto_f:  mov  r1, r57
+        mov  r2, r15
+        call ent
+        ldc  r16, 0x7FFFFFFF
+        and  r2, r0, r16
+        lt   r17, r2, r11
+        jz   r17, mto_n
+        li   r17, 32
+        shr  r3, r0, r17
+        and  r3, r3, r16
+        mov  r1, r14
+        call a32
+        stx.32 r0, r3, r1
+mto_n:  addi r15, r15, 1
+        lt   r16, r15, r13
+        jnz  r16, mto_f
+        mov  r5, r11
+        jmp  mto_k
+mto_w:  lt   r16, r11, r5                  ; the search's own scores (sqhnew), of r5 rows
+        jz   r16, mto_k
+        mov  r5, r11
+mto_k:  addi r16, r9, 48
+        stx.64 r52, r14, r16
+        addi r16, r9, 24
+        stx.64 r52, r5, r16
+        addi r16, r9, 56
+        ldx.64 r12, r52, r16
+        li   r16, 0
+        lt   r16, r12, r16
+        jnz  r16, mto_e
+        mov  r15, r5                       ; the hits from them, in the rows' order
+        mov  r12, r9
+        mov  r8, r10
+        mov  r9, r14
+        jnz  r13, mto_h
+        li   r6, 0
+        call bhits
+        mov  r1, r11
+        li   r2, 3
+        call anew
+        jz   r0, sqmem_no
+        mov  r57, r0
+mto_h:  li   r6, 1
+        call bhits
+        mov  r13, r11
+        mov  r9, r12
+        mov  r10, r8
+        addi r16, r9, 32
+        stx.64 r52, r57, r16
+mto_e:  addi r16, r9, 40
+        stx.64 r52, r13, r16
+        addi r16, r9, 56
+        ldx.64 r16, r52, r16
+        li   r17, 0
+        lt   r16, r16, r17
+        jnz  r16, mts_q
+        addi r16, r10, -968                ; the way's +56, and its +48
+        stx.64 r52, r13, r16
+        addi r16, r9, 32
+        ldx.64 r17, r52, r16
+        addi r16, r10, -976
+        stx.64 r52, r17, r16
+        ret
+
+; nr1: one table, all its rows shown by one ORDER BY with a LIMIT: r0 how many are wanted (the OFFSET's too), or 0;
+; r1 the term's first node, r2 1 when it goes down. Uses r16, r17.
+nr1:    li   r0, 0
+        ld.64 r16, r52, 192
+        ld.64 r17, r52, 296
+        mul  r16, r16, r17
+        li   r17, 1
+        ne   r16, r16, r17
+        jnz  r16, mts_q
+        ld.64 r16, r52, 352
+        ld.64 r17, r52, 320
+        or   r16, r16, r17
+        ld.64 r17, r52, 1056               ; other conditions
+        or   r16, r16, r17
+        jnz  r16, mts_q
+        ldc  r16, 16896
+        ldx.64 r1, r52, r16
+        addi r16, r16, 16
+        ldx.64 r2, r52, r16
+        li   r16, 1
+        and  r2, r2, r16
+nr1_r:  ldx.32 r16, r53, r1                ; an answer's column by its name: what stands there
+        li   r17, @oc_ref
+        ne   r16, r16, r17
+        jnz  r16, nr1_k
+        addi r16, r1, 8
+        ldx.64 r1, r53, r16
+        jmp  nr1_r
+nr1_k:  ld.64 r16, r52, 304
+        ld.64 r17, r52, 312
+        li   r18, 100000
+        ltu  r19, r16, r18
+        jz   r19, mts_q
+        ltu  r19, r17, r18
+        jz   r19, mts_q
+        add  r0, r16, r17
+        ret
+
+; mttop: only the best are wanted (ORDER BY SCORE() DESC LIMIT n, and no other condition): r0 how many, or 0.
+mttop:  addi r16, r9, 56
+        ldx.64 r16, r52, r16
+        li   r0, 0
+        lt   r16, r16, r0
+        jnz  r16, mts_q
+        call nr1
+        jz   r0, mts_q
+        jz   r2, mtt_n
+        ldx.32 r16, r53, r1
+        li   r17, @oc_score
+        ne   r16, r16, r17
+        jnz  r16, mtt_n
+        addi r1, r1, 32
+        ldx.32 r16, r53, r1
+        li   r17, @oc_end
+        ne   r16, r16, r17
+        jz   r16, mts_q
+mtt_n:  li   r0, 0
+        ret
+
+; nrpath: ORDER BY <vector column> <=> '[...]' LIMIT n of at most 1,000, and no condition: the rows come from the
+; column's HNSW index, when it has one and it gives as many as asked for (as KNN: ef 4 n, at least 100); without one,
+; from KNN's pass over all of them (nrall).
+nrpath: ld.64 r16, r52, 1032
+        jnz  r16, mts_q
+        call nr1
+        jz   r0, mts_q
+        jnz  r2, mts_q
+        li   r16, 1000
+        lt   r16, r16, r0
+        jnz  r16, mts_q
+        save r8, r61
+        mov  r8, r0
+        mov  r9, r1
+        call ndend
+        sub  r16, r0, r9
+        li   r17, 96
+        ne   r16, r16, r17
+        jnz  r16, mts_q
+        addi r16, r9, 64
+        ldx.32 r16, r53, r16
+        li   r17, @oc_dist
+        ne   r16, r16, r17
+        jnz  r16, mts_q
+        addi r16, r9, 72
+        ldx.64 r16, r53, r16
+        li   r17, 1
+        ne   r16, r16, r17
+        jnz  r16, mts_q
+        addi r16, r9, 88
+        ldx.64 r16, r53, r16               ; 1 or 2: one side is written
+        eq   r17, r16, r17
+        addi r10, r9, 32
+        jnz  r17, nrp_c
+        li   r17, 2
+        ne   r17, r16, r17
+        jnz  r17, mts_q
+        mov  r10, r9
+        addi r9, r9, 32
+nrp_c:  mov  r1, r9
+        call rvdim
+        mov  r11, r0
+        addi r16, r15, 372
+        ldx.32 r12, r47, r16
+        ld.64 r13, r52, 2080               ; rows
+        lt   r16, r13, r8
+        jz   r16, nrp_k
+        mov  r8, r13
+nrp_k:  jz   r8, mts_q
+        addi r16, r10, 8
+        ldx.64 r10, r53, r16
+        jnz  r12, nrp_h
+        mov  r14, r13
+        mov  r12, r10                      ; the query
+        mov  r10, r15                      ; the column's base
+        mov  r15, r8
+        mov  r8, r11                       ; the numbers in each
+        mov  r11, r15                      ; how many rows
+        li   r53, 0
+        call nrall
+        ldd  r52, s_sq
+        jz   r0, mts_q
+        st.64 r52, r11, 1080
+        st.64 r52, r57, 1072
+        jmp  nrp_w
+nrp_h:  call hctx
+        jz   r0, sqmem_no
+        mov  r1, r15
+        mov  r2, r12
+        call hset
+        ld.64 r30, r58, 80
+        li   r31, 0
+        mov  r32, r10
+        li   r33, 0
+        li   r16, 2
+        shl  r34, r11, r16
+        copy r30, r32, r34
+        mov  r1, r8
+        li   r16, 2
+        shl  r2, r8, r16
+        li   r16, 100
+        lt   r17, r2, r16
+        jz   r17, nrp_e
+        mov  r2, r16
+nrp_e:  call htopk
+        ld.64 r16, r58, 104
+        jnz  r16, sqmem_no
+        lt   r16, r0, r8
+        jnz  r16, mts_q
+        st.64 r52, r0, 1080
+        ld.64 r16, r58, 192
+        st.64 r52, r16, 1072
+nrp_w:  li   r16, 0
+        st.64 r52, r16, 1064
+        li   r16, 4
+        st.64 r52, r16, 1032
+        ret
+
+; nrall: KNN's pass over all the rows (knn.tasm's mode A, its workers too): r8 the numbers in each, r10 the column's
+; base, r11 k, r12 the query, r14 rows: r57 the best, r11 of them, r0 1; r0 0 when a chunk holds more rows than a call
+; takes (vectors of under 5 numbers).
+nrall:  addi r16, r10, 100
+        ldx.32 r9, r47, r16                ; cells a chunk
+        ldc  r16, 4095
+        lt   r17, r16, r9
+        li   r0, 0
+        jnz  r17, mts_q
+        mov  r1, r14
+        li   r2, 3
+        call anew
+        jz   r0, sqmem_no
+        mov  r57, r0
+        ldc  r1, 65520
+        call sqmem
+        mov  r55, r0
+        ldc  r1, 65528
+        call sqmem
+        mov  r56, r0
+        ldd  r16, s_kmode
+        li   r17, 3
+        st.64 r16, r17, 0
+        mov  r24, r12
+        li   r25, 0
+        mov  r1, r8
+        vdot.f32x16 r1, r24, r24
+        li   r53, 0
+        call kw_go                         ; the workers did it all: it comes back by kn_sort and sqknr, the mode 0
+        ldd  r16, s_kmode
+        ld.64 r17, r16, 0
+        jz   r17, nra_q
+        li   r17, 0
+        st.64 r16, r17, 0
+        mov  r15, r0                       ; the query's length
+        addi r16, r10, 84
+        ldx.32 r16, r47, r16
+        li   r17, 16
+        shl  r13, r16, r17
+        add  r13, r13, r50                 ; the chunk directory
+        li   r58, 0
+        ldc  r16, 4095
+        div  r59, r16, r9                  ; the chunks a call takes
+        li   r60, 0
+nra_l:  lt   r16, r60, r14
+        jz   r16, nra_s
+        div  r20, r60, r9
+        li   r21, 0
+nra_f:  lt   r16, r21, r59
+        jz   r16, nra_v
+        add  r22, r20, r21
+        mul  r23, r22, r9
+        lt   r16, r23, r14
+        jz   r16, nra_v
+        add  r16, r22, r22
+        ldx.16 r17, r13, r16
+        li   r18, 16
+        shl  r17, r17, r18
+        add  r17, r17, r50
+        li   r18, 3
+        shl  r18, r21, r18
+        stx.64 r56, r17, r18
+        addi r21, r21, 1
+        jmp  nra_f
+nra_v:  mul  r61, r21, r9
+        sub  r16, r14, r60
+        lt   r17, r16, r61
+        jz   r17, nra_n
+        mov  r61, r16
+nra_n:  mov  r1, r8
+        mov  r2, r61
+        mov  r3, r21
+        mov  r4, r9
+        li   r5, 0
+        call kvop_n
+        mov  r1, r60
+        li   r2, 0
+        call kfin
+        add  r60, r60, r61
+        jmp  nra_l
+nra_s:  call ksort
+nra_q:  li   r0, 1
+        ret
+
+; sqknr: kn_ret's end for BSEARCH, or for nrall when the workers ranked the rows (kw_go left by kn_sort): back to it.
+sqknr:  li   r17, 3
+        eq   r17, r16, r17
+        jz   r17, sqkn_b
+        ldd  r16, s_kmode
+        li   r17, 0
+        st.64 r16, r17, 0
+        ret
+sqkn_b: tail bs_knn
+
+; squdel: ixudel (ixtab.tasm), for ROLLBACK's rows put back after a DELETE; and the table's HNSW and BM25 indexes go, as
+; an INSERT in a transaction drops them: they still stand as the DELETE left them, so rows were missing from KNN and
+; LSEARCH. The next search makes the words' index again; KNN looks at every row.
+squdel: call ixudel
+        call h_drop
+        call b_drop
+        ret
+
+; sqhnew: the array of bsrch's r1 hits (bhnew), or, when a MATCH wants them all and every row has its score (r35 not
+; 3, the sparse form), 0: the scores (r9, of r15 rows) are what it wants. Uses what bhnew uses.
+sqhnew: ldd  r16, s_sqh
+        ld.64 r17, r16, 0
+        jz   r17, sqhn_b
+        li   r18, 3
+        eq   r17, r35, r18
+        jnz  r17, sqhn_b
+        st.64 r16, r9, 8
+        st.64 r16, r15, 16
+        li   r0, 0
+        ret
+sqhn_b: tail bhnew
+
+; sqhsort: bsrch's hits sorted (bhsort), or, when a MATCH wants them all, only made KNN's entries. Uses what bhsort
+; uses.
+sqhsort: ldd r16, s_sqh
+        ld.64 r16, r16, 0
+        jnz  r16, sqhs_u
+        tail bhsort
+sqhs_u: li   r5, 0
+        ldc  r24, 0x80000000FFFFFFFF
+sqhs_l: lt   r16, r5, r11
+        jz   r16, mts_q
+        call bhat
+        ldx.64 r0, r22, r23
+        xor  r0, r0, r24
+        stx.64 r22, r0, r23
+        addi r5, r5, 1
+        jmp  sqhs_l
+
+; +0 1: a MATCH wants all the hits   +8 every row's score, when bsrch made them   +16 how many rows they are
+.data s_sqh
+.zero 24
+.data m_mcol
+.ascii "MATCH looks in a TEXT column"
+.data m_mtxt
+.ascii "the words of MATCH are a text"
+.data m_mmany
+.ascii "at most 8 MATCHes in a statement"
+.data m_score
+.ascii "SCORE() stands beside exactly one MATCH"
+.data m_dist
+.ascii "a distance is between a VECTOR column and a vector: '[1, 2.5]' or another column"
+.data m_dims
+.ascii "vectors of different lengths"

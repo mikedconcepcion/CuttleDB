@@ -1,0 +1,546 @@
+; ---- numbers printed as they are, and sums that keep their fractions -------------
+; celout: a number's cell r1 appended to the reply: whole numbers as before; a fraction as the shortest text that
+; reads back as the same double. Uses r0-r7, r16-r31.
+celout: ldc  r16, -4332462841530417152     ; -2^63
+        fle  r17, r16, r1
+        jz   r17, ce_fr
+        ldc  r16, 4890909195324358656      ; 2^63
+        flt  r17, r1, r16
+        jz   r17, ce_fr
+        f2i  r0, r1
+        i2f  r17, r0
+        feq  r17, r17, r1
+        jz   r17, ce_fr
+        mov  r1, r0
+        tail oint
+ce_fr:  ld.64 r17, r51, 104
+        jnz  r17, ce_old
+        ldc  r16, 32700
+        lt   r16, r45, r16
+        jz   r16, ce_sl
+        ldc  r16, 0x7FFFFFFFFFFFFFFF
+        and  r16, r1, r16
+        ldc  r17, 0x3F1A36E2EB1C432D        ; under 0.0001: with an exponent, as "%g" writes it
+        lt   r16, r16, r17
+        jnz  r16, ce_sl
+        ldd  r3, n_p10
+        li   r4, 8
+        li   r7, 56
+        ldc  r6, 0x3FE0000000000000        ; 0.5 with v's sign
+        ldc  r16, -9223372036854775808
+        and  r16, r16, r1
+        or   r6, r6, r16
+        ldc  r18, 0x430C6BF526340000       ; 10^15
+ce_k:   ldx.64 r5, r3, r4                  ; the least k <= 6 with v = i / 10^k, i under 10^15: at most 15 digits,
+        fmul r17, r1, r5                   ; the quotient rounded once, so the text reads back
+        fadd r17, r17, r6
+        ldc  r19, 0x7FFFFFFFFFFFFFFF
+        and  r19, r17, r19
+        flt  r19, r19, r18
+        jz   r19, ce_sl
+        f2i  r0, r17
+        i2f  r17, r0
+        fdiv r17, r17, r5
+        feq  r17, r17, r1
+        jnz  r17, ce_ok
+        addi r4, r4, 8
+        lt   r17, r4, r7
+        jnz  r17, ce_k
+        jmp  ce_sl
+ce_ok:  li   r16, 0
+        lt   r16, r0, r16
+        jz   r16, ce_ps
+        li   r16, 45
+        stx.8 r43, r16, r45
+        addi r45, r45, 1
+        neg  r0, r0
+ce_ps:  f2i  r5, r5
+        div  r1, r0, r5
+        mul  r16, r1, r5
+        sub  r6, r0, r16
+        add  r6, r6, r5                    ; '1' and the k digits after the point; the '1' becomes the point
+        call oint
+        mov  r7, r45
+        mov  r1, r6
+        call oint
+        li   r16, 46
+        stx.8 r43, r16, r7
+        ret
+ce_old: call cast                          ; the old reading: (int64_t) of it, as 0.9.0
+        mov  r1, r0
+        tail oint
+ce_sl:  call celtxt
+        tail out_txt                       ; over the reply's two chunks
+
+; celtxt: the double r1's shortest text that reads back, in the scratch r51: r0 its length.
+celtxt: feq  r16, r1, r1
+        jz   r16, ct_nul                   ; a NULL: no text
+        save r8, r10
+        mov  r8, r1
+        li   r9, 15
+ct_l:   mov  r1, r8
+        mov  r2, r9
+        mov  r3, r51
+        li   r4, 0
+        call fp_fmtg
+        mov  r10, r0
+        li   r16, 17
+        eq   r16, r9, r16
+        jnz  r16, ct_e
+        mov  r1, r51
+        li   r2, 0
+        mov  r3, r10
+        call fp_read64
+        eq   r16, r0, r8
+        jnz  r16, ct_e
+        addi r9, r9, 1
+        jmp  ct_l
+ct_e:   mov  r0, r10
+        ret
+ct_nul: li   r0, 0
+        ret
+
+; okcell, oksum: "+OK <the number>\r\n" for MIN and MAX, and for SUM.
+okcell: ld.64 r17, r51, 104
+        jz   r17, ok_n
+        tail okfmt
+ok_n:   save r8, r8
+        mov  r8, r1
+        ldd  r1, s_okspace
+        li   r2, 4
+        call out_lit
+        mov  r1, r8
+        call celout
+ok_cr:  ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit
+        ret
+oksum:  addi r16, r12, 380                 ; okfmt (agg.tasm), but for a column that is marked (r12 its base), or of
+        ldx.32 r16, r47, r16               ; datetimes: colsum. (The test is here, not in a call of its own: 20 ns of 470.)
+        addi r17, r12, 68
+        ldx.32 r17, r47, r17
+        li   r18, 4
+        eq   r17, r17, r18
+        or   r16, r16, r17
+        jnz  r16, os_m
+os_c:   save r8, r8
+        mov  r8, r1
+        ldd  r1, s_okspace
+        li   r2, 4
+        call out_lit
+        mov  r1, r8
+        call cast
+        i2f  r16, r0
+        feq  r17, r16, r8
+        jz   r17, os_g
+        mov  r1, r0
+        call dec
+        jmp  os_out
+os_g:   mov  r1, r8
+        ld.64 r17, r51, 104
+        jz   r17, os_n
+        mov  r2, r51
+        call n_fmtg
+        jmp  os_out
+os_n:   call sumtxt
+os_out: mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        jmp  ok_cr
+os_m:   ld.64 r16, r51, 104                ; the old reading: the running sum, whatever it is
+        jnz  r16, os_c
+        call colsum
+        jmp  os_c
+
+; sumtxt: a sum or an average r1 as text in the scratch r51: whole, every digit; else 15 of them. r0 its length.
+sumtxt: call wholer
+        jnz  r0, st_w
+        feq  r16, r1, r1
+        jz   r16, ct_nul                   ; the average of none but NULLs
+        li   r2, 15
+        mov  r3, r51
+        li   r4, 0
+        tail fp_fmtg
+st_w:   mov  r1, r2
+        tail dec
+; wholer: r0 1 and r2 the int64 when the double r1 is whole and fits one; r1 kept. Uses r16, r17.
+wholer: li   r0, 0
+        ldc  r16, -4332462841530417152     ; -2^63
+        fle  r17, r16, r1
+        jz   r17, wl_q
+        ldc  r16, 4890909195324358656      ; 2^63
+        flt  r17, r1, r16
+        jz   r17, wl_q
+        f2i  r2, r1
+        i2f  r17, r2
+        feq  r0, r17, r1
+wl_q:   ret
+
+; ngval: GROUPBY's call in the place of n_fmtg: a group's value r1 (op r10) as text in r51: r0 its length. The other
+; registers kept (num.tasm).
+ngval:  call n_save
+        ld.64 r17, r51, 104
+        jnz  r17, ng_o
+        li   r16, 2                        ; MIN, MAX: a cell
+        eq   r17, r10, r16
+        li   r16, 3
+        eq   r16, r10, r16
+        or   r17, r17, r16
+        jnz  r17, ng_c
+        call sumtxt
+        tail n_restore
+ng_c:   call ntext
+        tail n_restore
+ng_o:   mov  r3, r2
+        li   r2, 6
+        li   r4, 0
+        call fp_fmtg
+        tail n_restore
+
+; ntext: the cell r1's text in r51, r0 its length: grepr's call in the place of dec.
+ntext:  ld.64 r17, r51, 104
+        jz   r17, nt_n
+        call cast
+        mov  r1, r0
+        tail dec
+nt_n:   call wholer
+        jz   r0, nt_c
+        mov  r1, r2
+        tail dec
+nt_c:   tail celtxt
+
+; ncast: ORDER BY's key of the cell r1: all of it (the old reading: (double)(int64_t) of it).
+ncast:  ld.64 r17, r51, 104
+        jnz  r17, nq_o
+        mov  r0, r1
+        ret
+nq_o:   call cast
+        i2f  r0, r0
+        ret
+
+; nmark: r16 not 0 when the number column at base r17's sum has to be added up: marked, or a datetime; never in the
+; old reading. Uses r18.
+nmark:  ld.64 r18, r51, 104
+        jnz  r18, nm_z
+        addi r16, r17, 68
+        ldx.32 r16, r47, r16
+        li   r18, 4
+        eq   r18, r16, r18
+        addi r16, r17, 380
+        ldx.32 r16, r47, r16
+        or   r16, r16, r18
+        ret
+nm_z:   li   r16, 0
+        ret
+
+; colsum: the marked column at base r12's sum: r1: the cells added up in row order, what each addition rounds off
+; (Knuth's two-sum) added at the end. Uses r2-r7, r16-r20, r28-r30.
+colsum: ld.32 r2, r47, 4                   ; rows left
+        addi r16, r12, 84
+        ldx.32 r3, r47, r16
+        li   r4, 16
+        shl  r3, r3, r4
+        add  r3, r3, r50                   ; the directory
+        li   r5, 0                         ; the chunk's entry
+        li   r1, 0                         ; the sum
+        li   r6, 0                         ; what its roundings lost
+        ldc  r7, 8191
+cu_ch:  jz   r2, cu_e
+        ldx.16 r16, r3, r5
+        shl  r16, r16, r4
+        add  r28, r16, r50
+        mov  r29, r7
+        lt   r16, r2, r7
+        jz   r16, cu_n
+        mov  r29, r2
+cu_n:   sub  r2, r2, r29
+        li   r16, 3
+        shl  r29, r29, r16
+        addi r5, r5, 2
+        li   r30, 0
+cu_l:   ldx.64 r17, r28, r30
+        fadd r18, r1, r17
+        fsub r19, r18, r1
+        fsub r20, r18, r19
+        fsub r20, r1, r20
+        fsub r17, r17, r19
+        fadd r17, r17, r20
+        fadd r6, r6, r17
+        mov  r1, r18
+        addi r30, r30, 8
+        lt   r16, r30, r29
+        jnz  r16, cu_l
+        jmp  cu_ch
+cu_e:   fadd r16, r1, r6
+        feq  r17, r16, r16
+        jz   r17, cu_q                     ; an infinity or a NaN among them: the sum alone says it
+        mov  r1, r16
+cu_q:   feq  r17, r1, r1
+        jz   r17, cu_nan
+        ret
+cu_nan: tail sqsumn                        ; NULLs among them (sqlnul.tasm)
+
+; GROUPBY: S+328 (gdirect.tasm's, not used on this way) is 1 when op is SUM or AVG over such a column. The rows then go
+; the general way, and a chunk of records has 8 bytes a record after it for what the additions round off. 2: the general
+; way without them (MIN or MAX of a column that held a NULL, or no room).
+; ngrow: the scan's rows into r9, and S+328.
+ngrow:  ld.32 r9, r47, 4
+        li   r16, 0
+        st.64 r15, r16, 328                ; (gdirect.tasm may have left something there)
+        li   r16, 1
+        eq   r17, r10, r16
+        li   r16, 4
+        eq   r16, r10, r16
+        or   r17, r17, r16
+        jz   r17, nw_m
+        mov  r17, r11
+        call nmark
+        jz   r16, nw_q
+        li   r16, 1
+        st.64 r15, r16, 328
+nw_q:   ret
+nw_m:   tail sqgmm                         ; sqlnul.tasm
+; ngtry: the jump to bn_try, but such a line takes ws_row.
+ngtry:  ld.64 r16, r15, 328
+        jz   r16, ngt_o
+        li   r16, 0
+        st.64 r15, r16, 320
+        tail ws_row
+ngt_o:  tail bn_try
+; ngchk: a chunk of records (r1 bytes); without room for the roundings the sums are added plainly from here on.
+ngchk:  ld.64 r16, r15, 328
+        li   r17, 1
+        ne   r16, r16, r17
+        jnz  r16, nh_p
+        ldc  r1, 40960
+        call galloc
+        jnz  r0, nh_q
+        li   r16, 2
+        st.64 r15, r16, 328
+        ldc  r1, 32768
+nh_p:   tail galloc
+nh_q:   ret
+; ngadd: r20 = the sum r20 + the value r19 of the record at r61 of r60; a NULL is not added, nor its row counted. Uses
+; r17, r18, r21-r23.
+ngadd:  ld.64 r17, r15, 328
+        jz   r17, na_p
+        feq  r18, r19, r19
+        jz   r18, na_nul
+        li   r18, 1
+        eq   r17, r17, r18
+        jnz  r17, na_k
+na_p:   fadd r20, r20, r19
+        ret
+na_nul: ld.64 r17, r51, 104
+        jnz  r17, na_p                     ; the old reading: a NaN is added
+        addi r17, r61, 4
+        ldx.32 r18, r60, r17
+        addi r18, r18, -1
+        stx.32 r60, r18, r17
+        ret
+na_k:   fadd r21, r20, r19
+        fsub r22, r21, r20
+        fsub r23, r21, r22
+        fsub r23, r20, r23
+        fsub r22, r19, r22
+        fadd r22, r22, r23
+        li   r17, 2
+        shr  r17, r61, r17
+        ldc  r18, 32768
+        add  r17, r17, r18
+        ldx.64 r23, r60, r17
+        fadd r23, r23, r22
+        stx.64 r60, r23, r17
+        mov  r20, r21
+        ret
+; ngend: the scan is done: S+232, and each sum gets its roundings (an infinity or a NaN stays as it is).
+ngend:  st.64 r15, r55, 232
+        ld.64 r16, r15, 328
+        li   r17, 1
+        ne   r16, r16, r17
+        jnz  r16, ne_q
+        li   r8, 0
+ne_l:   lt   r16, r8, r55
+        jz   r16, ne_q
+        mov  r1, r8
+        call grec
+        li   r17, 2
+        shr  r17, r1, r17
+        ldc  r18, 32768
+        add  r17, r17, r18
+        ldx.64 r18, r0, r17
+        addi r1, r1, 8
+        ldx.64 r19, r0, r1
+        fadd r18, r18, r19
+        feq  r17, r18, r18
+        jz   r17, ne_n
+        stx.64 r0, r18, r1
+ne_n:   addi r8, r8, 1
+        jmp  ne_l
+ne_q:   ret
+
+; nload: LOAD's call in the place of wh_lok: a number column with a cell that is not whole, or is 2^31 or more, is
+; marked, as nput marks it; any other's running sum is made anew from its cells. r1 the handle, kept.
+nload:  save r8, r15
+        mov  r15, r1
+        ld.64 r17, r51, 104
+        jnz  r17, no_e
+        ld.32 r8, r46, 8                   ; tables
+        li   r9, 64
+        ldc  r26, 0x7FFFFFFFFFFFFFFF
+        ldc  r27, 0x41E0000000000000       ; 2^31
+no_t:   jz   r8, no_e
+        ldx.32 r16, r46, r9
+        jz   r16, no_n
+        li   r17, 16
+        shl  r47, r16, r17
+        add  r47, r47, r50
+        ld.32 r10, r47, 0                  ; columns
+        li   r11, 128
+no_c:   jz   r10, no_n
+        addi r16, r11, 68
+        ldx.32 r16, r47, r16
+        addi r16, r16, -2
+        li   r17, 3
+        ltu  r16, r16, r17                 ; STRING, VEC, DATETIME (always added up)
+        jnz  r16, no_dt
+        ld.32 r12, r47, 4                  ; rows left
+        addi r16, r11, 84
+        ldx.32 r13, r47, r16
+        li   r16, 16
+        shl  r13, r13, r16
+        add  r13, r13, r50                 ; the directory
+        li   r14, 0
+        li   r31, 0                        ; the cells' sum, exact while they are small whole numbers
+no_h:   jz   r12, no_w
+        ldx.16 r16, r13, r14
+        li   r17, 16
+        shl  r16, r16, r17
+        add  r28, r16, r50
+        ldc  r29, 8191
+        lt   r16, r12, r29
+        jz   r16, no_k
+        mov  r29, r12
+no_k:   sub  r12, r12, r29
+        li   r16, 3
+        shl  r29, r29, r16
+        addi r14, r14, 2
+        li   r30, 0
+no_l:   ldx.64 r17, r28, r30
+        and  r18, r17, r26
+        lt   r18, r18, r27
+        jz   r18, no_m
+        f2i  r18, r17
+        i2f  r18, r18
+        feq  r18, r18, r17
+        jz   r18, no_m
+        fadd r31, r31, r17
+        addi r30, r30, 8
+        lt   r18, r30, r29
+        jnz  r18, no_l
+        jmp  no_h
+no_w:   addi r16, r11, 88                  ; not the file's: a marked column's running sum has lost digits, and the
+        stx.64 r47, r31, r16               ; column may have none of those cells left
+        jmp  no_d
+no_m:   addi r16, r11, 380
+        li   r17, 1
+        stx.32 r47, r17, r16
+        call sqnld                         ; and whether it holds a NULL (sqlnul.tasm)
+        jmp  no_d
+no_dt:  addi r16, r11, 68
+        ldx.32 r16, r47, r16
+        li   r17, 4
+        ne   r16, r16, r17
+        jnz  r16, no_d
+        call sqnld
+no_d:   addi r11, r11, 384
+        addi r10, r10, -1
+        jmp  no_c
+no_n:   addi r9, r9, 4
+        addi r8, r8, -1
+        jmp  no_t
+no_e:   mov  r1, r15
+        call wh_lok
+        ret
+
+; nheld: rowheld.tasm's rheld (its note says why it is written so), each cell by celout.
+nheld:  ld.32 r24, r47, 0
+        li   r0, 0
+        jz   r24, nz_q
+        li   r16, 16
+        lt   r17, r16, r24
+        jnz  r17, nz_q
+        li   r5, 196                       ; the first column's type (128 + 68)
+        li   r23, 2
+nz_y:   ldx.32 r19, r47, r5
+        ltu  r19, r19, r23                 ; INT or FLOAT
+        jz   r19, nz_q
+        addi r5, r5, 384
+        addi r24, r24, -1
+        jnz  r24, nz_y
+        save r8, r11
+        mov  r10, r1
+        ld.32 r9, r47, 0
+        ldd  r28, s_row
+        mov  r16, r47                      ; the table's header through a cached register: a load is one
+                                           ; machine instruction
+        ldc  r17, 8191
+        div  r2, r10, r17
+        mul  r3, r2, r17
+        sub  r3, r10, r3                   ; the row's place in its chunk
+        add  r2, r2, r2                    ; its chunk's entry in a directory
+        li   r27, 3
+        shl  r3, r3, r27
+        shl  r29, r9, r27                  ; the slots' end
+        li   r5, 128                       ; a column's base
+        li   r25, 0                        ; its slot
+        li   r26, 16
+nz_c:   addi r19, r5, 100
+        ldx.32 r19, r16, r19
+        ne   r19, r19, r17                 ; 8-byte cells
+        jnz  r19, nz_no
+        addi r19, r5, 84
+        ldx.32 r19, r16, r19
+        jz   r19, nz_no
+        shl  r19, r19, r26
+        add  r18, r19, r50                 ; the column's directory (not in a cached register: writing one
+        ldx.16 r19, r18, r2                ; inside a loop is a guard each time round)
+        jz   r19, nz_no
+        shl  r19, r19, r26
+        add  r19, r19, r50                 ; the row's chunk
+        stx.64 r28, r19, r25
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r18, r25, r29
+        jnz  r18, nz_c
+        li   r25, 0
+nz_t:   ldx.64 r19, r28, r25               ; the cells, one after another: nothing between them to wait for
+        ldx.64 r20, r19, r3
+        stx.64 r28, r20, r25
+        addi r25, r25, 8
+        lt   r18, r25, r29
+        jnz  r18, nz_t
+        li   r11, 0
+nz_l:   jz   r11, nz_v
+        li   r1, 44                        ; ',' as out_b appends it and the cast as cast does it, both in place
+        stx.8 r43, r1, r45                 ; (a call and its return are two indirect jumps each). The row is 340
+        addi r45, r45, 1                   ; bytes at most after GET's "+OK ": always in chunk 0
+nz_v:   ldd  r16, s_row
+        li   r17, 3
+        shl  r17, r11, r17
+        ldx.64 r1, r16, r17
+nz_o:   call celout
+        addi r11, r11, 1
+        lt   r16, r11, r9
+        jnz  r16, nz_l
+        li   r0, 1
+        ret
+nz_no:  li   r0, 0
+        ret
+nz_q:   ret
+
+.data n_p10                               ; 1, 10, ... 10^15 as doubles
+.i64 0x3FF0000000000000, 0x4024000000000000, 0x4059000000000000, 0x408F400000000000
+.i64 0x40C3880000000000, 0x40F86A0000000000, 0x412E848000000000, 0x416312D000000000
+.i64 0x4197D78400000000, 0x41CDCD6500000000, 0x4202A05F20000000, 0x42374876E8000000
+.i64 0x426D1A94A2000000, 0x42A2309CE5400000, 0x42D6BCC41E900000, 0x430C6BF526340000

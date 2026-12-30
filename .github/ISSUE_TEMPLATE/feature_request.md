@@ -24,11 +24,6 @@ need substrate access (SIMD, the wire protocol, the WAL, etc.) and
 can't be cleanly composed by a client. Help us see why your request
 needs to be in the engine. -->
 
-## How it fits the v0.7+ roadmap (if you've checked)
-
-<!-- See docs/ROADMAP.md. If your feature aligns with a planned
-item, link to it. If it doesn't, that's fine — describe the gap. -->
-
 ## Workarounds you're using today (if any)
 
 <!-- If you have a workaround, knowing what it is helps us

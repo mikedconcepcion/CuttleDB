@@ -1,0 +1,365 @@
+; ---- GROUPBY over one column of whole numbers: counted into a table, no hash ---------------------------
+; Taken from group.tasm's wv_f1 (one number column of 8-byte cells; the value's cells alike). gd_try reads the key
+; column's least and greatest values (vmin.f64, vmax.f64: totalOrder, so a NaN or an infinity shows at an end). When
+; both are whole numbers of magnitude at most 2^53 and the slots between them are 131,072 or fewer, the scan counts
+; into a table indexed by key - least: a slot is 16 bytes (+0 u32 rows, +4 u32 the first row, +8 f64 the
+; aggregate). Up to 3,276 slots the table is one object, the list of first-seen slots (u32) after the slots in it
+; (xa_*); above, chunks of 2,048 slots and a chunked list (xb_*). gd_out writes group.tasm's records from the list,
+; so everything after the scan is unchanged. A key that is not a whole number (a fraction, a -0) sends the scan
+; back to wf_row from row 0: the table path has written nothing wf_row reads. Otherwise (not eligible, no memory)
+; wf_row runs as before.
+; The row loops are shaped for Trine's compiler as it is (the engine is one region):
+; - its three cached references are the guest registers r16, r21 and r28 (the plan's choice over the whole
+;   engine), so the key chunk, the value chunk and the table are held in those: their access checks are made at
+;   the loop's pre-header and an access is one mov. Any other reference is checked at every access;
+; - a loop gets machine registers only when it is innermost and entered at its head alone: the rare blocks (a new
+;   group, MIN and MAX) sit inside the loop and every jump in it but the last goes forward;
+; - few registers written in the loop (r14, r17-r20, r22), since about four get a machine register.
+; S: +328 the table (an object, or a directory)   +336 the list (xb: u32, chunked)   +344 the least key   +352 slots.
+; The row loops call nothing. Their registers: r8 the chunk's first row, r9 rows, r10 op, r14 the row's byte in its
+; chunk, r16 the key chunk, r21 the value chunk, r28 the table (xb: the slot's chunk), r26 the least key, r27 xb's
+; directory, r23 xb's list, r29 the chunk's end (bytes), r30 xa's list's byte in the table, r32 op is SUM or AVG,
+; r33 op is MAX, r34 4, r35 3, r36 2,047, r37 16, r55 groups, r56 cells a chunk, r57 and r58 the key and value
+; columns' directories, r59 the chunk.
+
+gd_try: jz   r9, wf_row
+        addi r16, r13, 100
+        ldx.32 r56, r47, r16               ; cells a chunk
+        addi r16, r13, 84
+        ldx.32 r57, r47, r16
+        li   r37, 16
+        shl  r57, r57, r37
+        add  r57, r57, r50                 ; the key column's directory
+        ldc  r36, 0x7FFFFFFFFFFFFFFF
+        mov  r58, r36                      ; the least's totalOrder key so far: the order's end
+        ldc  r59, -9223372036854775808     ; the greatest's
+        li   r27, 0                        ; the chunk
+        mov  r28, r9                       ; rows left
+        li   r31, 0                        ; the span's offset (r30, r31: the pair)
+gd_mm:  jz   r28, gd_rng
+        add  r16, r27, r27
+        ldx.16 r17, r57, r16
+        shl  r17, r17, r37
+        add  r30, r17, r50
+        mov  r29, r56
+        lt   r16, r28, r29
+        jz   r16, gd_m1
+        mov  r29, r28
+gd_m1:  vmin.f64 r1, r30, r29
+        li   r16, 63
+        sar  r17, r1, r16
+        and  r17, r17, r36
+        xor  r1, r1, r17                   ; bits to key: x ^ (INT64_MAX where x is negative), its own inverse
+        lt   r16, r1, r58
+        jz   r16, gd_m2
+        mov  r58, r1
+gd_m2:  vmax.f64 r1, r30, r29
+        li   r16, 63
+        sar  r17, r1, r16
+        and  r17, r17, r36
+        xor  r1, r1, r17
+        lt   r16, r59, r1
+        jz   r16, gd_m3
+        mov  r59, r1
+gd_m3:  sub  r28, r28, r29
+        addi r27, r27, 1
+        jmp  gd_mm
+gd_rng: li   r16, 63
+        sar  r17, r58, r16
+        and  r17, r17, r36
+        xor  r58, r58, r17                 ; the least's bits
+        sar  r17, r59, r16
+        and  r17, r17, r36
+        xor  r59, r59, r17                 ; the greatest's
+        ldc  r18, 0x4340000000000000       ; 2^53: past it, or a NaN or an infinity at either end, the hash
+        and  r17, r58, r36
+        lt   r16, r18, r17
+        jnz  r16, wf_row
+        and  r17, r59, r36
+        lt   r16, r18, r17
+        jnz  r16, wf_row
+        f2i  r60, r58                      ; both ends whole numbers (a -0 is not: its bits do not come back)
+        i2f  r17, r60
+        ne   r16, r17, r58
+        jnz  r16, wf_row
+        f2i  r61, r59
+        i2f  r17, r61
+        ne   r16, r17, r59
+        jnz  r16, wf_row
+        sub  r61, r61, r60
+        addi r61, r61, 1                   ; the slots
+        ldc  r16, 131072
+        lt   r17, r16, r61
+        jnz  r17, wf_row
+        st.64 r15, r60, 344
+        st.64 r15, r61, 352
+        ldc  r16, 3276
+        lt   r17, r16, r61
+        jnz  r17, gd_big
+        li   r16, 20
+        mul  r1, r61, r16
+        call gv_al                         ; one object: 16 bytes a slot, then 4 a place in the list (galloc,
+        jz   r0, wf_row                    ; called in gpar.tasm: when worker VMs counted the table it
+        st.64 r15, r0, 328                 ; leaves no rows in r9, and gd_go's scan ends at its first test. The
+        jmp  gd_go                         ; call's target is all that changed here: see the note there)
+gd_big: mov  r1, r61                       ; the first-seen list: a group a slot at most
+        li   r2, 2
+        call anew
+        jz   r0, wf_row
+        st.64 r15, r0, 336
+        ld.64 r1, r15, 352
+        li   r2, 4
+        call anew                          ; chunks of 2,048 slots
+        jz   r0, wf_row
+        st.64 r15, r0, 328
+gd_go:  ld.64 r26, r15, 344
+        li   r34, 4
+        li   r35, 3
+        ldc  r36, 2047
+        li   r37, 16
+        li   r16, 1
+        eq   r32, r10, r16
+        eq   r17, r10, r34
+        or   r32, r32, r17                 ; SUM or AVG: the values added
+        eq   r33, r10, r35                 ; MAX
+        addi r16, r13, 100
+        ldx.32 r56, r47, r16
+        addi r16, r13, 84
+        ldx.32 r57, r47, r16
+        shl  r57, r57, r37
+        add  r57, r57, r50
+        mov  r58, r57                      ; COUNT reads no value: the key's chunk stands in, unread
+        jz   r10, gd_c0
+        addi r16, r11, 84
+        ldx.32 r58, r47, r16
+        shl  r58, r58, r37
+        add  r58, r58, r50
+gd_c0:  li   r59, 0
+        li   r8, 0
+        ld.64 r30, r15, 352
+        ldc  r17, 3276
+        lt   r18, r17, r30
+        jnz  r18, xb_go
+        shl  r30, r30, r34                 ; the list's first byte
+
+; -- one object: no reference is written inside xa_row --
+xa_ch:  lt   r17, r8, r9
+        jz   r17, gd_out
+        add  r17, r59, r59
+        ldx.16 r18, r57, r17
+        shl  r18, r18, r37
+        add  r16, r18, r50
+        ldx.16 r18, r58, r17
+        shl  r18, r18, r37
+        add  r21, r18, r50
+        ld.64 r28, r15, 328
+        sub  r29, r9, r8
+        lt   r17, r56, r29
+        jz   r17, xa_c1
+        mov  r29, r56
+xa_c1:  shl  r29, r29, r35
+        li   r14, 0
+xa_row: lt   r17, r14, r29
+        jz   r17, xa_nch
+        ldx.64 r18, r16, r14               ; the key's bits
+        f2i  r19, r18
+        i2f  r17, r19
+        ne   r17, r17, r18
+        jnz  r17, gd_bail
+        sub  r19, r19, r26
+        shl  r19, r19, r34                 ; its slot's byte
+        ldx.32 r17, r28, r19               ; rows so far
+        jnz  r17, xa_hit
+        li   r20, 3                        ; a new group: its first row, its place in the list
+        shr  r20, r14, r20
+        add  r20, r20, r8
+        addi r22, r19, 4
+        stx.32 r28, r20, r22
+        li   r20, 2
+        shl  r20, r55, r20
+        add  r20, r20, r30
+        shr  r22, r19, r34
+        stx.32 r28, r22, r20
+        addi r55, r55, 1
+        jz   r10, xa_hit
+        jnz  r32, xa_hit
+        ldx.64 r18, r21, r14               ; MIN, MAX: a group's first value as it is (0.9.0: count == 1)
+        addi r22, r19, 8
+        stx.64 r28, r18, r22
+xa_hit: addi r17, r17, 1
+        stx.32 r28, r17, r19
+        jz   r10, xa_nx                    ; COUNT
+        addi r19, r19, 8
+        ldx.64 r18, r21, r14               ; v
+        ldx.64 r17, r28, r19
+        jnz  r32, xa_sum
+        jnz  r33, xa_mx
+        flt  r20, r18, r17                 ; MIN: v < the least so far
+        jz   r20, xa_nx
+        stx.64 r28, r18, r19
+        jmp  xa_nx
+xa_mx:  flt  r20, r17, r18
+        jz   r20, xa_nx
+        stx.64 r28, r18, r19
+        jmp  xa_nx
+xa_sum: fadd r17, r17, r18
+        stx.64 r28, r17, r19
+xa_nx:  addi r14, r14, 8
+        jmp  xa_row
+xa_nch: shr  r17, r29, r35
+        add  r8, r8, r17
+        addi r59, r59, 1
+        jmp  xa_ch
+
+; -- chunks of 2,048 slots: r28 the slot's chunk (written each row, so checked each row), r19 the slot --
+xb_go:  ld.64 r27, r15, 328
+        ld.64 r23, r15, 336
+xb_ch:  lt   r17, r8, r9
+        jz   r17, gd_out
+        add  r17, r59, r59
+        ldx.16 r18, r57, r17
+        shl  r18, r18, r37
+        add  r16, r18, r50
+        ldx.16 r18, r58, r17
+        shl  r18, r18, r37
+        add  r21, r18, r50
+        sub  r29, r9, r8
+        lt   r17, r56, r29
+        jz   r17, xb_c1
+        mov  r29, r56
+xb_c1:  shl  r29, r29, r35
+        li   r14, 0
+xb_row: lt   r17, r14, r29
+        jz   r17, xb_nch
+        ldx.64 r18, r16, r14
+        f2i  r19, r18
+        i2f  r17, r19
+        ne   r17, r17, r18
+        jnz  r17, gd_bail
+        sub  r19, r19, r26
+        li   r17, 11
+        shr  r17, r19, r17
+        shl  r17, r17, r35
+        ldx.64 r28, r27, r17
+        and  r20, r19, r36
+        shl  r20, r20, r34                 ; the slot's byte in its chunk
+        ldx.32 r17, r28, r20
+        jnz  r17, xb_hit
+        li   r22, 3
+        shr  r22, r14, r22
+        add  r22, r22, r8
+        addi r18, r20, 4
+        stx.32 r28, r22, r18
+        li   r22, 13
+        shr  r22, r55, r22
+        shl  r22, r22, r35
+        ldx.64 r22, r23, r22               ; the list's chunk
+        ldc  r18, 8191
+        and  r18, r55, r18
+        li   r24, 2
+        shl  r18, r18, r24
+        stx.32 r22, r19, r18
+        addi r55, r55, 1
+        jz   r10, xb_hit
+        jnz  r32, xb_hit
+        ldx.64 r18, r21, r14
+        addi r22, r20, 8
+        stx.64 r28, r18, r22
+xb_hit: addi r17, r17, 1
+        stx.32 r28, r17, r20
+        jz   r10, xb_nx
+        addi r20, r20, 8
+        ldx.64 r18, r21, r14
+        ldx.64 r17, r28, r20
+        jnz  r32, xb_sum
+        jnz  r33, xb_mx
+        flt  r22, r18, r17
+        jz   r22, xb_nx
+        stx.64 r28, r18, r20
+        jmp  xb_nx
+xb_mx:  flt  r22, r17, r18
+        jz   r22, xb_nx
+        stx.64 r28, r18, r20
+        jmp  xb_nx
+xb_sum: fadd r17, r17, r18
+        stx.64 r28, r17, r20
+xb_nx:  addi r14, r14, 8
+        jmp  xb_row
+xb_nch: shr  r17, r29, r35
+        add  r8, r8, r17
+        addi r59, r59, 1
+        jmp  xb_ch
+
+; a key that is not a whole number: the hash, from row 0
+gd_bail: li  r55, 0
+        li   r8, 0
+        li   r14, 0
+        st.64 r15, r14, 312
+        jmp  wf_row
+
+; gd_out: the records, in first-seen order, from the list and the table; then the verb goes on (gout.tasm).
+; r56 groups, r57 the list (xb), r58 the table, r59 slots, r60 the slot.
+gd_out: mov  r56, r55
+        li   r8, 0
+        ld.64 r57, r15, 336
+        ld.64 r58, r15, 328
+        ld.64 r59, r15, 352
+go_lp:  lt   r16, r8, r56
+        jz   r16, go_end
+        ldc  r16, 1023
+        and  r17, r8, r16
+        jnz  r17, go_have
+        ldc  r1, 32768                     ; a chunk of 1,024 records (as ws_new; 131,072 groups at most here)
+        call galloc
+        jz   r0, wq_oom
+        li   r16, 10
+        shr  r17, r8, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        stx.64 r54, r0, r17
+go_have: mov r2, r8
+        ldc  r16, 3276
+        lt   r17, r16, r59
+        jnz  r17, go_b
+        li   r16, 2                        ; one object: the list after the slots
+        shl  r17, r2, r16
+        li   r16, 4
+        shl  r18, r59, r16
+        add  r17, r17, r18
+        ldx.32 r60, r58, r17
+        mov  r20, r58
+        shl  r21, r60, r16
+        jmp  go_c
+go_b:   mov  r1, r57
+        call a32
+        ldx.32 r60, r0, r1
+        li   r16, 11
+        shr  r17, r60, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r20, r58, r17
+        ldc  r16, 2047
+        and  r21, r60, r16
+        li   r16, 4
+        shl  r21, r21, r16
+go_c:   ldx.32 r23, r20, r21               ; rows
+        addi r16, r21, 4
+        ldx.32 r24, r20, r16               ; the first row
+        addi r16, r21, 8
+        ldx.64 r22, r20, r16               ; the aggregate
+        mov  r1, r8
+        call grec
+        stx.32 r0, r24, r1
+        addi r16, r1, 4
+        stx.32 r0, r23, r16
+        addi r16, r1, 8
+        stx.64 r0, r22, r16
+        ld.64 r17, r15, 344
+        add  r17, r17, r60
+        i2f  r17, r17
+        addi r16, r1, 16
+        stx.64 r0, r17, r16                ; the key
+        addi r8, r8, 1
+        jmp  go_lp
+go_end: mov  r55, r56
+        jmp  ws_done

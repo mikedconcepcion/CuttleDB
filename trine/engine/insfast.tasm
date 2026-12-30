@@ -1,0 +1,130 @@
+; ---- INSERT's row of numbers, parsed and stored in place ------------------------------------------
+; infast: the row r10 of the table r47 (r9 columns), the line's p (r42) at its first value. r0 1 when the row is
+; stored and p has passed its values; r0 0 and nothing changed when the table is not for this path: more than 16
+; columns, a column that is not an INT or a FLOAT, a composite or a column's own index (ixneed's), a column with no
+; chunk for the row (a chunk's first row: the general path asks the handle for it) or whose running sum is not a
+; number (xadd's NaN rules are the general path's).
+; Each field as scanc and pint read it: an optional '-', digits wrapping at 32 bits, anything else up to the ','
+; passed over; a missing value is 0. The cell is the number as a double, added to the column's running sum.
+; The general path makes seven calls a column for this, and a call and its return are two indirect jumps.
+; Keeps r8-r15; uses r0-r7, r16-r29.
+infast: li   r0, 0
+        jz   r9, nf_q
+        li   r16, 16
+        lt   r17, r16, r9
+        jnz  r17, nf_q
+        mov  r24, r9
+        li   r5, 196                       ; the first column's type (128 + 68)
+        li   r23, 2
+nf_y:   ldx.32 r19, r47, r5
+        ltu  r19, r19, r23                 ; INT or FLOAT
+        jz   r19, nf_q
+        addi r5, r5, 384
+        addi r24, r24, -1
+        jnz  r24, nf_y
+        ldc  r19, 28800                    ; a composite index (cxn): the general path asks for its memory.
+        ldx.32 r19, r47, r19               ; No call here: a return would leave the loops below in the
+        jnz  r19, nf_no                    ; compiler's unguarded copy
+        ldc  r17, 8191                     ; 8-byte cells: 8,191 a chunk
+        div  r2, r10, r17
+        mul  r3, r2, r17
+        sub  r3, r10, r3                   ; the row's place in its chunk
+        add  r2, r2, r2                    ; its chunk's entry in a directory
+        li   r27, 3
+        shl  r3, r3, r27
+        shl  r29, r9, r27                  ; the slots' end
+        ldd  r28, s_row
+        mov  r16, r47                      ; the table's header through a cached register: a load is one
+                                           ; machine instruction
+        li   r5, 128                       ; a column's base
+        li   r25, 0                        ; its slot
+        li   r26, 16
+nf_c:   addi r19, r5, 100
+        ldx.32 r19, r16, r19
+        ne   r19, r19, r17
+        jnz  r19, nf_no
+        addi r19, r5, 88
+        ldx.64 r20, r16, r19
+        feq  r19, r20, r20                 ; its running sum a number
+        jz   r19, nf_no
+        addi r19, r5, 368
+        ldx.32 r19, r16, r19
+        jnz  r19, nf_no                    ; an index of its own (ixneed's test)
+        addi r19, r5, 84
+        ldx.32 r19, r16, r19
+        jz   r19, nf_no
+        shl  r19, r19, r26
+        add  r18, r19, r50                 ; the column's directory (not in a cached register: writing one
+        ldx.16 r19, r18, r2                ; inside a loop is a guard each time round)
+        jz   r19, nf_no                    ; no chunk for this row yet
+        shl  r19, r19, r26
+        add  r19, r19, r50                 ; the row's chunk
+        stx.64 r28, r19, r25
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r18, r25, r29
+        jnz  r18, nf_c
+        sub  r19, r41, r42                 ; the values' bytes are copied beside the slots, at s_row + 128, and
+        ldc  r20, 896                      ; read there through r28: the line's own object is shorter than the
+        lt   r20, r20, r19                 ; widest access through any cached register, and read through one it
+        jnz  r20, nf_no                    ; would send the loop to the unguarded copy
+        li   r26, 128                      ; q, the place read in the copy
+        add  r4, r26, r19                  ; its end
+        jz   r19, nf_e
+        mov  r0, r28
+        li   r1, 128
+        mov  r6, r40
+        mov  r7, r42
+        copy r0, r6, r19
+        add  r42, r42, r19                 ; p: past the values (INSERT reads nothing after them)
+nf_e:   li   r5, 216                       ; the first column's running sum (128 + 88)
+        li   r25, 0
+        li   r24, 10
+        li   r22, 45                       ; '-'
+        li   r23, 44                       ; ','
+nf_s:   li   r17, 0                        ; the value
+        li   r18, 0                        ; its sign
+        lt   r19, r26, r4
+        jz   r19, nf_v
+        ldx.8 r20, r28, r26
+        ne   r19, r20, r22
+        jnz  r19, nf_d
+        li   r18, 1
+        addi r26, r26, 1
+nf_d:   lt   r19, r26, r4
+        jz   r19, nf_v
+        ldx.8 r20, r28, r26
+        addi r20, r20, -48                 ; '0'
+        ltu  r19, r20, r24                 ; 0..9 (anything below '0' wraps to a huge unsigned)
+        jz   r19, nf_k
+        mul  r17, r17, r24
+        add  r17, r17, r20
+        addi r26, r26, 1
+        jmp  nf_d
+nf_k:   lt   r19, r26, r4                  ; the rest of the field, to the ',' or the line's end
+        jz   r19, nf_v
+        ldx.8 r20, r28, r26
+        eq   r19, r20, r23
+        jnz  r19, nf_m
+        addi r26, r26, 1
+        jmp  nf_k
+nf_m:   addi r26, r26, 1                   ; past the ','
+nf_v:   jz   r18, nf_p
+        neg  r17, r17
+nf_p:   li   r19, 32                       ; wrap to int32, as pint does
+        shl  r17, r17, r19
+        sar  r17, r17, r19
+        i2f  r17, r17
+        ldx.64 r19, r28, r25
+        stx.64 r19, r17, r3
+        ldx.64 r20, r16, r5
+        fadd r20, r17, r20
+        stx.64 r16, r20, r5
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r19, r25, r29
+        jnz  r19, nf_s
+        li   r0, 1
+        ret
+nf_no:  li   r0, 0
+nf_q:   ret

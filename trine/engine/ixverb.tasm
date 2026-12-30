@@ -1,0 +1,582 @@
+; ---- INDEX <hid> <tid> <col> [<col>...] ------------------------------------------------------------------------
+; 0.9.0's: the table and the column (-ERR bad), then inside a transaction the handle and the cap; a
+; digit next makes a composite of up to 32 columns (each in range, not a vector), else HNSW (hverb.tasm),
+; else BM25 (bverb.tasm), else the column's string index, the tail ignored. A rebuild is ascending again. Outside a
+; transaction the old index goes; inside one it is kept for ROLLBACK (undo 6: a string index's column, or -1 and
+; the new composite's root) and COMMIT frees it. Registers: r8 hid, r9 tid, r10 col, r11 the new root, r12 the old
+; root, r13 the column's base or the composite's place, r14 the columns (u32 x 32, then u8 x 32 at +128), r15 cn.
+v_index: ldd r1, s_index
+        li   r2, 6
+        call lmatch
+        jz   r0, bad
+        li   r42, 6
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        call sksp
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call table
+        jz   r0, bad
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, bad
+        ld.32 r16, r47, 0
+        lt   r17, r10, r16
+        jz   r17, bad
+        li   r1, 1
+        call txck
+        jz   r0, finish
+        call atp
+        addi r16, r0, -48
+        li   r17, 10
+        ltu  r18, r16, r17
+        jnz  r18, ji_cx
+        ldd  r1, s_hnsw
+        li   r2, 4
+        call lmatch
+        jnz  r0, v_hnsw                    ; hverb.tasm
+        ldd  r1, s_bm25
+        li   r2, 4
+        call lmatch
+        jnz  r0, v_ibm                     ; bverb.tasm
+        mov  r1, r10
+        call colbase
+        mov  r13, r0
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        and  r17, r17, r38
+        li   r16, 2
+        ne   r18, r17, r16
+        jnz  r18, bad
+        mov  r1, r10
+        call sbuild
+        jz   r0, finish                    ; the handle is full: the reply is written
+        mov  r11, r0
+        addi r16, r13, 368
+        ldx.32 r12, r47, r16
+        stx.32 r47, r11, r16
+        jz   r48, ji_sf
+        call txhid
+        li   r1, 3
+        li   r2, 6                         ; UNDO_INDEX: a string index, the old one kept
+        mov  r3, r8
+        mov  r4, r9
+        li   r5, 0
+        mov  r6, r12
+        mov  r7, r10
+        host 4115
+        jmp  ji_ok
+ji_sf:  jz   r12, ji_ok
+        mov  r1, r12
+        call ixfree
+ji_ok:  host 4108                          ; LOGLINE (in a transaction buffered, or lost at the cap: 0.9.0's)
+        ld.32 r1, r47, 4
+        call ok_int
+        jmp  finish
+ji_cx:  li   r16, 160
+        alloc.arena r14, r16
+        st.32 r14, r10, 0
+        li   r15, 1
+ji_pl:  call atp                           ; more columns: a digit, at most 32 in all
+        addi r16, r0, -48
+        li   r17, 10
+        ltu  r18, r16, r17
+        jz   r18, ji_ck
+        li   r16, 32
+        lt   r17, r15, r16
+        jz   r17, ji_ck
+        call pnum
+        li   r16, 2
+        shl  r16, r15, r16
+        stx.32 r14, r0, r16
+        addi r15, r15, 1
+        call sksp
+        jmp  ji_pl
+ji_ck:  mov  r1, r14
+        mov  r2, r15
+        call sqcxc                         ; cxcols; one that holds a rule stays (sqlidx.tasm)
+        jz   r0, bad
+        mov  r1, r14
+        li   r2, 128
+        mov  r3, r15
+        jz   r48, ji_nt
+        call cxmatch                       ; in a transaction: the same list's old one out of the list, kept
+        mov  r13, r0
+        li   r12, 0
+        li   r16, 0
+        lt   r17, r13, r16
+        jnz  r17, ji_tf
+        mov  r1, r13
+        call cxdel
+        mov  r12, r0
+ji_tf:  call cxn
+        li   r16, 8
+        lt   r17, r0, r16
+        jz   r17, ji_fail
+        mov  r1, r14
+        li   r2, 128
+        mov  r3, r15
+        call cbuild
+        jz   r0, ji_tr
+        mov  r11, r0
+        mov  r1, r0
+        call cxput
+        call txhid
+        li   r1, 3
+        li   r2, 6                         ; UNDO_INDEX: a composite (-1), its root, the old one kept
+        mov  r3, r8
+        mov  r4, r9
+        mov  r5, r11
+        mov  r6, r12
+        li   r7, -1
+        host 4115
+        jmp  ji_ok
+ji_tr:  jz   r12, finish                   ; the handle is full: the old one back, as 0.9.0's failed build
+        mov  r1, r12
+        call cxput
+        jmp  finish
+ji_nt:  call cxbuild
+        jz   r0, ji_fail
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, finish                   ; the handle is full: the reply is written
+        jmp  ji_ok
+ji_fail: li  r45, 0
+        ldd  r1, s_cidxf
+        li   r2, 24
+        call out_lit
+        jmp  finish
+
+; cxcols: the r2 columns (i32) of the list r1 each in range of the table r47 and not a vector (r0 1), put as u8 at
+; the list's +128; else r0 0.
+cxcols: save r8, r10
+        mov  r8, r1
+        mov  r9, r2
+        li   r10, 0
+jv_lp:  lt   r16, r10, r9
+        jz   r16, jv_ok
+        li   r16, 2
+        shl  r16, r10, r16
+        ldx.32 r17, r8, r16
+        li   r16, 0
+        lt   r18, r17, r16
+        jnz  r18, jv_no
+        ld.32 r16, r47, 0
+        lt   r18, r17, r16
+        jz   r18, jv_no
+        mov  r1, r17
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r18, r47, r16
+        and  r18, r18, r38
+        li   r16, 3
+        eq   r18, r18, r16
+        jnz  r18, jv_no
+        addi r16, r10, 128
+        stx.8 r8, r17, r16
+        addi r10, r10, 1
+        jmp  jv_lp
+jv_ok:  li   r0, 1
+        ret
+jv_no:  li   r0, 0
+        ret
+
+; ---- FIND <hid> <tid> <col> <value>, FINDC <hid> <tid> <n> <c0>...<c(n-1)> <v0>\x1f<v1>... --------------------
+; 0.9.0's: FIND's value is the rest of the line, raw, to a NUL; a string column only. With an index
+; the key's list in its order, else the rows that match, ascending. FINDC canonicalises each segment (a string's
+; first 1,023 bytes to a NUL; a number's first 63 bytes by strtod, then cnum), joins them by 0x1f (-ERR bad past
+; 1,023 bytes), and looks up a composite over the same columns in the same order, else scans with each row's key.
+; The reply is 0.9.0's 64 KiB send buffer: ids cut by safe_appendf, then "]\r\n" past it (65,539 bytes at most).
+; Registers: r8 hid, r9 tid, r10 col or n, r11 the value or a row, r12 its length, r13 the column's base or
+; "wrote", r14 the root or the columns (u32 x 32, u8 x 32 at +128), r15 "wrote" or the key buffer.
+v_find: li   r16, 5
+        lt   r17, r41, r16
+        jnz  r17, bad
+        ld.8 r16, r40, 4
+        li   r17, 32
+        eq   r18, r16, r17
+        jnz  r18, jf_go
+        li   r17, 67                       ; 'C'
+        ne   r18, r16, r17
+        jnz  r18, bad
+        li   r16, 6
+        lt   r17, r41, r16
+        jnz  r17, bad
+        ld.8 r16, r40, 5
+        li   r17, 32
+        ne   r18, r16, r17
+        jnz  r18, bad
+        jmp  v_findc
+jf_go:  li   r42, 5
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        call sksp
+        mov  r11, r42
+        mov  r12, r42
+jf_nl:  lt   r16, r12, r41
+        jz   r16, jf_v
+        ldx.8 r16, r40, r12
+        jz   r16, jf_v
+        addi r12, r12, 1
+        jmp  jf_nl
+jf_v:   sub  r12, r12, r11
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 0
+        call table
+        jz   r0, bad
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, bad
+        ld.32 r16, r47, 0
+        lt   r17, r10, r16
+        jz   r17, bad
+        mov  r1, r10
+        call colbase
+        mov  r13, r0
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        and  r17, r17, r38
+        li   r16, 2
+        ne   r18, r17, r16
+        jnz  r18, bad
+        call fhead
+        addi r16, r13, 368
+        ldx.32 r14, r47, r16
+        jz   r14, jf_scan
+        mov  r1, r14
+        call slab
+        mov  r1, r0
+        mov  r2, r40
+        mov  r3, r11
+        mov  r4, r12
+        call ixlist
+        jmp  ftail
+jf_scan: li  r14, 0                       ; by scan, a chunk at a time: a cell's length (its top 32 bits) first
+        li   r15, 0
+        ld.32 r56, r47, 4                  ; the rows
+        addi r16, r13, 100
+        ldx.32 r55, r47, r16               ; cells a chunk
+        addi r16, r13, 84
+        ldx.32 r52, r47, r16               ; the directory's slab
+        li   r16, 16
+        shl  r52, r52, r16
+        add  r52, r52, r50
+        li   r58, 0                        ; the chunk's entry in the directory
+jf_ch:  lt   r17, r14, r56
+        jz   r17, ftail
+        ldx.16 r53, r52, r58
+        addi r58, r58, 2
+        li   r16, 16
+        shl  r53, r53, r16
+        add  r53, r53, r50                 ; the chunk
+        li   r57, 0                        ; the cell's byte in it
+        add  r54, r14, r55                 ; the chunk's last row, past
+        lt   r17, r56, r54
+        jz   r17, jf_sl
+        mov  r54, r56
+jf_sl:  lt   r17, r14, r54
+        jz   r17, jf_ch
+        ldx.64 r1, r53, r57
+        addi r57, r57, 8
+        li   r16, 32
+        shr  r16, r1, r16
+        ne   r17, r16, r12
+        jnz  r17, jf_sn
+        call cbytes
+        mov  r5, r2
+        mov  r3, r0
+        mov  r4, r1
+        mov  r1, r40
+        mov  r2, r11
+        call bcmp
+        jz   r0, jf_sn
+        mov  r1, r14
+        mov  r2, r15
+        call fout
+        li   r15, 1
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, ftail                    ; full: nothing more can show
+jf_sn:  addi r14, r14, 1
+        jmp  jf_sl                         ; the chunk's end: jf_ch
+
+v_findc: li  r42, 6
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        li   r16, 1
+        lt   r17, r10, r16
+        jnz  r17, bad
+        li   r16, 32
+        lt   r17, r16, r10
+        jnz  r17, bad
+        li   r16, 160
+        alloc.arena r14, r16
+        li   r11, 0
+jc_pl:  lt   r16, r11, r10
+        jz   r16, jc_t
+        call sksp
+        call pnum
+        jnz  r1, bad
+        li   r16, 2
+        shl  r16, r11, r16
+        stx.32 r14, r0, r16
+        addi r11, r11, 1
+        jmp  jc_pl
+jc_t:   mov  r1, r8
+        mov  r2, r9
+        li   r3, 0
+        call table
+        jz   r0, bad
+        mov  r1, r14
+        mov  r2, r10
+        call cxcols
+        jz   r0, bad
+        call sksp
+        call kbuf
+        mov  r15, r0
+        li   r12, 0                        ; the query key's length (from 1,024)
+        li   r11, 0
+jc_kl:  lt   r16, r11, r10
+        jz   r16, jc_look
+        mov  r13, r42                      ; the segment: to 0x1f, CR, LF or the end
+jc_sg:  lt   r16, r42, r41
+        jz   r16, jc_se
+        ldx.8 r17, r40, r42
+        li   r16, 31
+        eq   r18, r17, r16
+        jnz  r18, jc_se
+        li   r16, 13
+        eq   r18, r17, r16
+        jnz  r18, jc_se
+        li   r16, 10
+        eq   r18, r17, r16
+        jnz  r18, jc_se
+        addi r42, r42, 1
+        jmp  jc_sg
+jc_se:  addi r16, r11, 128
+        ldx.8 r1, r14, r16
+        and  r1, r1, r38
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        and  r17, r17, r38
+        li   r16, 2
+        ne   r18, r17, r16
+        jnz  r18, jc_num
+        sub  r3, r42, r13                  ; a string: at most 1,023 bytes, to a NUL
+        li   r16, 1023
+        le   r17, r3, r16
+        jnz  r17, jc_s1
+        mov  r3, r16
+jc_s1:  li   r4, 0
+jc_s2:  lt   r16, r4, r3
+        jz   r16, jc_s3
+        add  r16, r13, r4
+        ldx.8 r17, r40, r16
+        jz   r17, jc_s3
+        addi r4, r4, 1
+        jmp  jc_s2
+jc_s3:  mov  r2, r40
+        mov  r3, r13
+        jmp  jc_join
+jc_num: sub  r2, r42, r13                  ; a number: strtod of at most 63 bytes, then canonical
+        li   r16, 63
+        le   r17, r2, r16
+        jnz  r17, jc_n1
+        mov  r2, r16
+jc_n1:  mov  r1, r13
+        call n_strtodn                     ; (num.tasm)
+        mov  r1, r0
+        call cnum
+        mov  r4, r0
+        mov  r2, r51
+        li   r3, 0
+jc_join: jz  r11, jc_j1
+        li   r16, 1023
+        le   r17, r16, r12
+        jnz  r17, bad
+        ldc  r16, 1024
+        add  r16, r16, r12
+        li   r17, 31
+        stx.8 r15, r17, r16
+        addi r12, r12, 1
+jc_j1:  add  r16, r12, r4
+        ldc  r17, 1024
+        le   r18, r17, r16
+        jnz  r18, bad
+        mov  r20, r15
+        ldc  r21, 1024
+        add  r21, r21, r12
+        mov  r22, r2
+        mov  r23, r3
+        copy r20, r22, r4
+        add  r12, r12, r4
+        lt   r16, r42, r41                 ; past its 0x1f
+        jz   r16, jc_kn
+        ldx.8 r17, r40, r42
+        li   r16, 31
+        ne   r18, r17, r16
+        jnz  r18, jc_kn
+        addi r42, r42, 1
+jc_kn:  addi r11, r11, 1
+        jmp  jc_kl
+jc_look: call fhead
+        mov  r1, r14
+        li   r2, 128
+        mov  r3, r10
+        call cxmatch
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, jc_scan
+        mov  r1, r0
+        call cxat
+        mov  r1, r0
+        call slab
+        mov  r1, r0
+        mov  r2, r15
+        ldc  r3, 1024
+        mov  r4, r12
+        call ixlist
+        jmp  ftail
+jc_scan: li  r11, 0
+        li   r13, 0
+jc_sl:  ld.32 r16, r47, 4
+        lt   r17, r11, r16
+        jz   r17, ftail
+        mov  r1, r14
+        li   r2, 128
+        mov  r3, r10
+        mov  r4, r11
+        li   r5, 0
+        call ckey
+        ne   r16, r0, r12
+        jnz  r16, jc_sn
+        mov  r1, r15
+        li   r2, 0
+        mov  r3, r15
+        ldc  r4, 1024
+        mov  r5, r12
+        call bcmp
+        jz   r0, jc_sn
+        mov  r1, r11
+        mov  r2, r13
+        call fout
+        li   r13, 1
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, ftail
+jc_sn:  addi r11, r11, 1
+        jmp  jc_sl
+
+; ixlist: the reply's ids for the key that is the r4 bytes of object r2 from r3 in the index whose root object is r1:
+; its list, in order (0.9.0's stridx_find), each by fout; it stops once the reply is full.
+ixlist: save r8, r12
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        mov  r1, r2
+        mov  r2, r3
+        mov  r3, r4
+        call ixhash
+        mov  r5, r0
+        mov  r1, r8
+        mov  r2, r9
+        mov  r3, r10
+        mov  r4, r11
+        call ixget
+        jz   r0, jl_end
+        mov  r1, r0
+        call nref
+        addi r1, r1, 8
+        ldx.32 r8, r0, r1                  ; the first row's node
+        mov  r9, r8
+        li   r10, 0
+jl_lp:  mov  r1, r9
+        call nref
+        mov  r11, r0
+        mov  r12, r1
+        ldx.32 r1, r11, r12
+        mov  r2, r10
+        call fout
+        li   r10, 1
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, jl_end
+        addi r16, r12, 4
+        ldx.32 r9, r11, r16
+        ne   r17, r9, r8
+        jnz  r17, jl_lp
+jl_end: ret
+
+; fhead: a long reply begun: "+OK [". fout: id r1, after a ';' when r2 (an id before it) and the buffer has room,
+; as 0.9.0's safe_appendf "%d". ftail: "]\r\n", flushing when the 64 KiB are full, then the end.
+fhead:  call bigrep
+        ldd  r1, s_okbr
+        li   r2, 5
+        jmp  out_lit
+fout:   save r8, r8
+        mov  r8, r1
+        jz   r2, qp_n
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, qp_n
+        li   r1, 59                        ; ';'
+        call out_b
+qp_n:   mov  r1, r8
+        call oint
+        ret
+ftail:  li   r1, 93                        ; ']'
+        call outbf
+        li   r1, 13
+        call outbf
+        li   r1, 10
+        call outbf
+        jmp  finish
+outbf:  ldc  r16, 65536
+        lt   r17, r45, r16
+        jnz  r17, out_b
+        save r8, r8
+        mov  r8, r1
+        call flush
+        mov  r1, r8
+        call out_b
+        ret
+
+.data s_index
+.ascii "INDEX "
+.data s_hnsw
+.ascii "HNSW"
+.data s_bm25
+.ascii "BM25"
+.data s_cidxf
+.ascii "-ERR cidx_build_failed\r\n"

@@ -1,0 +1,261 @@
+; ---- ISO 8601 (0.9's iso8601_parse and civil_to_epoch_ms) ---------------------------------------------------
+; iso: the field at r1, r2 bytes: YYYY-MM-DD[(T|t| )HH:MM:SS[.f...][Z|z|(+|-)HH[:]MM]], then the bounds;
+; r0 1 and r1 the epoch milliseconds, or r0 0. Uses r24-r37 and idn (which uses r0, r1, r16-r19).
+iso:    li   r0, 0
+        li   r16, 10
+        lt   r17, r2, r16
+        jnz  r17, is_end
+        add  r25, r1, r2                   ; the end
+        mov  r26, r1                       ; i
+        li   r1, 4
+        call idn
+        jnz  r1, is_no
+        mov  r27, r0                       ; y
+        li   r1, 45                        ; '-'
+        call isch
+        jz   r0, is_no
+        li   r1, 2
+        call idn
+        jnz  r1, is_no
+        mov  r28, r0                       ; m
+        li   r1, 45
+        call isch
+        jz   r0, is_no
+        li   r1, 2
+        call idn
+        jnz  r1, is_no
+        mov  r29, r0                       ; d
+        li   r30, 0                        ; hh
+        li   r31, 0                        ; mm
+        li   r32, 0                        ; ss
+        li   r33, 0                        ; ms
+        li   r34, 0                        ; the zone, minutes
+        lt   r16, r26, r25
+        jz   r16, is_chk
+        ldx.8 r17, r40, r26
+        li   r18, 84                       ; 'T'
+        eq   r19, r17, r18
+        li   r18, 116                      ; 't'
+        eq   r20, r17, r18
+        or   r19, r19, r20
+        li   r18, 32
+        eq   r20, r17, r18
+        or   r19, r19, r20
+        jz   r19, is_chk
+        addi r26, r26, 1
+        addi r16, r26, 8
+        lt   r17, r25, r16
+        jnz  r17, is_no
+        li   r1, 2
+        call idn
+        jnz  r1, is_no
+        mov  r30, r0
+        li   r1, 58                        ; ':'
+        call isch
+        jz   r0, is_no
+        li   r1, 2
+        call idn
+        jnz  r1, is_no
+        mov  r31, r0
+        li   r1, 58
+        call isch
+        jz   r0, is_no
+        li   r1, 2
+        call idn
+        jnz  r1, is_no
+        mov  r32, r0
+        lt   r16, r26, r25                 ; .fff
+        jz   r16, is_tz
+        ldx.8 r17, r40, r26
+        li   r18, 46                       ; '.'
+        ne   r16, r17, r18
+        jnz  r16, is_tz
+        addi r26, r26, 1
+        li   r35, 0                        ; digits taken
+is_fr:  li   r16, 3
+        lt   r17, r35, r16
+        jz   r17, is_fp
+        mov  r1, r26
+        call isdg
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, is_fp
+        li   r16, 10
+        mul  r33, r33, r16
+        add  r33, r33, r0
+        addi r26, r26, 1
+        addi r35, r35, 1
+        jmp  is_fr
+is_fp:  li   r16, 3
+        lt   r17, r35, r16
+        jz   r17, is_fs
+        li   r16, 10
+        mul  r33, r33, r16
+        addi r35, r35, 1
+        jmp  is_fp
+is_fs:  mov  r1, r26                       ; more digits are dropped
+        call isdg
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, is_tz
+        addi r26, r26, 1
+        jmp  is_fs
+is_tz:  lt   r16, r26, r25
+        jz   r16, is_chk
+        ldx.8 r17, r40, r26
+        li   r18, 90                       ; 'Z'
+        eq   r19, r17, r18
+        li   r18, 122                      ; 'z'
+        eq   r20, r17, r18
+        or   r19, r19, r20
+        jnz  r19, is_chk                   ; (what follows a Z is ignored)
+        li   r36, 1
+        li   r18, 43                       ; '+'
+        eq   r19, r17, r18
+        jnz  r19, is_tzs
+        li   r36, -1
+        li   r18, 45                       ; '-'
+        eq   r19, r17, r18
+        jz   r19, is_chk
+is_tzs: addi r26, r26, 1
+        addi r16, r26, 4
+        lt   r17, r25, r16
+        jnz  r17, is_no
+        li   r1, 2
+        call idn
+        jnz  r1, is_no
+        mov  r37, r0                       ; zone hours
+        lt   r16, r26, r25
+        jz   r16, is_tzm
+        ldx.8 r17, r40, r26
+        li   r18, 58
+        ne   r16, r17, r18
+        jnz  r16, is_tzm
+        addi r26, r26, 1
+is_tzm: addi r16, r26, 2
+        lt   r17, r25, r16
+        jnz  r17, is_no
+        li   r1, 2
+        call idn
+        jnz  r1, is_no
+        li   r16, 60
+        mul  r34, r37, r16
+        add  r34, r34, r0
+        mul  r34, r34, r36
+is_chk: li   r16, 1                        ; the bounds
+        lt   r17, r28, r16
+        jnz  r17, is_no
+        li   r16, 12
+        lt   r17, r16, r28
+        jnz  r17, is_no
+        li   r16, 1
+        lt   r17, r29, r16
+        jnz  r17, is_no
+        li   r16, 31
+        lt   r17, r16, r29
+        jnz  r17, is_no
+        li   r16, 23
+        lt   r17, r16, r30
+        jnz  r17, is_no
+        li   r16, 59
+        lt   r17, r16, r31
+        jnz  r17, is_no
+        li   r16, 60
+        lt   r17, r16, r32
+        jnz  r17, is_no
+        li   r16, 2                        ; civil_to_epoch_ms (Hinnant)
+        le   r17, r28, r16
+        sub  r27, r27, r17                 ; y -= (m <= 2)
+        mov  r18, r27
+        li   r16, 0
+        le   r19, r16, r27
+        jnz  r19, is_era
+        addi r18, r27, -399
+is_era: li   r16, 400
+        div  r18, r18, r16                 ; era
+        mul  r19, r18, r16
+        sub  r19, r27, r19                 ; yoe
+        li   r20, 9
+        li   r16, 2
+        le   r17, r28, r16
+        jnz  r17, is_mo
+        li   r20, -3
+is_mo:  add  r20, r20, r28
+        li   r16, 153
+        mul  r20, r20, r16
+        addi r20, r20, 2
+        li   r16, 5
+        div  r20, r20, r16
+        add  r20, r20, r29
+        addi r20, r20, -1                  ; doy
+        li   r16, 365
+        mul  r21, r19, r16
+        li   r16, 4
+        div  r22, r19, r16
+        add  r21, r21, r22
+        li   r16, 100
+        div  r22, r19, r16
+        sub  r21, r21, r22
+        add  r21, r21, r20                 ; doe
+        ldc  r16, 146097
+        mul  r22, r18, r16
+        add  r22, r22, r21
+        ldc  r16, 719468
+        sub  r22, r22, r16                 ; days
+        ldc  r16, 86400000
+        mul  r1, r22, r16
+        ldc  r16, 3600000
+        mul  r17, r30, r16
+        add  r1, r1, r17
+        ldc  r16, 60000
+        mul  r17, r31, r16
+        add  r1, r1, r17
+        li   r16, 1000
+        mul  r17, r32, r16
+        add  r1, r1, r17
+        add  r1, r1, r33
+        ldc  r16, 60000
+        mul  r17, r34, r16
+        sub  r1, r1, r17
+        li   r0, 1
+        ret
+is_no:  li   r0, 0
+is_end: ret
+
+; isdg: r0 the digit at r1 (0..9) when r1 is before the end r25, else -1.
+isdg:   li   r0, -1
+        lt   r16, r1, r25
+        jz   r16, id_end
+        ldx.8 r17, r40, r1
+        addi r17, r17, -48
+        li   r16, 10
+        ltu  r18, r17, r16
+        jz   r18, id_end
+        mov  r0, r17
+id_end: ret
+
+; idn: r1 digits at r26 (which moves past them): r0 their value, r1 0; or r1 1 at the first that is not a digit.
+; Like 0.9 it reads without the end check: the callers have checked the length.
+idn:    li   r0, 0
+        mov  r19, r1
+dn_lp:  jz   r19, dn_ok
+        ldx.8 r17, r40, r26
+        addi r17, r17, -48
+        li   r16, 10
+        ltu  r18, r17, r16
+        jz   r18, dn_bad
+        mul  r0, r0, r16
+        add  r0, r0, r17
+        addi r26, r26, 1
+        addi r19, r19, -1
+        jmp  dn_lp
+dn_ok:  li   r1, 0
+        ret
+dn_bad: li   r1, 1
+        ret
+
+; isch: r0 1 if the byte at r26 is r1 (r26 moves past it either way, as 0.9's s[i++]).
+isch:   ldx.8 r17, r40, r26
+        addi r26, r26, 1
+        eq   r0, r17, r1
+        ret

@@ -1,0 +1,593 @@
+; ---- COUNT, SUM/MIN/MAX, DELETE ----------------------------------------------------
+
+; COUNT <hid> <tid>: an unknown handle or table counts 0.
+v_count: ldd r1, s_count
+        li   r2, 6
+        call lmatch
+        jz   r0, bad
+        li   r42, 6
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r2, r0
+        mov  r1, r8
+        li   r3, 0
+        call table
+        li   r1, 0
+        jz   r0, co_ok
+        ld.32 r1, r47, 4
+co_ok:  call ok_int
+        jmp  finish
+
+; SUM|MIN|MAX <hid> <tid> <col>. SUM is the running double. MIN and MAX: if that sum is not NaN, the column holds no
+; NaN, and Trine's span reductions vmin.f64/vmax.f64 (totalOrder) give
+; what the lanes would (the zeros print alike). Otherwise they run 0.9's AVX2 kernel (simd_min_pd): with
+; 5 rows or more, four lanes over rows 0..4k-1 (lane = row mod 4, each m = m < x ? m : x, so a NaN on either side
+; gives x), then lane 0 against 1, 2, 3 in that order, then the rest one by one (x < r); with fewer, all one by one.
+; Compares are on the doubles' bits made into ordered integers (the JIT compiles them); MAX is MIN on negated keys.
+; Registers: r8-r10 the arguments, r12 the column's base, r52 the verb's second byte, r53 rows, r54 0 for MIN or
+; -1 for MAX, r55 the chunk, r56 the offset in it, r57 cells left in it, r58 its number, r59 the directory,
+; r60 cells a chunk, r61 the index, r62 the magnitude mask; lanes (bits, key) r24/r25 r26/r27 r28/r29 r30/r31;
+; r32 +inf's bits, r33 63, r34 INT64_MAX (a NaN's key on the left of <), r35 INT64_MIN (on the right), r36 the end
+; of the lanes, r8 the result, r9 its key on the right.
+v_agg:  ld.8 r52, r40, 1
+        li   r42, 4
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 0
+        call table
+        jz   r0, bad
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, bad
+        ld.32 r16, r47, 0
+        lt   r17, r10, r16
+        jz   r17, bad
+        mov  r1, r10
+        call colbase
+        mov  r12, r0
+        li   r16, 85                       ; 'U': SUM
+        ne   r17, r52, r16
+        jnz  r17, ag_mm
+        addi r16, r12, 88
+        ldx.64 r1, r47, r16
+        call oksum
+        jmp  finish
+ag_mm:  li   r54, 0
+        li   r16, 73                       ; 'I': MIN, anything else MAX
+        eq   r17, r52, r16
+        jnz  r17, ag_mn
+        li   r54, -1
+ag_mn:  ld.32 r53, r47, 4
+        jnz  r53, ag_rows
+        ldc  r1, 0x7FF0000000000000        ; no rows: MIN +inf, MAX -inf
+        jz   r54, ag_inf
+        ldc  r1, -4503599627370496         ; 0xFFF0000000000000
+ag_inf: call okcell
+        jmp  finish
+ag_rows: addi r16, r12, 68                 ; 0.9 crashes on a string or vector column with rows
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        eq   r18, r17, r16
+        li   r16, 3
+        eq   r19, r17, r16
+        or   r18, r18, r19
+        jnz  r18, bad
+        ldc  r62, 0x7FFFFFFFFFFFFFFF
+        ldc  r32, 0x7FF0000000000000
+        li   r33, 63
+        ldc  r34, 0x7FFFFFFFFFFFFFFF
+        ldc  r35, -9223372036854775808
+        addi r16, r12, 100
+        ldx.32 r60, r47, r16
+        addi r16, r12, 84
+        ldx.32 r16, r47, r16
+        li   r17, 16
+        shl  r59, r16, r17
+        add  r59, r59, r50                 ; the directory
+        li   r58, 0
+        ld.16 r16, r59, 0
+        shl  r55, r16, r17
+        add  r55, r55, r50                 ; chunk 0
+        li   r56, 0
+        mov  r57, r60
+        addi r16, r12, 88                  ; the running sum is NaN if the column ever held a NaN
+        ldx.64 r16, r47, r16
+        feq  r17, r16, r16
+        jz   r17, sqmml
+mf_go:  ldc  r36, 0x7FFFFFFFFFFFFFFF       ; no NaN: Trine's vmin.f64 or vmax.f64 a chunk; the best key
+        jz   r54, mf_b                     ; so far starts at the order's end
+        ldc  r36, -9223372036854775808
+mf_b:   li   r27, 0                        ; the chunk
+        li   r37, 16
+        mov  r28, r53                      ; rows left
+        li   r31, 0                        ; the span's offset (r30, r31: the pair)
+mf_ch:  jz   r28, mf_done
+        add  r16, r27, r27
+        ldx.16 r17, r59, r16
+        shl  r17, r17, r37
+        add  r30, r17, r50                 ; the chunk's reference
+        mov  r29, r60                      ; its rows: a chunk's, or the rest
+        lt   r16, r28, r29
+        jz   r16, mf_n
+        mov  r29, r28
+mf_n:   jnz  r54, mf_x
+        vmin.f64 r1, r30, r29
+        jmp  mf_k
+mf_x:   vmax.f64 r1, r30, r29
+mf_k:   call sc_fk                        ; fkey, or the whole column by workers (scan.tasm)
+        lt   r16, r0, r36                  ; MIN keeps the smaller key, MAX the larger
+        jz   r54, mf_c
+        lt   r16, r36, r0
+mf_c:   jz   r16, mf_r
+        mov  r36, r0
+mf_r:   sub  r28, r28, r29
+        addi r27, r27, 1
+        jmp  mf_ch
+mf_done: mov r1, r36                       ; from the key back to the double's bits (-0 or +0 alike: both
+        call fkey                          ; print 0, so which zero the lanes would keep cannot show)
+        mov  r1, r0
+        call sqmmok                        ; okcell; a NULL passed over (sqlnul.tasm)
+        jmp  finish
+mm_lanes:
+        li   r16, 5
+        lt   r17, r53, r16
+        jnz  r17, mm_one
+        call nexte                         ; the lanes start as rows 0..3
+        mov  r24, r0
+        mov  r1, r0
+        call lkey
+        mov  r25, r0
+        call nexte
+        mov  r26, r0
+        mov  r1, r0
+        call lkey
+        mov  r27, r0
+        call nexte
+        mov  r28, r0
+        mov  r1, r0
+        call lkey
+        mov  r29, r0
+        call nexte
+        mov  r30, r0
+        mov  r1, r0
+        call lkey
+        mov  r31, r0
+        li   r61, 4
+        li   r16, -4
+        and  r36, r53, r16                 ; the lanes end at 4 x floor(n / 4)
+mm_grp: lt   r16, r61, r36
+        jz   r16, mm_join
+        li   r16, 4
+        lt   r17, r57, r16
+        jnz  r17, mm_slow
+        ldx.64 r20, r55, r56               ; four in this chunk
+        addi r16, r56, 8
+        ldx.64 r21, r55, r16
+        addi r16, r56, 16
+        ldx.64 r22, r55, r16
+        addi r16, r56, 24
+        ldx.64 r23, r55, r16
+        addi r56, r56, 32
+        addi r57, r57, -4
+        jmp  mm_upd
+mm_slow: call nexte                        ; four across a chunk's end
+        mov  r20, r0
+        call nexte
+        mov  r21, r0
+        call nexte
+        mov  r22, r0
+        call nexte
+        mov  r23, r0
+mm_upd: and  r16, r20, r62                 ; lane 0
+        lt   r17, r32, r16
+        jnz  r17, mm_n0
+        sar  r18, r20, r33
+        xor  r18, r18, r54
+        xor  r19, r16, r18
+        sub  r19, r19, r18
+        lt   r17, r25, r19
+        jnz  r17, mm_l1
+        mov  r24, r20
+        mov  r25, r19
+        jmp  mm_l1
+mm_n0:  mov  r24, r20
+        mov  r25, r34
+mm_l1:  and  r16, r21, r62                 ; lane 1
+        lt   r17, r32, r16
+        jnz  r17, mm_n1
+        sar  r18, r21, r33
+        xor  r18, r18, r54
+        xor  r19, r16, r18
+        sub  r19, r19, r18
+        lt   r17, r27, r19
+        jnz  r17, mm_l2
+        mov  r26, r21
+        mov  r27, r19
+        jmp  mm_l2
+mm_n1:  mov  r26, r21
+        mov  r27, r34
+mm_l2:  and  r16, r22, r62                 ; lane 2
+        lt   r17, r32, r16
+        jnz  r17, mm_n2
+        sar  r18, r22, r33
+        xor  r18, r18, r54
+        xor  r19, r16, r18
+        sub  r19, r19, r18
+        lt   r17, r29, r19
+        jnz  r17, mm_l3
+        mov  r28, r22
+        mov  r29, r19
+        jmp  mm_l3
+mm_n2:  mov  r28, r22
+        mov  r29, r34
+mm_l3:  and  r16, r23, r62                 ; lane 3
+        lt   r17, r32, r16
+        jnz  r17, mm_n3
+        sar  r18, r23, r33
+        xor  r18, r18, r54
+        xor  r19, r16, r18
+        sub  r19, r19, r18
+        lt   r17, r31, r19
+        jnz  r17, mm_nx
+        mov  r30, r23
+        mov  r31, r19
+        jmp  mm_nx
+mm_n3:  mov  r30, r23
+        mov  r31, r34
+mm_nx:  addi r61, r61, 4
+        jmp  mm_grp
+mm_join: mov r8, r24                       ; r = lane 0; then lanes 1, 2, 3 (x < r)
+        mov  r9, r25
+        call rkey
+        lt   r16, r27, r9
+        jz   r16, mm_j2
+        mov  r8, r26
+        mov  r9, r27
+mm_j2:  lt   r16, r29, r9
+        jz   r16, mm_j3
+        mov  r8, r28
+        mov  r9, r29
+mm_j3:  lt   r16, r31, r9
+        jz   r16, mm_tail
+        mov  r8, r30
+        mov  r9, r31
+        jmp  mm_tail
+mm_one: call nexte                         ; fewer than 5 rows: r = row 0, then one by one
+        mov  r8, r0
+        mov  r1, r0
+        call lkey
+        mov  r9, r0
+        call rkey
+        li   r61, 1
+mm_tail: lt  r16, r61, r53
+        jz   r16, mm_out
+        call nexte
+        mov  r20, r0
+        mov  r1, r0
+        call lkey
+        lt   r16, r0, r9
+        jz   r16, mm_tn
+        mov  r8, r20
+        mov  r9, r0
+mm_tn:  addi r61, r61, 1
+        jmp  mm_tail
+mm_out: mov  r1, r8
+        call okcell
+        jmp  finish
+
+; nexte: r0 the bits of the next cell (r55-r60 the cursor; a chunk's end moves it to the next chunk).
+; one FUSE call (the descriptor at r20 filled in), its value's key kept in r36 if better
+; a double's bits <-> its totalOrder key (its own inverse): x ^ (INT64_MAX where x is negative); r62 = INT64_MAX
+fkey:   li   r16, 63
+        sar  r17, r1, r16
+        and  r17, r17, r62
+        xor  r0, r1, r17
+        ret
+
+nexte:  jnz  r57, ne_ld
+        addi r58, r58, 1
+        add  r16, r58, r58
+        ldx.16 r17, r59, r16
+        li   r16, 16
+        shl  r17, r17, r16
+        add  r55, r17, r50
+        li   r56, 0
+        mov  r57, r60
+ne_ld:  ldx.64 r0, r55, r56
+        addi r56, r56, 8
+        addi r57, r57, -1
+        ret
+
+; lkey: r0 the ordered key of the double r1 (negated for MAX by r54), INT64_MAX for a NaN: on the left of <, a NaN
+; is never less.
+lkey:   and  r16, r1, r62
+        lt   r17, r32, r16
+        jnz  r17, lk_nan
+        sar  r18, r1, r33
+        xor  r18, r18, r54
+        xor  r0, r16, r18
+        sub  r0, r0, r18
+        ret
+lk_nan: mov  r0, r34
+        ret
+
+; rkey: r9, a left key, made a right key: a NaN (INT64_MAX) becomes INT64_MIN, nothing is less than it.
+rkey:   ne   r16, r9, r34
+        jnz  r16, rk_end
+        mov  r9, r35
+rk_end: ret
+
+; ag_exact: for a test, SUM as an exact integer total of the cells.
+ag_exact: addi r16, r12, 68
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        eq   r18, r17, r16
+        li   r16, 3
+        eq   r19, r17, r16
+        or   r18, r18, r19
+        li   r1, 0
+        jnz  r18, ag_xo
+        ld.32 r53, r47, 4
+        li   r13, 0
+        li   r14, 0
+ag_xl:  lt   r16, r13, r53
+        jz   r16, ag_xd
+        mov  r1, r12
+        mov  r2, r13
+        call cellr
+        ldx.64 r1, r0, r1
+        call cast
+        add  r14, r14, r0
+        addi r13, r13, 1
+        jmp  ag_xl
+ag_xd:  mov  r1, r14
+ag_xo:  call ok_int
+        jmp  finish
+
+; cast: r0 x86's (int64_t) of the double r1: truncated, or INT64_MIN for a NaN or a value outside int64.
+cast:   ldc  r16, -4332462841530417152     ; -2^63 (0xC3E0000000000000)
+        fle  r17, r16, r1
+        jz   r17, ca_min
+        ldc  r16, 4890909195324358656      ; 2^63 (0x43E0000000000000)
+        flt  r17, r1, r16
+        jz   r17, ca_min
+        f2i  r0, r1
+        ret
+ca_min: ldc  r0, -9223372036854775808
+        ret
+
+; okfmt: the reply "+OK <r>\r\n" for the double r1, as 0.9 prints SUM/MIN/MAX: %lld when r == (double)(int64_t)r,
+; else %g (the host's).
+okfmt:  save r8, r8
+        mov  r8, r1
+        ldd  r1, s_okspace
+        li   r2, 4
+        call out_lit
+        mov  r1, r8
+        call cast
+        i2f  r16, r0
+        feq  r17, r16, r8
+        jz   r17, of_g
+        mov  r1, r0
+        call dec
+        jmp  of_out
+of_g:   mov  r1, r8
+        mov  r2, r51
+        call n_fmtg                        ; "%g" (fmt.tasm; was 4103 FMTG)
+of_out: mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit
+        ret
+
+; DELETE <hid> <tid> <row>: the last row moves into the hole, every column; numbers and datetimes leave the
+; running sum first; then rows - 1, and next_id = rows. Unknown handle, table or row: +OK 0. Inside a transaction
+; 0.9 checks the handle and the cap before it looks at the table, saves the row and the row that moves,
+; and records the undo only when a row went.
+; Registers: r8-r10 the arguments, r11 the rows, r12 a moved row was saved.
+v_delete: ldd r1, s_delete
+        li   r2, 7
+        call lmatch
+        jz   r0, bad
+        li   r42, 7
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        jz   r48, dl_nt
+        li   r1, 1
+        call txck
+        jz   r0, finish
+dl_nt:  mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call table
+        jz   r0, dl_zero
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, dl_zero
+        ld.32 r11, r47, 4
+        lt   r17, r10, r11
+        jz   r17, dl_zero
+        li   r1, 1                         ; what the indexes' fix-ups may need
+        li   r2, -1
+        call ixtake
+        jz   r0, finish
+        jz   r48, dl_go
+        mov  r1, r10                       ; the row, and the last row if it moves
+        li   r2, 0
+        call snap
+        addi r16, r11, -1
+        lt   r12, r10, r16
+        jz   r12, dl_go
+        mov  r1, r16
+        li   r2, 1
+        call snap
+dl_go:  mov  r1, r10
+        call delrow
+        jz   r48, dl_log
+        call txhid
+        li   r1, 3
+        li   r2, 3                         ; UNDO_DEL
+        mov  r3, r8
+        mov  r4, r9
+        mov  r5, r10
+        mov  r6, r12
+        li   r7, 0
+        host 4115
+dl_log: host 4108                          ; LOGLINE: the row went (in a transaction, the line is buffered)
+        li   r1, 1
+        call ok_int
+        jmp  finish
+dl_zero: li  r1, 0
+        call ok_int
+        jmp  finish
+
+; delrow: 0.9's cuttledb_delete_row for row r1 (in range) of the table r47, lent writable (the slabs the indexes
+; may need taken: ixneed): the indexes' fix-ups, then each numeric column's running sum loses the cell, the last row moves into its place, rows and next_id become the count less one, and
+; the feed gets a D event. Uses r8-r15 (saved: r9 columns, r10 the row, r11 the last row, r12 a column's base,
+; r13 the column, r14 its type, r15 a cell or width), r6 r7, r0-r5, r16-r23.
+delrow: save r8, r15
+        mov  r10, r1
+        ld.32 r11, r47, 4
+        addi r11, r11, -1
+        mov  r2, r11                       ; the indexes' fix-ups first, the cells as they are (ixdrow)
+        call ixdrow
+        ld.32 r9, r47, 0
+        li   r13, 0
+dl_col: lt   r16, r13, r9
+        jz   r16, dl_done
+        mov  r1, r13
+        call colbase
+        mov  r12, r0
+        addi r16, r12, 68
+        ldx.32 r14, r47, r16
+        li   r16, 2
+        eq   r17, r14, r16
+        jnz  r17, dl_mv
+        li   r16, 3
+        eq   r17, r14, r16
+        jnz  r17, dl_vec
+        mov  r1, r12                       ; cached_sum -= fdata[row]
+        mov  r2, r10
+        call cellr
+        ldx.64 r16, r0, r1
+        addi r17, r12, 88
+        ldx.64 r1, r47, r17
+        mov  r2, r16
+        call bn_dxs                        ; x86's NaN
+        stx.64 r47, r0, r17
+dl_mv:  lt   r16, r10, r11
+        jz   r16, dl_nx
+        mov  r1, r12
+        mov  r2, r11
+        call cellr
+        ldx.64 r15, r0, r1
+        mov  r1, r12
+        mov  r2, r10
+        call cellr
+        stx.64 r0, r15, r1
+        jmp  dl_nx
+dl_vec: addi r16, r12, 96
+        ldx.32 r15, r47, r16
+        jz   r15, dl_nx
+        lt   r16, r10, r11
+        jz   r16, dl_nx
+        mov  r1, r12
+        mov  r2, r11
+        call cellr
+        mov  r6, r0
+        mov  r7, r1
+        mov  r1, r12
+        mov  r2, r10
+        call cellr
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r6
+        mov  r23, r7
+        copy r20, r22, r15
+dl_nx:  addi r13, r13, 1
+        jmp  dl_col
+dl_done: mov r1, r10                       ; each HNSW index, after the swap, before the rows go down
+        mov  r2, r11
+        call h_del
+        mov  r1, r10                       ; then each BM25 index (0.9.0's order)
+        mov  r2, r11
+        call b_del
+        st.32 r47, r11, 4
+        st.32 r47, r11, 8
+        mov  r1, r10
+        li   r2, 2
+        call logev
+        ret
+
+; dl_ord: for a test, a delete that keeps the rows' order.
+dl_ord: lt   r16, r13, r9
+        jz   r16, dl_done
+        mov  r1, r13
+        call colbase
+        mov  r12, r0
+        addi r16, r12, 96
+        ldx.32 r15, r47, r16
+        jz   r15, dl_on
+        addi r16, r12, 68
+        ldx.32 r14, r47, r16
+        li   r16, 2
+        eq   r17, r14, r16
+        li   r16, 3
+        eq   r18, r14, r16
+        or   r17, r17, r18
+        jnz  r17, dl_os
+        mov  r1, r12
+        mov  r2, r10
+        call cellr
+        ldx.64 r16, r0, r1
+        addi r17, r12, 88
+        ldx.64 r1, r47, r17
+        mov  r2, r16
+        call bn_oxs                        ; x86's NaN
+        stx.64 r47, r0, r17
+dl_os:  mov  r8, r10
+dl_ol:  lt   r16, r8, r11
+        jz   r16, dl_on
+        mov  r1, r12
+        addi r2, r8, 1
+        call cellr
+        mov  r6, r0
+        mov  r7, r1
+        mov  r1, r12
+        mov  r2, r8
+        call cellr
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r6
+        mov  r23, r7
+        copy r20, r22, r15
+        addi r8, r8, 1
+        jmp  dl_ol
+dl_on:  addi r13, r13, 1
+        jmp  dl_ord

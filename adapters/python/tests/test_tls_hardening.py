@@ -16,7 +16,7 @@ cases use a raw ``ssl`` socket speaking the line protocol directly. Certs are
 minted in-process with ``cryptography`` (already required for the crypto
 tests), so no openssl multi-step CA dance.
 
-Skipped unless the binary was built with CUTTLEDB_WITH_TLS=1 and
+Skipped unless the binary was built with CDB_WITH_TLS=1 and
 ``cryptography`` is importable.
 """
 from __future__ import annotations
@@ -61,7 +61,7 @@ def _binary_has_tls() -> bool:
 
 pytestmark = pytest.mark.skipif(
     not _HAVE_CRYPTO or not _binary_has_tls(),
-    reason="needs CUTTLEDB_WITH_TLS=1 binary + the 'cryptography' package",
+    reason="needs CDB_WITH_TLS=1 binary + the 'cryptography' package",
 )
 
 

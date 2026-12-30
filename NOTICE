@@ -1,7 +1,7 @@
 CuttleDB
-Copyright 2025-2026 Mike Dela Concepcion
+Copyright 2025-2026 The CuttleDB Authors
 
-This product includes software developed by Mike Dela Concepcion.
+This product includes software developed by The CuttleDB Authors (see AUTHORS).
 
 Licensed under the Apache License, Version 2.0 (the "License"); see
 the LICENSE file in this distribution for the full text.
@@ -9,7 +9,7 @@ the LICENSE file in this distribution for the full text.
 ---
 
 Third-party components shipped inside the optional TLS build
-(CUTTLEDB_WITH_TLS=1):
+(CDB_WITH_TLS=1):
 
   BearSSL 0.6 — https://www.bearssl.org/
   Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>

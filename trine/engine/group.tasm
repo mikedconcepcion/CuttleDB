@@ -1,0 +1,612 @@
+; ---- GROUPBY <hid> <tid> <gcol> <op> [<acol>] [BY <c>]... [HAVING <op> <thr>] [ORDER <f> <d>] [LIMIT <n>] ------
+; 0.9.0's: the whole line parsed first (-ERR bad), then the table, the op, each key column (VEC:
+; its text error), the aggregated column (STRING or VEC: its text error). The rows are scanned in storage order and a
+; group made the first time its key shows, so groups come in first-seen order; the map is invisible. A group's key:
+; one number, its canonical value (ncanon); one string, its cell (bytes cut at 1,023); several columns, the canonical
+; texts joined by 0x1f and cut at 1,023 (gkey), kept in a byte heap. Then HAVING keeps groups in order, ORDER sorts
+; them (gsort.tasm: a whole order since 1.1.0, descending its reverse; with LIMIT only the first n are
+; picked and sorted), LIMIT cuts, and the reply streams through 0.9.0's 64 KiB send buffer. A group's display text
+; is made from its first row (grepr).
+; The state object S (r15): +0 i32 x 32 the key columns   +128 their count   +136 op   +144 HAVING's op   +152 its
+; threshold (bits)   +160 HAVING given   +168 ORDER's field (-1 none)   +176 its direction   +184 LIMIT (-1 none)
+; +192 one numeric column   +200 the key's kind (0 number, 1 string, 2 text)   +208 the records' directory
+; +216 the buckets   +224 their mask   +232 groups   +240 the key heap   +248 the list (u32)   +256 its length
+; +264 the display heap (ORDER by text)   +272 a 2,048-byte buffer   +280 ORDER by text   +288 sort descending
+; (qcmp negates)   +296 wf_row's key chunk   +304 its value chunk   +312 the chunk's end (bytes)   +320 wf_row
+; on   +328 to +352 gdirect.tasm's   +360, +368 qcmp's two groups   +384 u32 x 32 the key columns' bases
+; +512 u8 x 32 their types.
+; A group's record (32 bytes, 1,024 a chunk): +0 u32 its first row   +4 u32 rows   +8 f64 the aggregate, then the
+; value   +16 u64 the key (number, cell, or place | length << 32), then the sort key or the display text's place
+; (u32) and length (u32)   +24 u32 the hash   +28 u32 the next in its bucket, + 1.
+; Registers in the scan: r8 the row, r9 rows, r10 op, r11 the aggregated column's base, r12 the kind, r13 the key
+; column's base, r52 the buckets, r53 their mask, r54 the records, r55 groups, r56 the hash, r57 the key or cell,
+; r58 the key's length, r59 a group + 1, r60 and r61 its record, r62 the memory taken (rel.tasm).
+
+v_groupby: li r62, 0
+        li   r42, 0
+        ldd  r1, s_groupby
+        li   r2, 8
+        call lmatch
+        jz   r0, bad
+        li   r1, 576
+        call galloc
+        mov  r15, r0
+        li   r42, 8
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0                        ; hid
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0                        ; tid
+        call sksp
+        call pnum
+        jnz  r1, bad
+        st.32 r15, r0, 0                   ; the first key column
+        li   r12, 1
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0                       ; op
+        call sksp
+        call pnum                          ; acol: missing or bad only matters for an op other than COUNT
+        mov  r11, r0
+        jz   r1, wp_cl
+        jnz  r10, bad
+wp_cl:  li   r13, -1                       ; ORDER's field: none
+        li   r14, 0
+        li   r52, -1                       ; LIMIT: none
+        li   r53, 0                        ; HAVING given
+        li   r54, 0
+        li   r55, 0
+wp_lp:  call sksp
+        sub  r16, r41, r42
+        li   r17, 0
+        le   r18, r16, r17
+        jnz  r18, wv_go
+        call atp
+        jz   r0, wv_go
+        li   r17, 13
+        eq   r18, r0, r17
+        jnz  r18, wv_go
+        li   r17, 10
+        eq   r18, r0, r17
+        jnz  r18, wv_go
+        ldd  r1, s_by
+        li   r2, 3
+        call lmatch
+        jnz  r0, wp_by
+        ldd  r1, s_having
+        li   r2, 7
+        call lmatch
+        jnz  r0, wp_hv
+        ldd  r1, s_order
+        li   r2, 6
+        call lmatch
+        jnz  r0, wp_or
+        ldd  r1, s_limit
+        li   r2, 6
+        call lmatch
+        jnz  r0, wp_li
+        jmp  bad
+wp_by:  addi r42, r42, 3
+        call sksp
+        li   r16, 32
+        le   r17, r16, r12
+        jnz  r17, bad
+        call pnum
+        jnz  r1, bad
+        li   r16, 2
+        shl  r16, r12, r16
+        stx.32 r15, r0, r16
+        addi r12, r12, 1
+        jmp  wp_lp
+wp_hv:  addi r42, r42, 7
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r54, r0
+        call sksp
+        mov  r56, r42                      ; the threshold: up to a space, CR, LF or NUL, 63 bytes at most
+wp_tk:  sub  r16, r42, r56
+        li   r17, 63
+        le   r18, r17, r16
+        jnz  r18, wp_tke
+        call atp
+        jz   r0, wp_tke
+        li   r17, 32
+        eq   r18, r0, r17
+        jnz  r18, wp_tke
+        li   r17, 13
+        eq   r18, r0, r17
+        jnz  r18, wp_tke
+        li   r17, 10
+        eq   r18, r0, r17
+        jnz  r18, wp_tke
+        addi r42, r42, 1
+        jmp  wp_tk
+wp_tke: mov  r1, r56
+        sub  r2, r42, r56
+        call n_strtodn                     ; (num.tasm)
+        mov  r55, r0
+        li   r53, 1
+        li   r16, 0
+        lt   r17, r54, r16
+        jnz  r17, bad
+        li   r16, 2
+        lt   r17, r16, r54
+        jnz  r17, bad
+        jmp  wp_lp
+wp_or:  addi r42, r42, 6
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r13, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r14, r0
+        li   r16, 0
+        lt   r17, r13, r16
+        jnz  r17, bad
+        li   r16, 1
+        lt   r17, r16, r13
+        jnz  r17, bad
+        jmp  wp_lp
+wp_li:  addi r42, r42, 6
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r52, r0
+        jmp  wp_lp
+
+wv_go:  st.64 r15, r12, 128
+        st.64 r15, r10, 136
+        st.64 r15, r54, 144
+        st.64 r15, r55, 152
+        st.64 r15, r53, 160
+        st.64 r15, r13, 168
+        st.64 r15, r14, 176
+        st.64 r15, r52, 184
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 0
+        call table
+        jz   r0, bad
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, bad
+        li   r16, 4
+        lt   r17, r16, r10
+        jnz  r17, bad
+        ld.32 r56, r47, 0                  ; columns
+        li   r57, 0
+wv_gc:  lt   r16, r57, r12
+        jz   r16, wv_ac
+        li   r16, 2
+        shl  r16, r57, r16
+        ldx.32 r1, r15, r16
+        li   r17, 0
+        lt   r18, r1, r17
+        jnz  r18, bad
+        le   r18, r56, r1
+        jnz  r18, bad
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        and  r17, r17, r38
+        li   r18, 3
+        eq   r19, r17, r18
+        jnz  r19, wv_vec
+        li   r16, 2
+        shl  r16, r57, r16
+        addi r16, r16, 384
+        stx.32 r15, r0, r16
+        addi r16, r57, 512
+        stx.8 r15, r17, r16
+        addi r57, r57, 1
+        jmp  wv_gc
+wv_vec: ldd  r1, s_gvec
+        li   r2, 30
+        call out_lit
+        jmp  finish
+wv_ac:  jz   r10, wv_ok
+        li   r16, 0
+        lt   r17, r11, r16
+        jnz  r17, bad
+        le   r17, r56, r11
+        jnz  r17, bad
+        mov  r1, r11
+        call colbase
+        mov  r11, r0                       ; the aggregated column's base from here
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        and  r17, r17, r38
+        li   r18, 2
+        eq   r19, r17, r18
+        jnz  r19, wv_anum
+        li   r18, 3
+        eq   r19, r17, r18
+        jz   r19, wv_ok
+wv_anum: ldd r1, s_anum
+        li   r2, 30
+        call out_lit
+        jmp  finish
+
+wv_ok:  ld.8 r16, r15, 512                 ; the kind: one number 0, one string 1, else 2
+        and  r16, r16, r38
+        li   r17, 2
+        eq   r18, r16, r17
+        li   r12, 2
+        li   r19, 1
+        ld.64 r17, r15, 128
+        ne   r20, r17, r19
+        jnz  r20, wv_kd
+        mov  r12, r18                      ; one column: 1 a string, 0 a number
+        li   r16, 1
+        sub  r17, r16, r18
+        st.64 r15, r17, 192                ; one numeric column
+wv_kd:  st.64 r15, r12, 200
+        ld.32 r13, r15, 384
+        ldc  r1, 65528
+        call galloc
+        jz   r0, wq_oom
+        mov  r54, r0
+        st.64 r15, r0, 208
+        ldc  r1, 2048
+        call galloc
+        jz   r0, wq_oom
+        st.64 r15, r0, 272
+        ldc  r1, 8192
+        li   r2, 2
+        call anew
+        jz   r0, wq_oom
+        mov  r52, r0
+        ldc  r53, 8191
+        li   r16, 2
+        lt   r17, r12, r16
+        jnz  r17, wv_rw
+        call hnew
+        jz   r0, wq_oom
+        st.64 r15, r0, 240
+wv_rw:  li   r55, 0
+        li   r8, 0
+        call ngrow                         ; r9 the rows (numshow.tasm)
+        li   r14, 0                        ; the row's byte in its chunk (wf_row)
+        st.64 r15, r14, 312
+        st.64 r15, r14, 320
+        jnz  r12, ws_row                   ; one number column, 8-byte cells: wf_row reads the chunks directly
+        addi r16, r13, 96
+        ldx.32 r17, r47, r16
+        li   r18, 8
+        ne   r19, r17, r18
+        jnz  r19, ws_row
+        jz   r10, wv_f1                    ; COUNT reads no value
+        addi r16, r11, 96
+        ldx.32 r17, r47, r16
+        ne   r19, r17, r18
+        jnz  r19, ws_row
+        addi r16, r13, 100
+        ldx.32 r17, r47, r16
+        addi r16, r11, 100
+        ldx.32 r18, r47, r16
+        ne   r19, r17, r18
+        jnz  r19, ws_row
+wv_f1:  li   r16, 1
+        st.64 r15, r16, 320
+        jmp  ngtry                         ; whole numbers in a small range: a table (gdirect.tasm), else wf_row
+
+ws_row: lt   r16, r8, r9
+        jz   r16, ws_done
+        li   r16, 1
+        lt   r17, r12, r16
+        jnz  r17, ws_k0
+        eq   r17, r12, r16
+        jnz  r17, ws_k1
+        mov  r1, r8                        ; several columns: the text in the key buffer
+        call gkey
+        mov  r58, r0
+        call kbuf
+        mov  r1, r0
+        li   r2, 0
+        mov  r3, r58
+        call ixhash
+        mov  r56, r0
+        jmp  ws_look
+ws_k0:  ld.64 r17, r15, 320
+        jnz  r17, wf_row
+        mov  r1, r13
+        mov  r2, r8
+        call cellr
+        ldx.64 r1, r0, r1
+        call ncanon
+        mov  r57, r0
+        mov  r1, r0
+        call nmix
+        mov  r56, r0
+        jmp  ws_look
+ws_k1:  mov  r1, r13
+        mov  r2, r8
+        call cellr
+        ldx.64 r57, r0, r1
+        mov  r1, r57
+        call cbytes
+        li   r16, 1023
+        le   r17, r2, r16
+        jnz  r17, ws_k1c
+        mov  r2, r16
+ws_k1c: mov  r58, r2
+        mov  r3, r2
+        mov  r2, r1
+        mov  r1, r0
+        call ixhash
+        mov  r56, r0
+ws_look: and r2, r56, r53
+        mov  r1, r52
+        call a32
+        ldx.32 r59, r0, r1
+ws_ch:  jz   r59, ws_new
+        addi r1, r59, -1
+        call grec
+        mov  r60, r0
+        mov  r61, r1
+        addi r16, r61, 24
+        ldx.32 r17, r60, r16
+        ne   r18, r17, r56
+        jnz  r18, ws_nx
+        addi r16, r61, 16
+        ldx.64 r17, r60, r16
+        li   r16, 1
+        lt   r18, r12, r16
+        jnz  r18, ws_c0
+        eq   r18, r12, r16
+        jnz  r18, ws_c1
+        li   r16, 32                       ; text: its length, then its bytes in the key heap
+        shr  r18, r17, r16
+        ne   r19, r18, r58
+        jnz  r19, ws_nx
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r17, r16
+        ld.64 r1, r15, 240
+        call hget
+        mov  r3, r0
+        mov  r4, r1
+        call kbuf
+        mov  r1, r0
+        li   r2, 0
+        mov  r5, r58
+        call bcmp
+        jnz  r0, ws_hit
+        jmp  ws_nx
+ws_c0:  eq   r18, r17, r57
+        jnz  r18, ws_hit
+        jmp  ws_nx
+ws_c1:  mov  r1, r17                       ; a string: the group's cell against this row's, both cut at 1,023
+        call cbytes
+        li   r16, 1023
+        le   r18, r2, r16
+        jnz  r18, ws_c1c
+        mov  r2, r16
+ws_c1c: ne   r18, r2, r58
+        jnz  r18, ws_nx
+        mov  r3, r0
+        mov  r4, r1
+        mov  r1, r57
+        call cbytes
+        mov  r2, r1
+        mov  r1, r0
+        mov  r5, r58
+        call bcmp
+        jnz  r0, ws_hit
+ws_nx:  addi r16, r61, 28
+        ldx.32 r59, r60, r16
+        jmp  ws_ch
+ws_new: mov  r59, r55                      ; a new group, the next record
+        ldc  r16, 1023
+        and  r17, r55, r16
+        jnz  r17, ws_have
+        li   r16, 10
+        shr  r17, r55, r16
+        ldc  r16, 8191
+        le   r18, r16, r17
+        jnz  r18, wq_oom
+        ldc  r1, 32768
+        call ngchk
+        jz   r0, wq_oom
+        li   r16, 10
+        shr  r17, r55, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        stx.64 r54, r0, r17
+ws_have: addi r55, r55, 1
+        li   r16, 2
+        lt   r17, r12, r16
+        jnz  r17, ws_kp
+        call kbuf                          ; text: its bytes into the key heap
+        mov  r2, r0
+        li   r3, 0
+        mov  r4, r58
+        ld.64 r1, r15, 240
+        call hput
+        li   r16, -1
+        eq   r17, r0, r16
+        jnz  r17, wq_oom
+        li   r16, 32
+        shl  r57, r58, r16
+        or   r57, r57, r0
+ws_kp:  mov  r1, r59
+        call grec
+        mov  r60, r0
+        mov  r61, r1
+        stx.32 r60, r8, r61                ; its first row
+        addi r16, r61, 16
+        stx.64 r60, r57, r16
+        addi r16, r61, 24
+        stx.32 r60, r56, r16
+        and  r2, r56, r53                  ; at the head of its bucket
+        mov  r1, r52
+        call a32
+        ldx.32 r17, r0, r1
+        addi r16, r61, 28
+        stx.32 r60, r17, r16
+        addi r17, r59, 1
+        stx.32 r0, r17, r1
+        addi r16, r53, 1
+        lt   r17, r16, r55
+        jz   r17, ws_hit
+        call wgrow
+        jz   r0, wq_oom
+ws_hit: addi r16, r61, 4
+        ldx.32 r17, r60, r16
+        addi r17, r17, 1
+        stx.32 r60, r17, r16
+        jz   r10, ws_next
+        ld.64 r17, r15, 320
+        jz   r17, ws_vc
+        ld.64 r17, r15, 304
+        ldx.64 r19, r17, r14               ; v, from wf_row's chunk
+        jmp  ws_v
+ws_vc:  mov  r1, r11
+        mov  r2, r8
+        call cellr
+        ldx.64 r19, r0, r1                 ; v
+ws_v:   addi r16, r61, 8
+        ldx.64 r20, r60, r16
+        li   r18, 2
+        lt   r21, r10, r18
+        jnz  r21, ws_sum
+ws_mm:  eq   r21, r10, r18
+        jnz  r21, ws_min
+        li   r18, 3
+        eq   r21, r10, r18
+        jnz  r21, ws_max
+ws_sum: call ngadd                         ; SUM and AVG (every NaN prints "nan": its bits do not show)
+        stx.64 r60, r20, r16
+        jmp  ws_next
+ws_min: addi r22, r61, 4
+        ldx.32 r23, r60, r22
+        li   r22, 1
+        eq   r21, r23, r22
+        jnz  r21, ws_set
+        flt  r21, r19, r20
+        jnz  r21, ws_set
+        jmp  ws_next
+ws_max: addi r22, r61, 4
+        ldx.32 r23, r60, r22
+        li   r22, 1
+        eq   r21, r23, r22
+        jnz  r21, ws_set
+        flt  r21, r20, r19
+        jz   r21, ws_next
+ws_set: call sqwset                        ; stx.64 r60, r19, r16; and a NULL (sqlnul.tasm)
+ws_next: addi r8, r8, 1
+        addi r14, r14, 8
+        jmp  ws_row
+
+; wf_row: the scan for one number column (S+320 set): the key and value cells read from their chunks (S+296, S+304,
+; this chunk's end in bytes S+312, the row's byte r14), ncanon, nmix, the bucket and the record inline, and a key
+; compared alone (equal keys have equal hashes). A new group, MIN, MAX and AVG go on through ws_* and come back.
+wf_row: lt   r16, r8, r9
+        jz   r16, ws_done
+        ld.64 r17, r15, 312
+        lt   r16, r14, r17
+        jz   r16, wf_chk
+wf_in:  ld.64 r17, r15, 296
+        ldx.64 r57, r17, r14               ; the key's bits, then ncanon's
+        ldc  r16, 0x7FFFFFFFFFFFFFFF
+        and  r17, r57, r16
+        jz   r17, wf_zero
+        ldc  r16, 0x7FF0000000000000
+        lt   r18, r16, r17
+        jz   r18, wf_mix
+        ldc  r57, 0x7FF8000000000000
+        jmp  wf_mix
+wf_zero: li  r57, 0
+wf_mix: li   r16, 32                       ; nmix
+        shr  r56, r57, r16
+        xor  r56, r56, r57
+        ldc  r16, 0x9E3779B97F4A7C15
+        mul  r56, r56, r16
+        li   r16, 33
+        shr  r56, r56, r16
+        and  r2, r56, r53                  ; its bucket (a32)
+        li   r16, 13
+        shr  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r0, r52, r17
+        ldc  r16, 8191
+        and  r1, r2, r16
+        li   r16, 2
+        shl  r1, r1, r16
+        ldx.32 r59, r0, r1
+wf_ch:  jz   r59, ws_new
+        addi r1, r59, -1                   ; its record (grec)
+        li   r16, 10
+        shr  r17, r1, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r60, r54, r17
+        ldc  r16, 1023
+        and  r61, r1, r16
+        li   r16, 5
+        shl  r61, r61, r16
+        addi r16, r61, 16
+        ldx.64 r17, r60, r16
+        eq   r18, r17, r57
+        jnz  r18, wf_hit
+        addi r16, r61, 28
+        ldx.32 r59, r60, r16
+        jmp  wf_ch
+wf_hit: addi r16, r61, 4
+        ldx.32 r17, r60, r16
+        addi r17, r17, 1
+        stx.32 r60, r17, r16
+        jz   r10, wf_nx
+        ld.64 r17, r15, 304
+        ldx.64 r19, r17, r14               ; v
+        addi r16, r61, 8
+        ldx.64 r20, r60, r16
+        li   r18, 2
+        lt   r21, r10, r18
+        jz   r21, ws_mm                    ; MIN, MAX, AVG
+        fadd r20, r20, r19                 ; SUM
+        stx.64 r60, r20, r16
+wf_nx:  addi r8, r8, 1
+        addi r14, r14, 8
+        jmp  wf_row
+wf_chk: addi r16, r13, 100                 ; the chunks holding row r8
+        ldx.32 r17, r47, r16               ; cells a chunk
+        div  r20, r8, r17
+        mul  r21, r20, r17                 ; the chunk's first row
+        li   r16, 3
+        sub  r14, r8, r21
+        shl  r14, r14, r16
+        sub  r22, r9, r21
+        lt   r23, r17, r22
+        jz   r23, wf_c1
+        mov  r22, r17
+wf_c1:  shl  r22, r22, r16
+        st.64 r15, r22, 312
+        add  r20, r20, r20
+        addi r16, r13, 84
+        ldx.32 r19, r47, r16               ; the key column's directory
+        li   r16, 16
+        shl  r19, r19, r16
+        add  r19, r19, r50
+        ldx.16 r18, r19, r20
+        shl  r18, r18, r16
+        add  r18, r18, r50
+        st.64 r15, r18, 296
+        jz   r10, wf_in
+        addi r16, r11, 84
+        ldx.32 r19, r47, r16               ; the value column's
+        li   r16, 16
+        shl  r19, r19, r16
+        add  r19, r19, r50
+        ldx.16 r18, r19, r20
+        shl  r18, r18, r16
+        add  r18, r18, r50
+        st.64 r15, r18, 304
+        jmp  wf_in
+

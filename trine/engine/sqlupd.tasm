@@ -1,0 +1,614 @@
+; ---- SQL: UPDATE and DELETE ------------------------------------------------------------------------------
+; First the rows WHERE finds (S+424, a store of row numbers); for UPDATE every new value worked out and looked at
+; (S+520, a store of values, 32 bytes each as ev gives them); only then is anything changed. The columns set:
+; S+9,472 + 8 k their bases, S+9,728 + 8 c column c's place among them (-1: not set), S+9,984 + 8 k their
+; expressions, S+256 how many. S+504 is the function that gives sqiuniq its values (sqiget, squget), S+512 which rows
+; change (sqmarks; 0 none).
+; r8 the handle, r9 the table's number, r47 its slab.
+
+sq_upd: call sqone
+        ldc  r1, 0x544553                  ; "SET"
+        call needw
+        li   r9, 0
+        li   r54, 0
+squp_c: li   r16, 32
+        lt   r16, r9, r16
+        jz   r16, sqo_mn
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r10, r2, r1
+        li   r1, 61                        ; '='
+        call needs
+        call expr
+        li   r16, 3
+        shl  r16, r9, r16
+        ldc  r17, 9984
+        add  r17, r17, r16
+        stx.64 r52, r0, r17
+        ldc  r17, 9472
+        add  r17, r17, r16
+        stx.64 r52, r10, r17
+        addi r9, r9, 1
+        li   r1, 44
+        call acs
+        jnz  r0, squp_c
+        call sqwher
+        call squset
+        call sqrows
+        jz   r0, squp_0
+        tail sqchange
+squp_0: li   r1, 0
+        li   r2, 0
+        tail sqok
+
+sq_del: ldc  r1, 0x4D4F5246                ; "FROM"
+        call needw
+        call sqone
+        li   r54, 0
+        call sqwher
+        call sqrows
+        jz   r0, squp_0
+        tail sqaway
+
+; sqone: the one table of UPDATE and DELETE, as FROM would have it.
+sqone:  call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r13, r2, r1
+        li   r16, 2048
+        stx.64 r52, r13, r16
+        li   r16, 2056
+        stx.64 r52, r13, r16
+        li   r17, 0
+        li   r16, 2096
+        stx.64 r52, r17, r16
+        st.64 r52, r17, 288
+        st.64 r52, r17, 360
+        st.64 r52, r17, 384
+        li   r17, -1
+        st.64 r52, r17, 1024
+        st.64 r52, r17, 272
+        li   r17, 1
+        st.64 r52, r17, 192
+        ret
+
+; sqwher: [WHERE e], the statement's end; then the handle to be changed and the table found: r8, r9, r47.
+sqwher: ldc  r1, 0x4552454857              ; "WHERE"
+        call acw
+        jz   r0, sqwh_e
+        call expr
+        st.64 r52, r0, 272
+sqwh_e: call sqend
+        li   r1, 1
+        mov  r10, r9
+        call sqlend
+        call sqtabs
+        mov  r11, r10
+        li   r16, 2048
+        ldx.64 r47, r52, r16
+        ld.32 r9, r47, 80
+        ld.64 r1, r52, 272
+        tail rscond
+
+; squset: the columns set (r11 of them): their places, and their expressions' names and types.
+squset: save r10, r15
+        st.64 r52, r11, 256
+        li   r10, 0
+sqse_i: li   r16, 3
+        shl  r16, r10, r16
+        ldc  r17, 9728
+        add  r16, r16, r17
+        li   r17, -1
+        stx.64 r52, r17, r16
+        addi r10, r10, 1
+        li   r16, 32
+        lt   r16, r10, r16
+        jnz  r16, sqse_i
+        li   r10, 0
+sqse_l: li   r16, 3
+        shl  r12, r10, r16
+        ldc  r16, 9472
+        add  r13, r12, r16
+        mov  r1, r47
+        ldx.64 r2, r52, r13
+        call colnm
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqj_no
+        stx.64 r52, r0, r13
+        mov  r14, r0
+        addi r16, r0, -128
+        li   r17, 48
+        div  r16, r16, r17
+        ldc  r17, 9728
+        add  r16, r16, r17
+        ldx.64 r17, r52, r16
+        li   r18, 0
+        lt   r17, r17, r18
+        jz   r17, sqse_t
+        stx.64 r52, r10, r16
+        addi r16, r14, 68
+        ldx.32 r15, r47, r16
+        li   r16, 3
+        eq   r16, r15, r16
+        jnz  r16, sqse_v
+        addi r16, r13, 512
+        ldx.64 r14, r52, r16
+        mov  r1, r14
+        call rs
+        mov  r3, r0
+        mov  r2, r14
+        mov  r1, r15
+        call fitst
+        addi r10, r10, 1
+        lt   r16, r10, r11
+        jnz  r16, sqse_l
+        ret
+sqse_t: ldd  r1, m_settw
+        tail sqer0
+sqse_v: ldd  r1, m_noupdv
+        tail sqer0
+
+; sqrows: r0 the rows WHERE finds, their numbers in the store S+424, S+240 how many.
+sqrows: li   r16, 0
+        st.64 r52, r16, 376
+        call sqplan
+        li   r1, 8
+        call rsnew
+        st.64 r52, r0, 424
+        li   r1, @sk_row1
+        st.64 r52, r1, 336
+        ld.64 r1, r52, 496
+        call sqtrue
+        jz   r0, sqro_e
+        li   r1, 0
+        call jl
+sqro_e: ld.64 r16, r52, 424
+        ld.64 r0, r16, 32
+        st.64 r52, r0, 240
+        li   r16, 2048
+        ldx.64 r47, r52, r16
+        ret
+; sk_row1: the row at hand is one of them.
+sk_row1: ld.64 r1, r52, 424
+        call rsadd
+        li   r16, 2072
+        ldx.64 r16, r52, r16
+        stx.64 r0, r16, r1
+        li   r0, 0
+        ret
+
+; sqrow: r0 the r1-th row found. Uses r1, r2, r16-r18.
+sqrow:  mov  r2, r1
+        ld.64 r1, r52, 424
+        call rsat
+        ldx.64 r0, r0, r1
+        ret
+
+; squget: the value of column r2 of the r1-th row found, as it will be: r0-r3 as ev gives it. Uses r4-r6, r16-r19.
+squget: li   r16, 3
+        shl  r16, r2, r16
+        ldc  r17, 9728
+        add  r16, r16, r17
+        ldx.64 r4, r52, r16
+        li   r17, 0
+        lt   r17, r4, r17
+        jnz  r17, sqgt_c
+        ld.64 r17, r52, 256
+        mul  r2, r1, r17
+        add  r2, r2, r4
+        ld.64 r1, r52, 520
+        call rsat
+        mov  r4, r0
+        mov  r5, r1
+        ldx.64 r0, r4, r5
+        addi r16, r5, 8
+        ldx.64 r1, r4, r16
+        addi r16, r5, 16
+        ldx.64 r2, r4, r16
+        addi r16, r5, 24
+        ldx.64 r3, r4, r16
+        ret
+sqgt_c: mov  r5, r2                        ; not set: the cell as it is
+        call sqrow
+        mov  r6, r0
+        mov  r1, r5
+        call colbase
+        mov  r5, r0
+        mov  r1, r0
+        mov  r2, r6
+        call cellr
+        ldx.64 r1, r0, r1
+        addi r16, r5, 68
+        ldx.32 r16, r47, r16
+        li   r17, 2
+        eq   r16, r16, r17
+        jnz  r16, sqgt_t
+        feq  r0, r1, r1
+        ret
+sqgt_t: li   r0, 0
+        ldc  r16, 0x10000
+        ne   r16, r1, r16
+        jnz  r16, cellt
+        ret
+
+; sqchange: the new values of S+240 rows, looked at, then stored. r10 the column's number, r11 the row found, r12 its
+; base, r13 the value's place, r14 the texts' bytes, r15 the base again (sqicheck).
+sqchange: li r1, 32
+        call rsnew
+        st.64 r52, r0, 520
+        li   r11, 0
+        li   r14, 0
+sqch_r: mov  r1, r11
+        call sqrow
+        li   r16, 2072
+        stx.64 r52, r0, r16
+        li   r10, 0
+sqch_k: li   r16, 3
+        shl  r16, r10, r16
+        ldc  r17, 9472
+        add  r16, r16, r17
+        ldx.64 r15, r52, r16
+        addi r16, r16, 512
+        ldx.64 r1, r52, r16
+        call ev
+        addi r16, r15, 68
+        ldx.32 r5, r47, r16
+        call fitval
+        jnz  r4, sqch_w
+        li   r16, 2
+        ne   r16, r0, r16
+        jnz  r16, sqch_s
+        call sqkeep
+        li   r0, 2
+sqch_s: mov  r4, r0
+        mov  r5, r1
+        mov  r6, r2
+        mov  r7, r3
+        ld.64 r1, r52, 520
+        call rsadd
+        stx.64 r0, r4, r1
+        addi r1, r1, 8
+        stx.64 r0, r5, r1
+        addi r1, r1, 8
+        stx.64 r0, r6, r1
+        addi r1, r1, 8
+        stx.64 r0, r7, r1
+        mov  r0, r4
+        mov  r1, r5
+        mov  r2, r6
+        mov  r3, r7
+        addi r16, r15, -128
+        li   r17, 384
+        div  r13, r16, r17
+        call sqicheck
+        addi r10, r10, 1
+        ld.64 r16, r52, 256
+        lt   r16, r10, r16
+        jnz  r16, sqch_k
+        addi r11, r11, 1
+        ld.64 r16, r52, 240
+        lt   r16, r11, r16
+        jnz  r16, sqch_r
+        li   r16, @squget
+        st.64 r52, r16, 504
+        call sqmarks
+        call sqiuniq
+        ld.64 r1, r52, 240                 ; the entries a transaction needs, the slabs the indexes and the texts need
+        ld.64 r16, r52, 256
+        mul  r1, r1, r16
+        call txck
+        jz   r0, sqfinx
+        li   r13, 0
+        jz   r14, sqch_n
+        ldc  r16, 32764
+        div  r13, r14, r16
+        addi r13, r13, 1
+sqch_n: li   r11, 0
+sqch_i: call sqsetk
+        ld.64 r1, r52, 240
+        mov  r2, r10
+        call ixneed
+        add  r13, r13, r0
+        addi r11, r11, 1
+        ld.64 r16, r52, 256
+        lt   r16, r11, r16
+        jnz  r16, sqch_i
+        jz   r13, sqch_g
+        mov  r1, r13
+        call take
+        jz   r0, sqfinx
+sqch_g: jz   r48, sqch_x
+        call txhid
+sqch_x: li   r15, 0                        ; the rows; r11 the column's place
+sqch_y: li   r11, 0
+sqch_z: call sqsetk
+        call sqput1
+        addi r11, r11, 1
+        ld.64 r16, r52, 256
+        lt   r16, r11, r16
+        jnz  r16, sqch_z
+        addi r15, r15, 1
+        ld.64 r16, r52, 240
+        lt   r16, r15, r16
+        jnz  r16, sqch_y
+        ldc  r16, 28876                    ; the INTEGER PRIMARY KEY set: its greatest is not known any more (sqamax)
+        ldx.32 r16, r47, r16
+        jz   r16, sqch_l
+        li   r17, 3
+        shl  r16, r16, r17
+        ldc  r17, 9720
+        add  r16, r16, r17
+        ldx.64 r16, r52, r16
+        li   r17, 0
+        lt   r16, r16, r17
+        jnz  r16, sqch_l
+        ldc  r16, 28888
+        stx.32 r47, r17, r16
+sqch_l: host 4108                          ; LOGLINE
+        ld.64 r1, r52, 240
+        li   r2, 0
+        tail sqok
+sqch_w: ldd  r1, m_whole
+        mov  r2, r15
+        tail sqeco
+
+; sqsetk: the r11-th column set: r12 its base, r10 its number. Uses r16, r17.
+sqsetk: li   r16, 3
+        shl  r16, r11, r16
+        ldc  r17, 9472
+        add  r16, r16, r17
+        ldx.64 r12, r52, r16
+        addi r16, r12, -128
+        li   r17, 384
+        div  r10, r16, r17
+        ret
+
+; sqput1: the r15-th row found gets its value of column r10 (base r12): numset and strset keep everything else (its
+; indexes, the sum, the feed, the undo).
+sqput1: save r11, r15
+        mov  r1, r15
+        mov  r2, r10
+        call squget
+        mov  r4, r0
+        mov  r5, r1
+        mov  r6, r2
+        mov  r7, r3
+        mov  r1, r15
+        call sqrow
+        mov  r11, r0
+        addi r16, r12, 68
+        ldx.32 r16, r47, r16
+        li   r17, 2
+        eq   r16, r16, r17
+        jnz  r16, sqp1_t
+        mov  r14, r5
+        jnz  r4, sqp1_n
+        ldc  r14, 0x7FF8000000000000
+        addi r16, r12, 380
+        li   r17, 1
+        stx.32 r47, r17, r16
+        mov  r16, r12
+        call sqnulf                        ; sqlnul.tasm
+sqp1_n: mov  r0, r14
+        mov  r5, r12
+        call nput
+        mov  r1, r11
+        call numset                        ; (r14 is its argument: a tail would give the caller's back)
+        ret
+sqp1_t: jnz  r4, sqp1_v
+        mov  r16, r12
+        call sqnulf
+        ldc  r14, 0x10000
+        jmp  sqp1_s
+sqp1_v: li   r14, 0
+        jz   r7, sqp1_s
+        mov  r1, r7
+        call heap
+        mov  r14, r2
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r5
+        mov  r23, r6
+        copy r20, r22, r7
+sqp1_s: mov  r1, r11
+        call strset
+        ret
+
+; sqmarks: which rows change, for squsame: S+512 1 when they are few (looked for one by one), else a byte a row.
+sqmarks: li  r16, 1
+        st.64 r52, r16, 512
+        ld.64 r16, r52, 240
+        li   r17, 17
+        lt   r16, r16, r17
+        jnz  r16, sqf_q
+        save r8, r9
+        ld.32 r1, r47, 4
+        li   r2, 0
+        call anew
+        jz   r0, sqmem_no
+        st.64 r52, r0, 512
+        mov  r8, r0
+        ld.64 r9, r52, 240
+sqmk_l: addi r9, r9, -1
+        mov  r1, r9
+        call sqrow
+        mov  r2, r0
+        mov  r1, r8
+        call a8
+        li   r16, 1
+        stx.8 r0, r16, r1
+        jnz  r9, sqmk_l
+        ret
+
+; sqmarkd: r0 1 when row r6 is one of them (S+512). Uses r1, r2, r16-r19.
+sqmarkd: ld.64 r1, r52, 512
+        li   r16, 1
+        eq   r16, r1, r16
+        jnz  r16, sqmd_f
+        mov  r2, r6
+        call a8
+        ldx.8 r0, r0, r1
+        ret
+sqmd_f: ld.64 r19, r52, 240
+sqmd_l: addi r19, r19, -1
+        mov  r1, r19
+        call sqrow
+        eq   r0, r0, r6
+        jnz  r0, sqf_q
+        jnz  r19, sqmd_l
+        ret
+
+; sqaway: the rows found leave, from the last one up: a row that leaves gives its place to the table's last.
+; r10 a moved row was saved, r11 the row found, r12 its number, r13 a byte a row when they were not found in order,
+; r14 1 while the greatest number given stands.
+sqaway: ld.64 r11, r52, 240
+        mov  r1, r11
+        call txck
+        jz   r0, sqfinx
+        mov  r1, r11
+        li   r2, -1
+        call ixtake
+        jz   r0, sqfinx
+        call sqorder
+        mov  r13, r0
+        ldc  r16, 28888
+        ldx.32 r16, r47, r16
+        ld.32 r17, r47, 4
+        addi r17, r17, 1
+        eq   r14, r16, r17
+        jz   r48, sqaw_s
+        call txhid
+sqaw_s: ld.32 r12, r47, 4
+sqaw_l: jnz  r13, sqaw_m
+        addi r11, r11, -1
+        mov  r1, r11
+        call sqrow
+        mov  r12, r0
+        jmp  sqaw_g
+sqaw_m: addi r12, r12, -1
+        mov  r1, r13
+        mov  r2, r12
+        call a8
+        ldx.8 r0, r0, r1
+        jz   r0, sqaw_m
+        addi r11, r11, -1
+sqaw_g: jz   r14, sqaw_t
+        call sqgreat
+sqaw_t: jz   r48, sqaw_d
+        ld.32 r16, r47, 4                  ; as DELW does (update.tasm)
+        addi r16, r16, -1
+        lt   r10, r12, r16
+        mov  r1, r12
+        li   r2, 0
+        call snap
+        jz   r10, sqaw_u
+        ld.32 r1, r47, 4
+        addi r1, r1, -1
+        li   r2, 1
+        call snap
+sqaw_u: li   r1, 3
+        li   r2, 3                         ; UNDO_DEL
+        mov  r3, r8
+        mov  r4, r9
+        mov  r5, r12
+        mov  r6, r10
+        li   r7, 0
+        host 4115
+sqaw_d: mov  r1, r12
+        call delrow
+        jnz  r11, sqaw_l
+        jz   r14, sqaw_e
+        ld.32 r16, r47, 4
+        addi r16, r16, 1
+        ldc  r17, 28888
+        stx.32 r47, r16, r17
+sqaw_e: host 4108                          ; LOGLINE
+        ld.64 r1, r52, 240
+        li   r2, 0
+        tail sqok
+
+; sqgreat: r14 0 when row r12 has the greatest number of the INTEGER PRIMARY KEY. Uses r0-r2, r16-r18.
+sqgreat: ldc r16, 28876
+        ldx.32 r1, r47, r16
+        jz   r1, sqgr_n
+        addi r1, r1, -1
+        call colbase
+        mov  r1, r0
+        mov  r2, r12
+        call cellr
+        ldx.64 r1, r0, r1
+        ldc  r16, 28880
+        ldx.64 r16, r47, r16
+        flt  r14, r1, r16
+        ret
+sqgr_n: li   r14, 0
+        ret
+
+; sqrbt: table (store.tasm), as ROLLBACK calls it for each entry it takes back (r52 its op, r55, r56, r57): the
+; greatest number is not known; a column that goes leaves no rule; an HNSW or BM25 index that goes leaves no name.
+sqrbt:  call table
+        jz   r0, sqf_q
+        ldc  r16, 28888
+        li   r17, 0
+        stx.32 r47, r17, r16
+        li   r16, 32
+        ltu  r16, r57, r16
+        jz   r16, sqrt_q
+        li   r16, 5
+        eq   r16, r52, r16
+        jnz  r16, sqrt_c
+        li   r16, 6
+        ne   r16, r52, r16
+        jnz  r16, sqrt_q
+        jz   r55, sqrt_q
+        jnz  r56, sqrt_q
+        mov  r1, r57
+        call sqixun
+        li   r0, 1
+        ret
+sqrt_c: ldc  r16, 28840
+        add  r16, r16, r57
+        stx.8 r47, r17, r16
+sqrt_q: li   r0, 1
+        ret
+
+; sqorder: r0 0 when the rows were found upwards, else a byte a row, 1 for those found.
+sqorder: save r8, r10
+        ld.64 r8, r52, 240
+        li   r9, 0
+        li   r10, -1
+sqor_l: mov  r1, r9
+        call sqrow
+        lt   r16, r10, r0
+        jz   r16, sqor_n
+        mov  r10, r0
+        addi r9, r9, 1
+        lt   r16, r9, r8
+        jnz  r16, sqor_l
+        li   r0, 0
+        ret
+sqor_n: ld.32 r1, r47, 4
+        li   r2, 0
+        call anew
+        jz   r0, sqmem_no
+        mov  r10, r0
+sqor_m: addi r8, r8, -1
+        mov  r1, r8
+        call sqrow
+        mov  r2, r0
+        mov  r1, r10
+        call a8
+        li   r16, 1
+        stx.8 r0, r16, r1
+        jnz  r8, sqor_m
+        mov  r0, r10
+        ret
+
+.func sk_row1
+.func squget
+.data m_noupdv
+.ascii "a VECTOR is not changed by UPDATE: DELETE the row and INSERT it"
+.data m_settw
+.ascii "a column is set twice"

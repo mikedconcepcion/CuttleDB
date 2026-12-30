@@ -1,0 +1,675 @@
+; ---- indexes: INDEX, FIND, FINDC (0.9.0's verbs and their quirks) ---------------
+; An index maps a key's bytes to the list of its rows, in the handle's slabs. Its root slab:
+;   +0 u32 kind (1 a column's string index, 2 a composite)   +4 u32 slots (a power of 2, 4,096 a slab)   +8 u32 keys
+;   +12 u32 the next fresh node (0: none yet)   +16 u32 the freed nodes' list   +20 u32 the column (1) or the
+;   columns' count (2)   +24 u8 x 32 the columns (2)   +56 u32 the last node slab (each one's +65,520 the one before)
+;   +60 u32 the slot slabs   +64 u16 x 8,192 their numbers   +16,448 a resize's scratch
+; A slot is 8 bytes: u32 the key's hash (31 bits), u32 its node (0: empty); linear probing, resized past 3/4. A node
+; is 16 bytes, its reference slab << 12 | k (k 0..4,094): a key (u64 its cell, the key's bytes in the string heap;
+; u32 its first row's node) or a row (u32 the row, u32 next, u32 prev: a ring, the first's prev the last). The map's
+; geometry is invisible on the wire; a key's list is what 0.9.0's add (append) and remove (the first node holding the
+; row takes the last's row, the last goes) leave.
+; A column's string index is its +368 (the root's slab, 0 none); a table's composites are its +28,800 (u32 count) and
+; +28,804 (u32 x 8 roots), in 0.9.0's cidx[] order. Freed slabs go on slab 0's +20 list, zeroed (newslab).
+; Registers: leaves use r16-r26; ixadd and ixrem keep their state in r27-r37 too; whatever calls them keeps its
+; own in r8-r15 only.
+
+; slfree: slab r1 back to the store, zeroed (a slab newslab gives is zero), on slab 0's +20 list (its first word the
+; next). The zero object (65,528 bytes) is made at the first free of a line. Uses r16, r20-r24.
+slfree: ld.64 r22, r51, 64
+        jnz  r22, qz_go
+        ldc  r16, 65528
+        alloc.arena r22, r16
+        st.64 r51, r22, 64
+qz_go:  li   r16, 16
+        shl  r20, r1, r16
+        add  r20, r20, r50
+        li   r21, 0
+        li   r23, 0
+        ldc  r24, 65528
+        copy r20, r22, r24
+        ld.32 r16, r46, 20
+        st.32 r20, r16, 0
+        st.32 r46, r1, 20
+        ret
+
+; nref: node r1's object (r0) and offset (r1). Uses r16.
+nref:   li   r16, 12
+        shr  r0, r1, r16
+        li   r16, 16
+        shl  r0, r0, r16
+        add  r0, r0, r50
+        li   r16, 4095
+        and  r1, r1, r16
+        li   r16, 4
+        shl  r1, r1, r16
+        ret
+
+; sref: slot r2 of the index whose root object is r1: r0 its slab's object, r1 its offset. Uses r16, r17.
+sref:   li   r16, 12
+        shr  r17, r2, r16
+        add  r17, r17, r17
+        addi r17, r17, 64
+        ldx.16 r17, r1, r17
+        li   r16, 16
+        shl  r0, r17, r16
+        add  r0, r0, r50
+        li   r16, 4095
+        and  r1, r2, r16
+        li   r16, 3
+        shl  r1, r1, r16
+        ret
+
+; cbytes: the bytes of the string cell r1: r0 their object, r1 their offset, r2 their length. Uses r16, r17.
+cbytes: li   r16, 32
+        shr  r2, r1, r16
+        ldc  r16, 0xFFFF
+        and  r0, r1, r16
+        li   r17, 16
+        shr  r1, r1, r17
+        and  r1, r1, r16
+        shl  r0, r0, r17
+        add  r0, r0, r50
+        ret
+
+; ixhash: r0 a 31-bit hash of the r3 bytes of object r1 from r2 (any hash does: eight bytes at a time, the last
+; 1-7 as one word read 4, 2 and 1 bytes at a time, then murmur's finaliser). Uses r16-r23.
+ixhash: ldc  r16, 0x100000001B3
+        ldc  r0, 0xCBF29CE484222325
+        xor  r0, r0, r3
+        mov  r17, r2
+        add  r18, r2, r3
+        addi r19, r18, -8
+qh_w:   lt   r20, r19, r17
+        jnz  r20, qh_t
+        ldx.64 r21, r1, r17
+        xor  r0, r0, r21
+        mul  r0, r0, r16
+        addi r17, r17, 8
+        jmp  qh_w
+qh_t:   sub  r19, r18, r17                 ; 0-7 left
+        jz   r19, qh_f
+        li   r22, 0                        ; the word
+        li   r23, 0                        ; its bits so far
+        li   r20, 4
+        lt   r20, r19, r20
+        jnz  r20, qh_2
+        ldx.32 r22, r1, r17
+        ldc  r20, 0xFFFFFFFF
+        and  r22, r22, r20
+        addi r17, r17, 4
+        li   r23, 32
+qh_2:   sub  r19, r18, r17
+        li   r20, 2
+        lt   r20, r19, r20
+        jnz  r20, qh_1
+        ldx.16 r21, r1, r17
+        ldc  r20, 0xFFFF
+        and  r21, r21, r20
+        shl  r21, r21, r23
+        or   r22, r22, r21
+        addi r17, r17, 2
+        addi r23, r23, 16
+qh_1:   lt   r20, r17, r18
+        jz   r20, qh_x
+        ldx.8 r21, r1, r17
+        and  r21, r21, r38
+        shl  r21, r21, r23
+        or   r22, r22, r21
+qh_x:   xor  r0, r0, r22
+        mul  r0, r0, r16
+qh_f:   li   r20, 33
+        shr  r21, r0, r20
+        xor  r0, r0, r21
+        ldc  r22, 0xFF51AFD7ED558CCD
+        mul  r0, r0, r22
+        shr  r21, r0, r20
+        xor  r0, r0, r21
+        ldc  r22, 0x7FFFFFFF
+        and  r0, r0, r22
+        ret
+
+; bcmp: r0 1 if the r5 bytes of object r1 from r2 are those of object r3 from r4, else 0: eight bytes at a time,
+; the last 1-7 as 4, 2 and 1. Uses r16-r22.
+bcmp:   li   r16, 0
+        addi r17, r5, -8
+qm_w:   lt   r18, r17, r16
+        jnz  r18, qm_t
+        add  r18, r2, r16
+        ldx.64 r19, r1, r18
+        add  r18, r4, r16
+        ldx.64 r20, r3, r18
+        ne   r21, r19, r20
+        jnz  r21, qm_no
+        addi r16, r16, 8
+        jmp  qm_w
+qm_t:   sub  r22, r5, r16                  ; 0-7 left
+        li   r17, 4
+        lt   r18, r22, r17
+        jnz  r18, qm_2
+        add  r18, r2, r16
+        ldx.32 r19, r1, r18
+        add  r18, r4, r16
+        ldx.32 r20, r3, r18
+        ne   r21, r19, r20
+        jnz  r21, qm_no
+        addi r16, r16, 4
+        addi r22, r22, -4
+qm_2:   li   r17, 2
+        lt   r18, r22, r17
+        jnz  r18, qm_1
+        add  r18, r2, r16
+        ldx.16 r19, r1, r18
+        add  r18, r4, r16
+        ldx.16 r20, r3, r18
+        ne   r21, r19, r20
+        jnz  r21, qm_no
+        addi r16, r16, 2
+        addi r22, r22, -2
+qm_1:   jz   r22, qm_yes
+        add  r18, r2, r16
+        ldx.8 r19, r1, r18
+        add  r18, r4, r16
+        ldx.8 r20, r3, r18
+        ne   r21, r19, r20
+        jnz  r21, qm_no
+qm_yes: li   r0, 1
+        ret
+qm_no:  li   r0, 0
+        ret
+
+; ixget: the r4 bytes of object r2 from r3 (hash r5) looked up in the index whose root object is r1: r0 the key's
+; node (0: not there), r1 its slot, or the empty one where it would go. Uses r16-r26.
+ixget:  save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        mov  r12, r5
+        ld.32 r13, r8, 4
+        addi r13, r13, -1                  ; the mask
+        and  r14, r12, r13
+qg_lp:  mov  r1, r8
+        mov  r2, r14
+        call sref
+        addi r16, r1, 4
+        ldx.32 r15, r0, r16
+        jz   r15, qg_no
+        ldx.32 r16, r0, r1
+        ne   r17, r16, r12
+        jnz  r17, qg_nx
+        mov  r1, r15
+        call nref
+        ldx.64 r1, r0, r1
+        call cbytes
+        ne   r16, r2, r11
+        jnz  r16, qg_nx
+        mov  r5, r2
+        mov  r3, r0
+        mov  r4, r1
+        mov  r1, r9
+        mov  r2, r10
+        call bcmp
+        jz   r0, qg_nx
+        mov  r0, r15
+        mov  r1, r14
+        ret
+qg_nx:  addi r14, r14, 1
+        and  r14, r14, r13
+        jmp  qg_lp
+qg_no:  li   r0, 0
+        mov  r1, r14
+        ret
+
+; ixnode: r0 a node of the index whose root object is r1: a freed one, else the next fresh one (a new node slab when
+; the last is full or there is none). Uses r16-r19.
+ixnode: mov  r19, r1
+        ld.32 r0, r19, 16
+        jz   r0, qn_hw
+        mov  r18, r0
+        mov  r1, r0
+        call nref
+        ldx.32 r17, r0, r1
+        st.32 r19, r17, 16
+        mov  r0, r18
+        ret
+qn_hw:  ld.32 r18, r19, 12
+        jz   r18, qn_new
+        li   r16, 4095
+        and  r17, r18, r16
+        ne   r17, r17, r16
+        jnz  r17, qn_take
+qn_new: call newslab
+        li   r16, 16
+        shl  r17, r0, r16
+        add  r17, r17, r50
+        ld.32 r18, r19, 56
+        ldc  r16, 65520
+        stx.32 r17, r18, r16
+        st.32 r19, r0, 56
+        li   r16, 12
+        shl  r18, r0, r16
+qn_take: addi r16, r18, 1
+        st.32 r19, r16, 12
+        mov  r0, r18
+        ret
+
+; ixfreen: node r2 of the index whose root object is r1 goes on its freed list. Uses r16-r18.
+ixfreen: mov r18, r1
+        mov  r17, r2
+        mov  r1, r2
+        call nref
+        ld.32 r16, r18, 16
+        stx.32 r0, r16, r1
+        st.32 r18, r17, 16
+        ret
+
+; ixgrow: the slots of the index whose root object is r1 doubled and the keys placed again; the old slot slabs freed.
+ixgrow: save r8, r15
+        mov  r8, r1
+        ld.32 r9, r8, 60                   ; the old slot slabs, their numbers to the scratch
+        li   r10, 0
+qr_cp:  lt   r16, r10, r9
+        jz   r16, qr_al
+        add  r17, r10, r10
+        addi r18, r17, 64
+        ldx.16 r19, r8, r18
+        ldc  r20, 16448
+        add  r18, r17, r20
+        stx.16 r8, r19, r18
+        addi r10, r10, 1
+        jmp  qr_cp
+qr_al:  add  r11, r9, r9
+        li   r10, 0
+qr_a2:  lt   r16, r10, r11
+        jz   r16, qr_set
+        call newslab
+        add  r17, r10, r10
+        addi r17, r17, 64
+        stx.16 r8, r0, r17
+        addi r10, r10, 1
+        jmp  qr_a2
+qr_set: st.32 r8, r11, 60
+        li   r16, 12
+        shl  r12, r11, r16
+        st.32 r8, r12, 4
+        addi r12, r12, -1                  ; the new mask
+        li   r10, 0
+qr_os:  lt   r16, r10, r9
+        jz   r16, qr_end
+        add  r17, r10, r10
+        ldc  r18, 16448
+        add  r17, r17, r18
+        ldx.16 r13, r8, r17
+        li   r16, 16
+        shl  r14, r13, r16
+        add  r14, r14, r50
+        li   r15, 0
+qr_sl:  ldc  r16, 32768
+        lt   r17, r15, r16
+        jz   r17, qr_fr
+        addi r16, r15, 4
+        ldx.32 r17, r14, r16
+        jz   r17, qr_sn
+        ldx.32 r18, r14, r15
+        and  r19, r18, r12
+qr_pr:  li   r20, 12
+        shr  r21, r19, r20
+        add  r21, r21, r21
+        addi r21, r21, 64
+        ldx.16 r21, r8, r21
+        li   r20, 16
+        shl  r21, r21, r20
+        add  r21, r21, r50
+        li   r20, 4095
+        and  r22, r19, r20
+        li   r20, 3
+        shl  r22, r22, r20
+        addi r23, r22, 4
+        ldx.32 r24, r21, r23
+        jz   r24, qr_put
+        addi r19, r19, 1
+        and  r19, r19, r12
+        jmp  qr_pr
+qr_put: stx.32 r21, r18, r22
+        stx.32 r21, r17, r23
+qr_sn:  addi r15, r15, 8
+        jmp  qr_sl
+qr_fr:  mov  r1, r13
+        call slfree
+        addi r10, r10, 1
+        jmp  qr_os
+qr_end: ret
+
+; ixdel: slot r2 of the index whose root object is r1 emptied, the keys after it that probed past it moved up
+; (linear probing's deletion). Uses r16-r26.
+ixdel:  save r8, r13
+        mov  r8, r1
+        mov  r9, r2                        ; the hole
+        ld.32 r10, r8, 4
+        addi r10, r10, -1
+        mov  r11, r9
+qd_lp:  addi r11, r11, 1
+        and  r11, r11, r10
+        mov  r1, r8
+        mov  r2, r11
+        call sref
+        mov  r12, r0
+        mov  r13, r1
+        addi r16, r13, 4
+        ldx.32 r24, r12, r16
+        jz   r24, qd_end
+        ldx.32 r25, r12, r13
+        and  r18, r25, r10                 ; its home
+        sub  r19, r11, r18
+        and  r19, r19, r10                 ; how far it probed
+        sub  r20, r11, r9
+        and  r20, r20, r10                 ; how far behind it the hole is
+        lt   r21, r19, r20
+        jnz  r21, qd_lp                    ; its home is past the hole: it stays
+        mov  r1, r8
+        mov  r2, r9
+        call sref
+        stx.32 r0, r25, r1
+        addi r1, r1, 4
+        stx.32 r0, r24, r1
+        mov  r9, r11
+        jmp  qd_lp
+qd_end: mov  r1, r8
+        mov  r2, r9
+        call sref
+        li   r16, 0
+        stx.32 r0, r16, r1
+        addi r1, r1, 4
+        stx.32 r0, r16, r1
+        ret
+
+; ixadd: 0.9.0's add: in the index whose root object is r1, row r5 goes at the end of the list of the key that is
+; the r4 bytes of object r2 from r3; a new key's node takes the cell r6, or (r6 -1) the bytes put in the string heap.
+; Uses r0-r7, r16-r37.
+ixadd:  save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        mov  r12, r5
+        mov  r13, r6
+        mov  r1, r9
+        mov  r2, r10
+        mov  r3, r11
+        call ixhash
+        mov  r14, r0
+        mov  r1, r8
+        mov  r2, r9
+        mov  r3, r10
+        mov  r4, r11
+        mov  r5, r14
+        call ixget
+        mov  r15, r0
+        mov  r27, r1
+        jnz  r15, qa_row
+        ld.32 r16, r8, 8                   ; a new key: the slots resized past 3/4
+        addi r16, r16, 1
+        li   r17, 2
+        shl  r16, r16, r17
+        ld.32 r17, r8, 4
+        li   r18, 3
+        mul  r17, r17, r18
+        le   r18, r16, r17
+        jnz  r18, qa_new
+        mov  r1, r8
+        call ixgrow
+        mov  r1, r8
+        mov  r2, r9
+        mov  r3, r10
+        mov  r4, r11
+        mov  r5, r14
+        call ixget
+        mov  r27, r1
+qa_new: li   r16, -1
+        ne   r17, r13, r16
+        jnz  r17, qa_key
+        li   r13, 0                        ; the empty string's cell
+        jz   r11, qa_key
+        mov  r1, r11
+        call heap
+        mov  r13, r2
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r9
+        mov  r23, r10
+        copy r20, r22, r11
+qa_key: mov  r1, r8
+        call ixnode
+        mov  r15, r0
+        mov  r1, r0
+        call nref
+        stx.64 r0, r13, r1
+        addi r1, r1, 8
+        li   r16, 0
+        stx.32 r0, r16, r1
+        mov  r1, r8
+        mov  r2, r27
+        call sref
+        stx.32 r0, r14, r1
+        addi r1, r1, 4
+        stx.32 r0, r15, r1
+        ld.32 r16, r8, 8
+        addi r16, r16, 1
+        st.32 r8, r16, 8
+qa_row: mov  r1, r8
+        call ixnode
+        mov  r28, r0                       ; the row's node L
+        mov  r1, r0
+        call nref
+        mov  r29, r0
+        mov  r30, r1
+        stx.32 r29, r12, r30
+        mov  r1, r15
+        call nref
+        mov  r31, r0
+        addi r32, r1, 8
+        ldx.32 r33, r31, r32               ; the first row's node H
+        jnz  r33, qa_link
+        stx.32 r31, r28, r32               ; an empty list: L alone, its own next and prev
+        addi r16, r30, 4
+        stx.32 r29, r28, r16
+        addi r16, r30, 8
+        stx.32 r29, r28, r16
+        ret
+qa_link: mov r1, r33
+        call nref
+        addi r16, r1, 8
+        ldx.32 r34, r0, r16                ; the last, T = H.prev
+        stx.32 r0, r28, r16                ; H.prev = L
+        addi r16, r30, 4
+        stx.32 r29, r33, r16               ; L.next = H
+        addi r16, r30, 8
+        stx.32 r29, r34, r16               ; L.prev = T
+        mov  r1, r34
+        call nref
+        addi r1, r1, 4
+        stx.32 r0, r28, r1                 ; T.next = L
+        ret
+
+; ixrem: 0.9.0's remove: in the index whose root object is r1, the list of the key that is the r4 bytes of object r2
+; from r3 loses row r5: the first node holding r5 takes the last node's row and the last node goes; a list left
+; empty takes its key with it. Nothing when the key or the row is not there. Uses r0-r7, r16-r37.
+ixrem:  save r8, r15
+        mov  r8, r1
+        mov  r12, r5
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        mov  r1, r9
+        mov  r2, r10
+        mov  r3, r11
+        call ixhash
+        mov  r5, r0
+        mov  r1, r8
+        mov  r2, r9
+        mov  r3, r10
+        mov  r4, r11
+        call ixget
+        jz   r0, qx_end
+        mov  r13, r0                       ; the key's node
+        mov  r27, r1                       ; its slot
+        mov  r1, r0
+        call nref
+        mov  r28, r0
+        addi r29, r1, 8
+        ldx.32 r30, r28, r29               ; H
+        mov  r31, r30                      ; X
+qx_lp:  mov  r1, r31
+        call nref
+        mov  r32, r0
+        mov  r33, r1
+        ldx.32 r16, r32, r33
+        eq   r17, r16, r12
+        jnz  r17, qx_hit
+        addi r16, r33, 4
+        ldx.32 r31, r32, r16
+        ne   r17, r31, r30
+        jnz  r17, qx_lp
+qx_end: ret
+qx_hit: mov  r1, r30
+        call nref
+        mov  r34, r0
+        mov  r35, r1
+        addi r16, r35, 8
+        ldx.32 r36, r34, r16               ; T = H.prev
+        mov  r1, r36
+        call nref
+        ldx.32 r16, r0, r1
+        stx.32 r32, r16, r33               ; X.row = T.row
+        eq   r17, r36, r30
+        jnz  r17, qx_key                   ; T was H: the list is empty now
+        addi r16, r1, 8
+        ldx.32 r37, r0, r16                ; T.prev
+        mov  r1, r37
+        call nref
+        addi r1, r1, 4
+        stx.32 r0, r30, r1                 ; T.prev.next = H
+        addi r16, r35, 8
+        stx.32 r34, r37, r16               ; H.prev = T.prev
+        mov  r1, r8
+        mov  r2, r36
+        call ixfreen
+        ret
+qx_key: mov  r1, r8
+        mov  r2, r30
+        call ixfreen
+        mov  r1, r8
+        mov  r2, r13
+        call ixfreen
+        mov  r1, r8
+        mov  r2, r27
+        call ixdel
+        ld.32 r16, r8, 8
+        addi r16, r16, -1
+        st.32 r8, r16, 8
+        ret
+; qx_shift: for a test, X unlinked, the rows after it shifting up.
+qx_shift: addi r16, r33, 4
+        ldx.32 r34, r32, r16               ; X.next
+        eq   r17, r34, r31
+        jnz  r17, qx_key
+        addi r16, r33, 8
+        ldx.32 r35, r32, r16               ; X.prev
+        mov  r1, r35
+        call nref
+        addi r1, r1, 4
+        stx.32 r0, r34, r1
+        mov  r1, r34
+        call nref
+        addi r1, r1, 8
+        stx.32 r0, r35, r1
+        ne   r17, r31, r30
+        jnz  r17, qx_sf
+        stx.32 r28, r34, r29
+qx_sf:  mov  r1, r8
+        mov  r2, r31
+        call ixfreen
+        ret
+
+; ixnew: r0 the root slab of a new, empty index of kind r1 (take has its two slabs: the root, one of slots).
+ixnew:  save r8, r9
+        mov  r8, r1
+        call newslab
+        mov  r9, r0
+        mov  r1, r0
+        call slab
+        st.32 r0, r8, 0
+        li   r16, 4096
+        st.32 r0, r16, 4
+        li   r16, 1
+        st.32 r0, r16, 60
+        mov  r8, r0
+        call newslab
+        st.16 r8, r0, 64
+        mov  r0, r9
+        ret
+
+; ixfree: every slab of the index whose root is slab r1 back to the store, the root last.
+ixfree: save r8, r11
+        mov  r8, r1
+        call slab
+        mov  r9, r0
+        ld.32 r10, r9, 60
+        li   r11, 0
+qf_s:   lt   r16, r11, r10
+        jz   r16, qf_n
+        add  r17, r11, r11
+        addi r17, r17, 64
+        ldx.16 r1, r9, r17
+        call slfree
+        addi r11, r11, 1
+        jmp  qf_s
+qf_n:   ld.32 r11, r9, 56
+qf_nl:  jz   r11, qf_r
+        li   r16, 16
+        shl  r17, r11, r16
+        add  r17, r17, r50
+        ldc  r18, 65520
+        ldx.32 r10, r17, r18
+        mov  r1, r11
+        call slfree
+        mov  r11, r10
+        jmp  qf_nl
+qf_r:   mov  r1, r8
+        call slfree
+        ret
+
+; ixroom: r0 the slabs at most that r1 more keys and rows need in the index whose root is slab r2: node slabs and the
+; slot slabs of its resizes; past 8,192 slot slabs, more than a handle has (take refuses). Uses r16-r22.
+ixroom: li   r16, 16
+        shl  r17, r2, r16
+        add  r17, r17, r50
+        add  r18, r1, r1
+        ldc  r16, 4095
+        div  r0, r18, r16
+        addi r0, r0, 2
+        ld.32 r18, r17, 8
+        add  r18, r18, r1
+        li   r16, 2
+        shl  r18, r18, r16                 ; the keys after, x 4
+        ld.32 r19, r17, 4
+        li   r20, 3
+qo_lp:  mul  r21, r19, r20
+        le   r22, r18, r21
+        jnz  r22, qo_end
+        add  r19, r19, r19
+        jmp  qo_lp
+qo_end: ld.32 r21, r17, 4
+        eq   r22, r19, r21
+        jnz  r22, qo_e
+        ldc  r16, 33554432
+        lt   r22, r16, r19
+        jnz  r22, qo_big
+        li   r16, 11
+        shr  r21, r19, r16                 ; (slots / 4,096) x 2
+        add  r0, r0, r21
+qo_e:   ret
+qo_big: ldc  r0, 1048576
+        ret
+

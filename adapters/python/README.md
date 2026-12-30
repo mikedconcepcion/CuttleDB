@@ -21,6 +21,25 @@ with CuttleDB.connect("127.0.0.1", 7780) as db:
         print(score, db.get(hid, tid, row_id))
 ```
 
+Or with SQL, values apart from the statement:
+
+```python
+db.sql(hid, "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+db.sql_many(hid, "INSERT INTO people (name, age) VALUES (?, ?)", [("Ana", 31), ("Ben", None)])
+for row in db.sql(hid, "SELECT name, age FROM people WHERE age > ?", (30,)).dicts():
+    print(row["name"], row["age"])
+```
+
+What the SQL takes is listed in [docs/SQL.md](https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/SQL.md).
+
+A CSV or JSON file goes into a table, which is made when it is not there, and a table or a `SELECT` goes out to one
+([docs/FILES.md](https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/FILES.md)):
+
+```bash
+python -m cuttledb import people.csv
+python -m cuttledb export "SELECT name, age FROM people" people.json
+```
+
 See the full feature set and use cases in the
 [CuttleDB project README](https://github.com/mikedconcepcion/CuttleDB#readme).
 
@@ -31,11 +50,15 @@ See the full feature set and use cases in the
 | `CuttleDB.connect(host, port)` | `CuttleDB` | classmethod, returns connected client; use as context manager |
 | `db.open()` | `int` | new handle id |
 | `db.create(hid, name, [(col, type), …])` | `int` | new table id |
+| `db.sql(hid, statement, values=())` | `SqlResult` | `.rows`, `.columns`, `.dicts()`, `.first()`; `.changed`, `.last_id` for a write |
+| `db.sql_many(hid, statement, rows)` | `int` | one statement, many sets of values, pipelined; how many rows were changed |
+| `db.import_file(hid, table, path)` | `int` | a CSV, JSON or JSONL file into a table: all of its rows or none |
+| `db.export_file(hid, table_or_select, path)` | `int` | the other way; `import_text` and `export_text` do it with strings |
 | `db.insert(hid, tid, values)` | `int` | new row id |
 | `db.insert_batch(hid, tid, rows)` | `list[int]` | pipelined; bulk-load 1000 rows in <40ms |
 | `db.get(hid, tid, row_id)` | `list[str]` | values returned as strings (no type coercion) |
 | `db.count(hid, tid)` | `int` | O(1) |
-| `db.sum / .min / .max(hid, tid, col)` | `float` | SUM O(1); MIN/MAX SIMD |
+| `db.sum / .min / .max(hid, tid, col)` | `float` | SUM O(1) for whole numbers; MIN/MAX SIMD |
 | `db.fcount_gt(hid, tid, col, threshold)` | `int` | SIMD predicate scan |
 | `db.select_gt(hid, tid, col, threshold)` | `list[list[str]]` | all matching rows |
 | `db.knn(hid, tid, col, k, query)` | `list[(row_id, score)]` | cosine, sorted desc |

@@ -1,0 +1,155 @@
+; ---- a row written to the reply, a text cell a run at a time ---------------------------------------
+; emitrow2 is get.tasm's emitrow whole (0.9's emit_row_columns for row r1 of the table r47, at send_n r45), with
+; the string's loop written again: a run of plain bytes is bounded once (the string's end, the reply's first half
+; at 32,768 bytes, the cap at 65,534) and each byte is loaded, looked up in s_esc and stored, with the slab, the
+; table and the reply's half in the three registers the plan caches (r28, r16, r21). A byte the wire escapes
+; (\ , ; CR LF) ends the run and goes by out_b as before. Uses what emitrow uses, r16-r37 among them.
+; Why here: no instruction before this file changes but the targets of two calls (rule 10); every way out is a
+; call or the ret (rule 11).
+emitrow2: save r8, r15
+        mov  r10, r1
+        ld.32 r9, r47, 0
+        li   r11, 0
+e2_col: lt   r16, r11, r9
+        jz   r16, e2_end
+        jz   r11, e2_c0
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, e2_c0
+        li   r1, 44                        ; ','
+        call out_b
+e2_c0:  mov  r1, r11
+        call colbase
+        mov  r12, r0
+        addi r16, r12, 68
+        ldx.32 r13, r47, r16
+        li   r16, 2
+        eq   r17, r13, r16
+        jnz  r17, e2_str
+        li   r16, 3
+        eq   r17, r13, r16
+        jnz  r17, e2_vec
+        mov  r1, r12
+        mov  r2, r10
+        call cellr
+        ldx.64 r1, r0, r1
+        li   r16, 4
+        eq   r17, r13, r16
+        jnz  r17, e2_dt
+        call celout                        ; numshow.tasm
+        jmp  e2_nx
+e2_dt:  call cast                          ; (int64_t) of the double, as x86 does it
+        mov  r1, r0
+        call sqisof                        ; isofmt; a NULL is no text (sqlnul.tasm)
+        jz   r0, e2_nx
+        add  r16, r45, r0
+        ldc  r17, 65536
+        lt   r18, r16, r17
+        jz   r18, e2_nx
+        mov  r14, r0
+        li   r15, 0
+e2_dl:  lt   r16, r15, r14
+        jz   r16, e2_nx
+        ldx.8 r1, r51, r15
+        call out_b
+        addi r15, r15, 1
+        jmp  e2_dl
+e2_str: mov  r1, r12
+        mov  r2, r10
+        call cellr
+        ldx.64 r14, r0, r1
+        li   r16, 32
+        shr  r6, r14, r16                  ; its length
+        jz   r6, e2_nx
+        ldc  r17, 65535
+        and  r1, r14, r17                  ; its slab
+        call slab
+        mov  r15, r0
+        li   r16, 16
+        shr  r8, r14, r16
+        ldc  r17, 65535
+        and  r8, r8, r17                   ; its offset
+        li   r7, 0
+e2_sl:  lt   r17, r7, r6
+        jz   r17, e2_nx
+        ldc  r17, 65534
+        lt   r18, r45, r17
+        jz   r18, e2_nx                    ; wire_str_encode stops when fewer than 3 bytes are left
+        ldc  r19, 32768
+        lt   r18, r45, r19
+        jz   r18, e2_hi
+        mov  r21, r43                      ; the reply's first half
+        mov  r22, r45
+        sub  r23, r19, r45                 ; its room
+        jmp  e2_go
+e2_hi:  mov  r21, r44                      ; its second half, up to the cap
+        sub  r22, r45, r19
+        sub  r23, r17, r45
+e2_go:  sub  r24, r6, r7                   ; the string's bytes left
+        lt   r18, r23, r24
+        jz   r18, e2_n
+        mov  r24, r23
+e2_n:   add  r20, r8, r7                   ; the run's first byte in the slab
+        add  r24, r24, r20                 ; one past its last
+        mov  r25, r20
+        mov  r28, r15
+        ldd  r16, s_esc
+e2_b:   ldx.8 r1, r28, r20                 ; a plain byte: loaded, looked up, stored
+        and  r1, r1, r38
+        ldx.8 r18, r16, r1
+        jnz  r18, e2_sp
+        stx.8 r21, r1, r22
+        addi r22, r22, 1
+        addi r20, r20, 1
+        lt   r18, r20, r24
+        jnz  r18, e2_b
+e2_sp:  sub  r19, r20, r25                 ; the plain bytes written
+        add  r45, r45, r19
+        add  r7, r7, r19
+        jz   r18, e2_sl                    ; the run ended: the other half, the cap or the string's end
+        ldc  r17, 65534
+        lt   r19, r45, r17
+        jz   r19, e2_nx
+        mov  r14, r18                      ; a byte the wire escapes: '\' and r18
+        li   r1, 92
+        call out_b
+        mov  r1, r14
+        call out_b
+        addi r7, r7, 1
+        jmp  e2_sl
+e2_vec: addi r16, r12, 96
+        ldx.32 r17, r47, r16
+        jz   r17, e2_nx                    ; dim <= 0: an empty field
+        mov  r1, r12
+        mov  r2, r10
+        call cellr
+        mov  r2, r1                        ; the offset
+        mov  r1, r0                        ; the chunk's reference
+        addi r16, r12, 72
+        ldx.32 r3, r47, r16
+        mov  r4, r45
+        call n_vecfmt                      ; r0 send_n, r1 1 if the row stopped there (fmt.tasm; was 4104 VECFMT)
+        mov  r45, r0
+        jnz  r1, e2_end
+e2_nx:  addi r11, r11, 1
+        jmp  e2_col
+e2_end: ret
+
+; s_esc: 0 for a plain byte, else the byte the wire writes after '\'
+.data s_esc
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 110, 0, 0, 114, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 59, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 92, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+.byte 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0

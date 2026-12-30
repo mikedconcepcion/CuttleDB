@@ -1,0 +1,251 @@
+; ---- INSERTS <hid> <tid> <row>;<row>;... : many rows of numbers on one line ----------------------
+; For a table of 16 columns at most, all INT or FLOAT, with no composite index (a number column takes no index of
+; its own: INDEX refuses it); any other table is refused and nothing changes. A row is INSERT's for such a table
+; (insfast.tasm): fields ended by ',', in a field an optional '-', digits wrapping at 32 bits, anything else
+; passed over, a missing field 0, fields past the last column ignored; a ';' ends the row wherever it stands.
+; All the rows or none: the table's count, next id and sums are written once, after the last row is stored (cells
+; past the count and chunks made on the way are not the table's until then). What is left is what the rows sent
+; as INSERT lines leave; inside a transaction the line is one undo entry of a run of rows and one line.
+; A line of 65,534 bytes (all the wire keeps of a longer one) is refused: -ERR line too long.
+; The shape is tested once a line and the chunks' references found once a chunk (INSERT does both every row);
+; the line is read once, through a cached register (a line under 256 bytes runs in the compiler's unguarded
+; copy), and the sums are kept beside the slots in s_row until the end.
+; Registers: r8 hid, r9 columns, r10 the row, r11 the first id, r12 rows stored, r13 a row's place, r14 the slots'
+; end, r15 a chunk's end, r52 an event, r53 a column's base, r54 a slot, r55 slabs needed.
+v_inserts: ldd r1, s_inserts
+        li   r2, 8
+        call lmatch
+        jz   r0, bad
+        ldc  r16, 65534                    ; the wire keeps no more of any line: one this long may have been cut,
+        lt   r17, r41, r16                 ; and a cut row would be stored as it stands
+        jz   r17, bm_lg
+        li   r42, 8
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r2, r0
+        call sksp
+        mov  r1, r8
+        li   r3, 1
+        call sqtabw                        ; table; one with rules is refused (sqlidx.tasm)
+        jz   r0, bad
+        ld.32 r9, r47, 0
+        jz   r9, bm_sh
+        li   r16, 16
+        lt   r17, r16, r9
+        jnz  r17, bm_sh
+        ldc  r19, 28800                    ; a composite (cxn)
+        ldx.32 r19, r47, r19
+        jnz  r19, bm_sh
+        mov  r24, r9
+        li   r5, 128                       ; a column's base
+        li   r23, 2
+bm_y:   addi r19, r5, 68
+        ldx.32 r19, r47, r19
+        ltu  r19, r19, r23                 ; INT or FLOAT: 8-byte cells, 8,191 a chunk (store.tasm, cr_cs)
+        jz   r19, bm_sh
+        addi r5, r5, 384
+        addi r24, r24, -1
+        jnz  r24, bm_y
+        jz   r48, bm_go
+        li   r16, -1                       ; inside a transaction: its handle, as INSERT's
+        eq   r17, r49, r16
+        jnz  r17, bm_th
+        eq   r17, r49, r8
+        jnz  r17, bm_th
+        ldd  r1, s_cross
+        li   r2, 22
+        call out_lit
+        jmp  finish
+bm_th:  call txhid
+bm_go:  ld.32 r10, r47, 4
+        ld.32 r11, r47, 8
+        li   r12, 0
+        li   r16, 3
+        shl  r14, r9, r16
+        ldd  r28, s_row
+        li   r5, 216                       ; the first column's running sum (128 + 88)
+        li   r25, 128                      ; its copy beside the slots
+        addi r29, r14, 128
+bm_ls:  ldx.64 r20, r47, r5
+        stx.64 r28, r20, r25
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r19, r25, r29
+        jnz  r19, bm_ls
+; the row r10's chunks: asked for when they are not there (a refusal here has changed nothing of the table's),
+; then each column's reference into its slot
+bm_ch:  li   r55, 0
+        li   r53, 128
+        li   r54, 0
+bm_cn:  mov  r1, r53
+        mov  r2, r10
+        call chunks
+        add  r55, r55, r0
+        addi r53, r53, 384
+        addi r54, r54, 8
+        lt   r16, r54, r14
+        jnz  r16, bm_cn
+        jz   r55, bm_cw
+        mov  r1, r55
+        call take
+        jz   r0, finish
+bm_cw:  li   r53, 128
+        li   r54, 0
+bm_cl:  mov  r1, r53
+        mov  r2, r10
+        call cellw
+        mov  r13, r1                       ; the row's place: the same in every column
+        ldd  r16, s_row
+        stx.64 r16, r0, r54
+        addi r53, r53, 384
+        addi r54, r54, 8
+        lt   r16, r54, r14
+        jnz  r16, bm_cl
+        mov  r3, r13
+        ldd  r28, s_row
+        mov  r16, r40                      ; the line
+        mov  r26, r42                      ; q, the place read
+        mov  r4, r41                       ; the line's end
+        li   r24, 10
+        li   r22, 45                       ; '-'
+        li   r23, 44                       ; ','
+        li   r27, 59                       ; ';'
+        ldc  r15, 65528                    ; a chunk's end: 8,191 cells of 8 bytes
+bm_row: li   r25, 0                        ; the slot
+bm_col: li   r17, 0                        ; the value
+        li   r18, 0                        ; its sign
+        lt   r19, r26, r4
+        jz   r19, bm_v
+        ldx.8 r20, r16, r26
+        ne   r19, r20, r22
+        jnz  r19, bm_d
+        li   r18, 1
+        addi r26, r26, 1
+bm_d:   lt   r19, r26, r4
+        jz   r19, bm_v
+        ldx.8 r20, r16, r26
+        addi r20, r20, -48                 ; '0'
+        ltu  r19, r20, r24
+        jz   r19, bm_k
+        mul  r17, r17, r24
+        add  r17, r17, r20
+        addi r26, r26, 1
+        jmp  bm_d
+bm_k:   ldx.8 r20, r16, r26                ; the rest of the field: to its ',', or to the row's ';' (left there)
+        eq   r19, r20, r23
+        jnz  r19, bm_m
+        eq   r19, r20, r27
+        jnz  r19, bm_v
+        addi r26, r26, 1
+        lt   r19, r26, r4
+        jnz  r19, bm_k
+        jmp  bm_v
+bm_m:   addi r26, r26, 1                   ; past the ','
+bm_v:   jz   r18, bm_p
+        neg  r17, r17
+bm_p:   li   r19, 32                       ; wrap to int32, as pint does
+        shl  r17, r17, r19
+        sar  r17, r17, r19
+        i2f  r17, r17
+        ldx.64 r19, r28, r25               ; the column's chunk
+        stx.64 r19, r17, r3
+        addi r5, r25, 128
+        ldx.64 r20, r28, r5                ; its sum so far
+        fadd r20, r17, r20
+        stx.64 r28, r20, r5
+        addi r25, r25, 8
+        lt   r19, r25, r14
+        jnz  r19, bm_col
+bm_x:   lt   r19, r26, r4                  ; what is left of the row, to its ';'
+        jz   r19, bm_end
+        ldx.8 r20, r16, r26
+        addi r26, r26, 1
+        ne   r19, r20, r27
+        jnz  r19, bm_x
+        addi r12, r12, 1                   ; a ';': another row follows
+        addi r10, r10, 1
+        addi r3, r3, 8
+        ne   r19, r3, r15
+        jnz  r19, bm_row
+        mov  r42, r26                      ; the next row begins a chunk
+        jmp  bm_ch
+bm_end: addi r12, r12, 1
+        addi r10, r10, 1
+        mov  r42, r26
+        jz   r48, bm_cm
+        li   r1, 12                        ; inside a transaction: the undo entry of the run and the line
+        li   r2, 7                         ; together, or neither (host/req.c, RANGE)
+        mov  r3, r8
+        ld.32 r4, r47, 80                  ; the table
+        mov  r5, r11
+        mov  r6, r12
+        li   r7, 0
+        host 4115
+        jz   r0, bm_tf
+bm_cm:  st.32 r47, r10, 4                  ; now the rows are the table's: the count, the next id, the sums
+        add  r16, r11, r12
+        st.32 r47, r16, 8
+        ldd  r28, s_row
+        li   r5, 216
+        li   r25, 128
+        addi r29, r14, 128
+bm_ws:  ldx.64 r20, r28, r25
+        stx.64 r47, r20, r5
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r19, r25, r29
+        jnz  r19, bm_ws
+        li   r52, 0
+bm_ev:  add  r1, r11, r52                  ; the feed: I, each new row
+        li   r2, 1
+        call logev
+        addi r52, r52, 1
+        lt   r16, r52, r12
+        jnz  r16, bm_ev
+        jnz  r48, bm_ok
+        li   r16, 61                       ; the log, when the host wants lines (logev's reading)
+        shr  r16, r39, r16
+        li   r17, 1
+        and  r16, r16, r17
+        jz   r16, bm_ok
+        host 4108                          ; LOGLINE: the line, once
+bm_ok:  ldd  r1, s_okspace
+        li   r2, 4
+        call bn_mok
+        mov  r1, r11
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        li   r1, 32
+        call out_b
+        mov  r1, r12
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit
+        jmp  finish
+bm_tf:  ldd  r1, s_txfull
+        li   r2, 14
+        call out_lit
+        jmp  finish
+bm_nf:  li   r45, 0                        ; (take's refusal)
+        ldd  r1, s_full
+        li   r2, 18
+        call out_lit
+        jmp  finish
+bm_lg:  ldd  r1, s_toolong
+        li   r2, 20
+        call out_lit
+        jmp  finish
+bm_sh:  ldd  r1, s_bmshape
+        li   r2, 53
+        call out_lit
+        jmp  finish

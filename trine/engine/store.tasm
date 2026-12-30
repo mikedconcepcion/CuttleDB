@@ -1,0 +1,464 @@
+; ---- the store -----------------------------------------------------------------------------------
+; A handle is a region of 64 KiB slabs, each a Trine object with 65,528 bytes of payload; r50 + (k << 16) is the
+; reference to slab k. A slab the engine has not taken is zero. Slab 0 (r46):
+;   +0 u32 slabs taken (slab 0 included)   +4 u32 slabs committed (the host's)   +8 u32 tables
+;   +12 u32 the string heap's slab (0: none yet)   +16 u32 bytes used in it   +20 u32 the freed slabs' list (
+;   the last freed, each one's first word the one before; 0 none)   +24 u32 the string heap's slabs, +28 u32 the
+;   count to repack it from, +1,088 their bits (repack.tasm)   +64 u32 x 256 each table's slab
+; A table's slab (r47):
+;   +0 u32 columns   +4 u32 rows   +8 u32 next_id   +12 u32 name length   +16 the name (64)
+;   +128 + 384 x column: the column   +12,416 the feed's ring (feed.tasm)   +28,800 the composites (index.tasm)
+; A column (offsets from its base):
+;   +0 name (64)   +64 u32 name length   +68 u32 type (0..255)   +72 i32 dim (vectors)   +76 u32 MAX=
+;   +80 u32 prefixes   +84 u32 the slab of its chunk directory (0: none yet)   +88 f64 the running sum
+;   +96 u32 bytes a cell (0: no cells)   +100 u32 cells a chunk   +104 prefixes, 8 x 32   +360 their lengths, 8 x u8
+;   +368 u32 the slab of its string index's root (0: none; index.tasm)   +372 u32 its HNSW index's root (
+;   hnsw.tasm)   +376 its BM25 index's
+; A chunk directory holds u16 slab numbers, one a chunk; a chunk holds cells: a double (int, float, datetime and
+; the unknown types), a string's place in the heap (slab | offset << 16 | length << 32; 0 the empty string), or
+; dim 32-bit floats.
+
+; xadd, xsub: r0 = r1 + r2, r1 - r2 with x86's NaN (addsd, subsd): the first operand if it is a NaN, else the
+; second, quieted, else the default NaN 0xFFF8000000000000. Trine gives the canonical NaN; 0.9.0's running sums, and
+; so its snapshots, keep x86's. Uses r19, r20.
+xadd:   fadd r0, r1, r2
+        jmp  xn
+xsub:   fsub r0, r1, r2
+xn:     feq  r19, r0, r0
+        jnz  r19, xn_e
+        ldc  r20, 0x0008000000000000
+        feq  r19, r1, r1
+        jnz  r19, xn_2
+        or   r0, r1, r20
+        ret
+xn_2:   feq  r19, r2, r2
+        jnz  r19, xn_d
+        or   r0, r2, r20
+        ret
+xn_d:   ldc  r0, 0xFFF8000000000000
+xn_e:   ret
+
+; slab: r0 the reference to lent slab r1.
+slab:   li   r16, 16
+        shl  r0, r1, r16
+        add  r0, r0, r50
+        ret
+
+; handle: lend handle r1, read-only (r2 0) or writable (r2 1); r0 1 if it exists (r46 its slab 0), else 0.
+handle: host 4097
+        mov  r46, r50
+        ret
+
+; table: handle r1, table r2, mode r3; r0 1 and r47 the table's slab, or 0.
+table:  save r8, r8
+        mov  r8, r2
+        mov  r2, r3
+        call handle
+        jz   r0, tb_no
+        li   r16, 0
+        lt   r17, r8, r16
+        jnz  r17, tb_no
+        ld.32 r18, r46, 8                  ; tables
+        lt   r17, r8, r18
+        jz   r17, tb_no
+        li   r16, 2
+        shl  r16, r8, r16
+        addi r16, r16, 64
+        ldx.32 r1, r46, r16
+        jz   r1, tb_no                     ; a table a ROLLBACK took back, not the last
+        call slab
+        mov  r47, r0
+        li   r0, 1
+        ret
+tb_no:  li   r0, 0
+        ret
+
+; take: make sure r1 more slabs can be taken, or reply "-ERR handle full" (r0 0).
+take:   host 4100
+        jnz  r0, tk_ok
+        li   r45, 0
+        ldd  r1, s_full
+        li   r2, 18
+        call out_lit
+        li   r0, 0
+tk_ok:  ret
+
+; newslab: r0 the number of a fresh slab, zero (take has made sure there is one): the last one freed
+; (slfree), else the next never taken. Uses r16, r17.
+newslab: ld.32 r0, r46, 20
+        jz   r0, ns_new
+        li   r16, 16
+        shl  r16, r0, r16
+        add  r16, r16, r50
+        ld.32 r17, r16, 0
+        st.32 r46, r17, 20
+        li   r17, 0
+        st.32 r16, r17, 0
+        ret
+ns_new: ld.32 r0, r46, 0
+        addi r16, r0, 1
+        st.32 r46, r16, 0
+        ret
+
+; colbase: r0 = 128 + 384 x r1.
+colbase: li  r16, 384
+        mul  r0, r1, r16
+        addi r0, r0, 128
+        ret
+
+; colf: the i32 field at offset r2 of the column at base r1; r0 its value.
+colf:   add  r16, r1, r2
+        ldx.32 r0, r47, r16
+        ret
+
+; cellr: the cell of row r2 in the column at base r1, which has it; r0 the chunk's reference, r1 the byte offset,
+; r2 the chunk's slab number.
+cellr:  addi r16, r1, 100
+        ldx.32 r17, r47, r16               ; cells a chunk
+        addi r16, r1, 96
+        ldx.32 r18, r47, r16               ; bytes a cell
+        addi r16, r1, 84
+        ldx.32 r19, r47, r16               ; the directory's slab
+        div  r20, r2, r17                  ; chunk
+        mod  r21, r2, r17
+        mul  r1, r21, r18
+        li   r16, 16
+        shl  r22, r19, r16
+        add  r22, r22, r50                 ; the directory
+        add  r20, r20, r20
+        ldx.16 r2, r22, r20                ; the chunk's slab
+        shl  r0, r2, r16
+        add  r0, r0, r50
+        ret
+
+; cellw: as cellr, making the directory and the chunk first when they are not there (take has the slabs).
+cellw:  save r8, r11
+        mov  r8, r1
+        mov  r9, r2
+        addi r10, r8, 84
+        ldx.32 r11, r47, r10
+        jnz  r11, cw_dir
+        call newslab
+        mov  r11, r0
+        stx.32 r47, r11, r10
+cw_dir: addi r16, r8, 100
+        ldx.32 r17, r47, r16
+        div  r20, r9, r17
+        add  r20, r20, r20                 ; the chunk's entry
+        li   r16, 16
+        shl  r22, r11, r16
+        add  r22, r22, r50                 ; the directory
+        ldx.16 r23, r22, r20
+        jnz  r23, cw_go
+        mov  r10, r20
+        call newslab
+        li   r16, 16
+        shl  r22, r11, r16
+        add  r22, r22, r50
+        stx.16 r22, r0, r10
+cw_go:  mov  r1, r8
+        mov  r2, r9
+        call cellr
+        ret
+
+; chunks: r0 the slabs a write of row r2 in the column at base r1 would add (0, 1 or 2).
+chunks: addi r16, r1, 96
+        ldx.32 r17, r47, r16
+        li   r0, 0
+        jz   r17, ch_end                   ; no cells
+        addi r16, r1, 84
+        ldx.32 r19, r47, r16
+        li   r0, 2
+        jz   r19, ch_end                   ; no directory: it and the chunk
+        addi r16, r1, 100
+        ldx.32 r17, r47, r16
+        div  r20, r2, r17
+        add  r20, r20, r20
+        li   r16, 16
+        shl  r22, r19, r16
+        add  r22, r22, r50
+        ldx.16 r23, r22, r20
+        li   r0, 0
+        jnz  r23, ch_end
+        li   r0, 1
+ch_end: ret
+
+; heap: room for r1 bytes of string (1..65,528); r0 its slab's reference, r1 the offset, r2 the cell.
+heap:   save r8, r10
+        mov  r8, r1
+        ld.32 r9, r46, 12                  ; the heap's slab
+        ld.32 r10, r46, 16                 ; bytes used in it
+        jz   r9, hp_new
+        add  r16, r10, r8
+        ldc  r17, 65528
+        le   r18, r16, r17
+        jnz  r18, hp_fit
+hp_new: call hpslab                        ; newslab, counted and marked (repack.tasm)
+        mov  r9, r0
+        li   r10, 0
+        st.32 r46, r9, 12
+hp_fit: add  r16, r10, r8
+        st.32 r46, r16, 16
+        li   r16, 16
+        shl  r2, r10, r16
+        or   r2, r2, r9
+        li   r16, 32
+        shl  r17, r8, r16
+        or   r2, r2, r17
+        mov  r1, r9
+        call slab
+        mov  r1, r10
+        ret
+
+; ---- CREATE <hid> <name> <col>[,<col>]... ---------------------------------------------------------------------
+; 0.9's parse, quirks and all: a column is <name>[:<type>[:<mod>]...]; a modifier is
+; digits (a vector's dim), MAX=<n>, or PREFIX=<p>|<p>... (last: it runs to the comma); anything else is skipped to
+; the next ':' or ','; what is left before a ',' starts the next column. At most 32 columns, names 63 bytes, 8
+; prefixes of 31. Registers: r8 hid, r9 a start then the type, r10 a length then the dim, r11 columns, r12 the
+; table's slab, r13 too wide, r14 the column's base, r15 prefixes, r52 a prefix's start, r53 its length.
+v_create: ldd r1, s_create
+        li   r2, 7
+        call lmatch
+        jz   r0, bad
+        li   r42, 7
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        mov  r9, r42
+cr_nm:  call atp
+        jz   r0, cr_nme
+        li   r17, 32
+        eq   r16, r0, r17
+        jnz  r16, cr_nme
+        addi r42, r42, 1
+        jmp  cr_nm
+cr_nme: sub  r10, r42, r9
+        call sksp
+        mov  r1, r8
+        li   r2, 1
+        call handle
+        jz   r0, bad
+        ld.32 r16, r46, 8
+        li   r17, 256
+        le   r18, r17, r16
+        jnz  r18, bad                      ; 256 tables already
+        li   r1, 1
+        call take
+        jz   r0, finish
+        call newslab
+        mov  r12, r0
+        mov  r1, r0
+        call slab
+        mov  r47, r0
+        li   r16, 63
+        lt   r17, r16, r10
+        jz   r17, cr_nmc
+        mov  r10, r16
+cr_nmc: st.32 r47, r10, 12
+        mov  r20, r47
+        li   r21, 16
+        mov  r22, r40
+        mov  r23, r9
+        copy r20, r22, r10
+        li   r11, 0
+        li   r13, 0
+cr_col: call atp
+        jz   r0, cr_done
+        li   r16, 32
+        lt   r17, r11, r16
+        jz   r17, cr_done
+        mov  r9, r42
+cr_cn:  call atp
+        jz   r0, cr_cne
+        li   r17, 58                       ; ':'
+        eq   r16, r0, r17
+        jnz  r16, cr_cne
+        li   r17, 44                       ; ','
+        eq   r16, r0, r17
+        jnz  r16, cr_cne
+        addi r42, r42, 1
+        jmp  cr_cn
+cr_cne: mov  r1, r11
+        call colbase
+        mov  r14, r0
+        addi r11, r11, 1
+        sub  r10, r42, r9
+        li   r16, 63
+        lt   r17, r16, r10
+        jz   r17, cr_cnc
+        mov  r10, r16
+cr_cnc: addi r16, r14, 64
+        stx.32 r47, r10, r16
+        mov  r20, r47
+        mov  r21, r14
+        mov  r22, r40
+        mov  r23, r9
+        copy r20, r22, r10
+        li   r9, 2                         ; the type: a string unless it says otherwise
+        li   r10, 0                        ; dim
+        call atp
+        li   r17, 58
+        ne   r16, r0, r17
+        jnz  r16, cr_set
+        addi r42, r42, 1
+        call pnum                          ; the type; no digits leave 0
+        mov  r9, r0
+cr_mod: call atp
+        li   r17, 58
+        ne   r16, r0, r17
+        jnz  r16, cr_set
+        addi r42, r42, 1
+        call atp
+        addi r16, r0, -48
+        li   r17, 10
+        ltu  r18, r16, r17
+        jz   r18, cr_max
+        call pnum                          ; :<digits>, a vector's dim
+        mov  r10, r0
+        jmp  cr_mod
+cr_max: ldd  r1, s_max
+        li   r2, 4
+        call lmatch
+        jz   r0, cr_pfx
+        addi r42, r42, 4
+        call pnum
+        jnz  r1, cr_mod
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, cr_mod
+        addi r16, r14, 76
+        stx.32 r47, r0, r16
+        jmp  cr_mod
+cr_pfx: ldd  r1, s_pfx
+        li   r2, 7
+        call lmatch
+        jz   r0, cr_skip
+        addi r42, r42, 7
+        li   r15, 0
+cr_pl:  call atp
+        jz   r0, cr_pe
+        li   r17, 44
+        eq   r16, r0, r17
+        jnz  r16, cr_pe
+        li   r16, 8
+        lt   r17, r15, r16
+        jz   r17, cr_pe
+        mov  r52, r42
+cr_pp:  call atp
+        jz   r0, cr_ppe
+        li   r17, 124                      ; '|'
+        eq   r16, r0, r17
+        jnz  r16, cr_ppe
+        li   r17, 44
+        eq   r16, r0, r17
+        jnz  r16, cr_ppe
+        addi r42, r42, 1
+        jmp  cr_pp
+cr_ppe: sub  r53, r42, r52
+        li   r16, 31
+        lt   r17, r16, r53
+        jz   r17, cr_ppc
+        mov  r53, r16
+cr_ppc: li   r16, 5
+        shl  r21, r15, r16
+        add  r21, r21, r14
+        addi r21, r21, 104
+        mov  r20, r47
+        mov  r22, r40
+        mov  r23, r52
+        copy r20, r22, r53
+        add  r16, r14, r15
+        addi r16, r16, 360
+        stx.8 r47, r53, r16
+        addi r15, r15, 1
+        call atp
+        li   r17, 124
+        ne   r16, r0, r17
+        jnz  r16, cr_pl
+        addi r42, r42, 1
+        jmp  cr_pl
+cr_pe:  addi r16, r14, 80
+        stx.32 r47, r15, r16
+        jmp  cr_set
+cr_skip: call atp
+        jz   r0, cr_mod
+        li   r17, 58
+        eq   r16, r0, r17
+        jnz  r16, cr_mod
+        li   r17, 44
+        eq   r16, r0, r17
+        jnz  r16, cr_mod
+        addi r42, r42, 1
+        jmp  cr_skip
+cr_set: and  r17, r9, r38
+        addi r16, r14, 68
+        stx.32 r47, r17, r16
+        li   r16, 3
+        eq   r18, r9, r16                  ; dim kept only when the type was exactly 3
+        mul  r10, r10, r18
+        addi r16, r14, 72
+        stx.32 r47, r10, r16
+        li   r19, 8                        ; bytes a cell
+        li   r16, 3
+        ne   r18, r17, r16
+        jnz  r18, cr_cs
+        li   r19, 0
+        li   r16, 0
+        le   r18, r10, r16
+        jnz  r18, cr_cs
+        ldc  r16, 16382
+        lt   r18, r16, r10
+        or   r13, r13, r18
+        jnz  r18, cr_cs
+        li   r16, 2
+        shl  r19, r10, r16
+cr_cs:  addi r16, r14, 96
+        stx.32 r47, r19, r16
+        li   r20, 0
+        jz   r19, cr_rpc
+        ldc  r20, 65528
+        div  r20, r20, r19
+cr_rpc: addi r16, r14, 100
+        stx.32 r47, r20, r16
+        call atp
+        li   r17, 44
+        ne   r16, r0, r17
+        jnz  r16, cr_col
+        addi r42, r42, 1
+        jmp  cr_col
+cr_done: jnz r13, cr_wide
+        jz   r48, cr_pub
+        li   r1, 1                         ; 0.9 checks before it publishes the table
+        call txck
+        jz   r0, cr_tx
+cr_pub: st.32 r47, r11, 0
+        ld.32 r11, r46, 8                  ; the new table's id
+        st.32 r47, r11, 80                 ; kept in its slab for EVENT
+        li   r17, 2
+        shl  r18, r11, r17
+        addi r18, r18, 64
+        stx.32 r46, r12, r18
+        addi r17, r11, 1
+        st.32 r46, r17, 8
+        jz   r48, cr_log
+        call txhid
+        li   r1, 3
+        li   r2, 4                         ; UNDO_CREATE_TABLE
+        mov  r3, r8
+        mov  r4, r11
+        li   r5, 0
+        li   r6, 0
+        li   r7, 0
+        host 4115
+cr_log: host 4108                          ; LOGLINE
+        mov  r1, r11
+        call ok_int
+        jmp  finish
+cr_tx:  li   r15, 1                        ; refused by the transaction: the reply is written
+        jmp  cr_give
+cr_wide: li  r15, 0                        ; wider than an object can hold
+cr_give: mov  r1, r12                       ; give the slab back, zeroed (onto the freed list, as newslab
+        call slfree                        ; may have taken it from there)
+        jnz  r15, finish
+        jmp  bad

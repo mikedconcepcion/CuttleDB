@@ -1,0 +1,360 @@
+; ---- WHERE for KNN and SEARCH (0.9.0's parse_where_clause and eval_predicates) -------
+; At most 8 predicates `<col> <op> <value>`, joined by "AND ". A predicate in the object (288 bytes each):
+;   +0 u32 the column's base   +4 u32 the operator, 0.9.0's enum: 0 =, 1 !=, 2 <, 3 <=, 4 >, 5 >=
+;   +8 u32 1 for a string      +12 u32 1 when the number is a NaN   +16 u64 the number's key (wkey)
+;   +24 u32 the string's length   +32 the string (at most 255 bytes)
+; Numbers compare by key: the double's bits made to order as unsigned integers, -0 as +0; a NaN on either side
+; makes every operator false but !=, as C's comparisons do. A predicate on a vector column replies -ERR bad
+; (0.9.0 reads its missing numbers and dies).
+
+; wparse: the predicates at p into the object r1 (8 x 288 bytes, zero); r0 their count, or -1 (0.9.0's -1: bad).
+; Uses r8-r15 (saved), r0-r7, r16-r37 (iso).
+wparse: save r8, r15
+        mov  r8, r1
+        li   r9, 0                         ; n
+        li   r10, 0                        ; its offset in the object
+wpq_lp:  lt   r16, r42, r41
+        jz   r16, wp_end                   ; the end of the line
+        li   r16, 8
+        lt   r17, r9, r16
+        jz   r17, wp_end                   ; 8 read: the rest is not
+        call wsp
+        call pnum                          ; the column
+        jnz  r1, wp_bad
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, wp_bad
+        ld.32 r16, r47, 0
+        lt   r17, r0, r16
+        jz   r17, wp_bad
+        mov  r1, r0
+        call colbase
+        mov  r11, r0
+        stx.32 r8, r11, r10
+        call wsp
+        call atp                           ; the operator: two bytes before one
+        mov  r12, r0
+        addi r16, r42, 1
+        li   r13, 0
+        lt   r17, r16, r41
+        jz   r17, wo_1
+        ldx.8 r13, r40, r16
+        and  r13, r13, r38
+wo_1:   li   r16, 61                       ; '='
+        eq   r17, r13, r16
+        jz   r17, wo_one
+        li   r14, 1
+        li   r16, 33                       ; "!="
+        eq   r17, r12, r16
+        jnz  r17, wo_2
+        li   r14, 3
+        li   r16, 60                       ; "<="
+        eq   r17, r12, r16
+        jnz  r17, wo_2
+        li   r14, 5
+        li   r16, 62                       ; ">="
+        eq   r17, r12, r16
+        jnz  r17, wo_2
+wo_one: li   r14, 2
+        li   r16, 60                       ; '<'
+        eq   r17, r12, r16
+        jnz  r17, wo_1b
+        li   r14, 4
+        li   r16, 62                       ; '>'
+        eq   r17, r12, r16
+        jnz  r17, wo_1b
+        li   r14, 0
+        li   r16, 61                       ; '='
+        eq   r17, r12, r16
+        jnz  r17, wo_1b
+        jmp  wp_bad
+wo_2:   addi r42, r42, 1
+wo_1b:  addi r42, r42, 1
+        addi r16, r10, 4
+        stx.32 r8, r14, r16
+        call wsp
+        addi r16, r11, 68
+        ldx.32 r12, r47, r16               ; the column's type
+        li   r16, 2
+        eq   r17, r12, r16
+        jnz  r17, wq_str
+        li   r16, 3
+        eq   r17, r12, r16
+        jnz  r17, wp_bad                   ; a vector column
+        li   r16, 4
+        ne   r17, r12, r16
+        jnz  r17, wq_num
+        call atp
+        li   r16, 34                       ; a datetime and '"': ISO 8601
+        eq   r17, r0, r16
+        jnz  r17, wq_iso
+wq_num: mov  r13, r42                      ; the number: a sign, then [0-9.eE] and a sign after e or E
+        li   r14, 0                        ; the bytes kept, at most 63 (the rest are passed over)
+        call atp
+        li   r16, 45                       ; '-'
+        eq   r17, r0, r16
+        jnz  r17, wn_sg
+        li   r16, 43                       ; '+'
+        eq   r17, r0, r16
+        jz   r17, wn_lp
+wn_sg:  addi r42, r42, 1
+        li   r14, 1
+wn_lp:  call atp
+        addi r16, r0, -48
+        li   r17, 10
+        ltu  r18, r16, r17
+        jnz  r18, wn_ok
+        li   r16, 46                       ; '.'
+        eq   r17, r0, r16
+        jnz  r17, wn_ok
+        li   r16, 101                      ; 'e'
+        eq   r17, r0, r16
+        jnz  r17, wn_ok
+        li   r16, 69                       ; 'E'
+        eq   r17, r0, r16
+        jnz  r17, wn_ok
+        li   r16, 43
+        eq   r17, r0, r16
+        li   r16, 45
+        eq   r18, r0, r16
+        or   r17, r17, r18
+        jz   r17, wn_end
+        jz   r14, wn_end
+        add  r16, r13, r14
+        addi r16, r16, -1
+        ldx.8 r17, r40, r16                ; the last byte kept
+        li   r16, 101
+        eq   r18, r17, r16
+        li   r16, 69
+        eq   r19, r17, r16
+        or   r18, r18, r19
+        jz   r18, wn_end
+wn_ok:  li   r16, 63
+        lt   r17, r14, r16
+        jz   r17, wn_sk
+        addi r14, r14, 1
+wn_sk:  addi r42, r42, 1
+        jmp  wn_lp
+wn_end: jz   r14, wp_bad
+        mov  r1, r13
+        mov  r2, r14
+        call n_strtodn                     ; (num.tasm)
+        jmp  wq_key
+wq_iso: addi r42, r42, 1
+        mov  r13, r42
+wi_lp:  lt   r16, r42, r41
+        jz   r16, wp_bad
+        ldx.8 r17, r40, r42
+        li   r16, 34
+        eq   r18, r17, r16
+        jnz  r18, wi_q
+        addi r42, r42, 1
+        jmp  wi_lp
+wi_q:   mov  r1, r13
+        sub  r2, r42, r13
+        call iso
+        jz   r0, wp_bad
+        addi r42, r42, 1
+        i2f  r0, r1
+wq_key: mov  r1, r0
+        call wkey
+        addi r16, r10, 12
+        stx.32 r8, r1, r16
+        addi r16, r10, 16
+        stx.64 r8, r0, r16
+        jmp  wq_nx
+wq_str: call atp
+        li   r16, 34
+        ne   r17, r0, r16
+        jnz  r17, wp_bad
+        addi r42, r42, 1
+        li   r14, 0
+        addi r15, r10, 32
+ws_lp:  lt   r16, r42, r41
+        jz   r16, ws_end
+        ldx.8 r17, r40, r42
+        and  r17, r17, r38
+        li   r16, 34
+        eq   r18, r17, r16
+        jnz  r18, ws_end
+        li   r16, 255
+        lt   r18, r14, r16
+        jz   r18, ws_end
+        li   r16, 92                       ; '\' and a byte after it: an escape
+        ne   r18, r17, r16
+        jnz  r18, wsq_ch
+        addi r19, r42, 1
+        lt   r16, r19, r41
+        jz   r16, wsq_ch
+        ldx.8 r17, r40, r19
+        and  r17, r17, r38
+        addi r42, r42, 1
+        li   r16, 110                      ; n
+        ne   r18, r17, r16
+        jnz  r18, ws_r
+        li   r17, 10
+        jmp  wsq_ch
+ws_r:   li   r16, 114                      ; r
+        ne   r18, r17, r16
+        jnz  r18, ws_t
+        li   r17, 13
+        jmp  wsq_ch
+ws_t:   li   r16, 116                      ; t
+        ne   r18, r17, r16
+        jnz  r18, wsq_ch
+        li   r17, 9
+wsq_ch:  add  r16, r15, r14
+        stx.8 r8, r17, r16
+        addi r14, r14, 1
+        addi r42, r42, 1
+        jmp  ws_lp
+ws_end: call atp
+        li   r16, 34
+        ne   r17, r0, r16
+        jnz  r17, wp_bad
+        addi r42, r42, 1
+        addi r16, r10, 24
+        stx.32 r8, r14, r16
+        addi r16, r10, 8
+        li   r17, 1
+        stx.32 r8, r17, r16
+wq_nx:  addi r9, r9, 1
+        addi r10, r10, 288
+        mov  r11, r42                      ; spaces, then "AND ", or the end, or bad
+wa_sp:  lt   r16, r11, r41
+        jz   r16, wa_end
+        ldx.8 r17, r40, r11
+        li   r16, 32
+        ne   r18, r17, r16
+        jnz  r18, wa_and
+        addi r11, r11, 1
+        jmp  wa_sp
+wa_and: mov  r42, r11
+        ldd  r1, s_and
+        li   r2, 4
+        call lmatch
+        jz   r0, wa_cr
+        addi r42, r42, 4
+        jmp  wpq_lp
+wa_cr:  ldx.8 r17, r40, r11                ; lmatch used r17: the byte again
+        li   r16, 13
+        eq   r18, r17, r16
+        jnz  r18, wa_end
+        li   r16, 10
+        eq   r18, r17, r16
+        jz   r18, wp_bad
+wa_end: mov  r42, r11
+wp_end: mov  r0, r9
+        ret
+wp_bad: li   r0, -1
+        ret
+
+; wsp: p past any spaces.
+wsp:    lt   r16, r42, r41
+        jz   r16, wsp_e
+        ldx.8 r17, r40, r42
+        li   r18, 32
+        ne   r16, r17, r18
+        jnz  r16, wsp_e
+        addi r42, r42, 1
+        jmp  wsp
+wsp_e:  ret
+
+; wkey: the double r1's key r0 (unsigned order = numeric order, -0 as +0) and r1 1 when it is a NaN. Uses r16-r17.
+wkey:   ldc  r16, 0x7FFFFFFFFFFFFFFF
+        and  r17, r1, r16
+        ldc  r16, 0x7FF0000000000000
+        ltu  r16, r16, r17
+        ldc  r17, 0x8000000000000000
+        ne   r0, r1, r17
+        jnz  r0, wk_s
+        li   r1, 0
+wk_s:   and  r0, r1, r17
+        jz   r0, wk_p
+        li   r0, -1
+        xor  r0, r1, r0
+        mov  r1, r16
+        ret
+wk_p:   or   r0, r1, r17
+        mov  r1, r16
+        ret
+
+; weval: r0 1 when row r1 of the table r47 meets every one of the r53 predicates at r52, else 0. Uses r8-r11
+; (saved), r0-r6, r16-r27.
+weval:  save r8, r11
+        mov  r8, r1
+        li   r9, 0
+        li   r10, 0
+we_lp:  lt   r16, r9, r53
+        jz   r16, we_yes
+        ldx.32 r1, r52, r10
+        mov  r2, r8
+        call cellr
+        ldx.64 r11, r0, r1                 ; the cell
+        addi r16, r10, 8
+        ldx.32 r17, r52, r16
+        jnz  r17, we_str
+        mov  r1, r11
+        call wkey
+        addi r16, r10, 12
+        ldx.32 r17, r52, r16
+        or   r1, r1, r17
+        addi r16, r10, 4
+        ldx.32 r21, r52, r16               ; the operator
+        jz   r1, we_ord
+        li   r16, 1
+        eq   r0, r21, r16                  ; a NaN: only != holds
+        jmp  we_r
+we_ord: addi r16, r10, 16
+        ldx.64 r24, r52, r16
+        eq   r25, r0, r24
+        ltu  r26, r0, r24
+        jmp  we_op
+we_str: li   r16, 16                       ; the cell: slab | offset << 16 | length << 32
+        ldc  r17, 65535
+        and  r1, r11, r17
+        shl  r1, r1, r16
+        add  r1, r1, r50
+        shr  r2, r11, r16
+        and  r2, r2, r17
+        li   r16, 32
+        shr  r3, r11, r16
+        mov  r4, r52
+        addi r5, r10, 32
+        addi r16, r10, 24
+        ldx.32 r6, r52, r16
+        call scmp
+        li   r16, 0
+        eq   r25, r0, r16
+        lt   r26, r0, r16
+        addi r16, r10, 4
+        ldx.32 r21, r52, r16
+we_op:  mov  r0, r25                       ; 0 =
+        jz   r21, we_r
+        li   r16, 1
+        xor  r0, r25, r16                  ; 1 !=
+        eq   r17, r21, r16
+        jnz  r17, we_r
+        mov  r0, r26                       ; 2 <
+        li   r16, 2
+        eq   r17, r21, r16
+        jnz  r17, we_r
+        or   r0, r25, r26                  ; 3 <=
+        li   r16, 3
+        eq   r17, r21, r16
+        jnz  r17, we_r
+        li   r16, 1
+        xor  r0, r0, r16                   ; 4 >
+        li   r16, 4
+        eq   r17, r21, r16
+        jnz  r17, we_r
+        li   r16, 1
+        xor  r0, r26, r16                  ; 5 >=
+we_r:   jz   r0, we_no
+        addi r9, r9, 1
+        addi r10, r10, 288
+        jmp  we_lp
+we_yes: li   r0, 1
+        ret
+we_no:  li   r0, 0
+        ret

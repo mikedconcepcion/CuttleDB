@@ -1,0 +1,403 @@
+; ---- SQL: how a SELECT's rows are found -----------------------------------------------------------------
+; The conditions of WHERE and ON are taken apart at their ANDs; each is looked at as soon as the tables it names have
+; a row at hand. 16 bytes each from S+17,408, S+328 how many: +0 its first node, +8 the next one's place in S (0: none).
+; A list begins at S+496 (no table named: looked at once) or in the table's own record (sqlfrom.tasm: +24, +32).
+; A side: 16 bytes, its first node and the node after it (worked out alone by sideval).
+
+; sqplan: the lists, and for each table how its rows are found.
+sqplan: save r8, r10
+        li   r16, 0
+        st.64 r52, r16, 328
+        st.64 r52, r16, 496
+        li   r8, 0
+sqpl_o: ld.64 r16, r52, 192
+        lt   r16, r8, r16
+        jz   r16, sqpl_w
+        li   r16, 6
+        shl  r9, r8, r16
+        addi r9, r9, 1024
+        li   r16, 0
+        addi r17, r9, 24
+        stx.64 r52, r16, r17
+        addi r17, r9, 32
+        stx.64 r52, r16, r17
+        addi r8, r8, 1
+        jmp  sqpl_o
+sqpl_w: ld.64 r1, r52, 272                 ; WHERE, then the ONs: a list's first is looked at first
+        li   r2, 0
+        call sqsplit
+        ld.64 r8, r52, 192
+sqpl_j: jz   r8, sqpl_a
+        addi r8, r8, -1
+        li   r16, 6
+        shl  r9, r8, r16
+        addi r9, r9, 1024
+        ldx.64 r1, r52, r9
+        addi r16, r9, 1072                 ; LEFT: its ON decides alone
+        ldx.64 r16, r52, r16
+        li   r2, 0
+        jz   r16, sqpl_i
+        addi r2, r9, 24
+sqpl_i: call sqsplit
+        jmp  sqpl_j
+sqpl_a: li   r8, 0
+sqpl_t: ld.64 r16, r52, 192
+        lt   r16, r8, r16
+        jz   r16, sqpl_m
+        mov  r1, r8
+        call sqpath
+        addi r8, r8, 1
+        jmp  sqpl_t
+sqpl_m: call mtprep                        ; sqlnear.tasm
+        tail sqscan                        ; sqlscn.tasm
+sqpl_q: ret
+
+; ndend: r0 the oc_end of the expression at r1 (no aggregate in it). Uses r16, r17.
+ndend:  mov  r0, r1
+        li   r17, @oc_end
+nde_l:  ldx.32 r16, r53, r0
+        eq   r16, r16, r17
+        jnz  r16, sqpl_q
+        addi r0, r0, 32
+        jmp  nde_l
+
+; sqsplit: the expression at r1 (below 0: none) taken apart; into the list whose head stands at S+r2, or with r2 0
+; each into the list of the last table it names.
+sqsplit: li  r16, 0
+        lt   r16, r1, r16
+        jnz  r16, sqpl_q
+        save r8, r11
+        mov  r8, r1
+        mov  r9, r2
+        call ndend
+        addi r10, r0, -32                  ; the last node
+sqsp_l: ldx.32 r16, r53, r10
+        li   r17, @oc_and
+        ne   r16, r16, r17
+        jnz  r16, sqsp_1
+        ld.64 r16, r52, 328                ; room for two more, else it stays whole
+        li   r17, 126
+        lt   r16, r16, r17
+        jz   r16, sqsp_1
+        addi r16, r10, 16
+        ldx.64 r11, r53, r16               ; the right side's first node (rc_and)
+        li   r16, @oc_end
+        stx.32 r53, r16, r10
+        mov  r1, r11
+        mov  r2, r9
+        call sqsplit
+        addi r10, r11, -32                 ; the left ends where oc_andj stood
+        li   r16, @oc_end
+        stx.32 r53, r16, r10
+        addi r10, r10, -32
+        jmp  sqsp_l
+sqsp_1: jnz  r9, sqsp_h
+        mov  r1, r8
+        li   r2, -1
+        call sqlevel
+        li   r9, 496
+        jz   r0, sqsp_h
+        addi r9, r0, -992                  ; (its record at S+2,048 is 1,024 + 32 past the head)
+sqsp_h: ld.64 r16, r52, 328
+        addi r17, r16, 1
+        st.64 r52, r17, 328
+        li   r17, 4
+        shl  r16, r16, r17
+        ldc  r17, 17408
+        add  r16, r16, r17
+        stx.64 r52, r8, r16
+        ldx.64 r17, r52, r9
+        stx.64 r52, r16, r9
+        addi r16, r16, 8
+        stx.64 r52, r17, r16
+        ret
+
+; sqlevel: r0 the record (its place in S) of the last table named from the node r1 to the node r2 (below 0: to the
+; end); 0 for none. Uses r16-r19.
+sqlevel: save r8, r10
+        mov  r8, r1
+        mov  r9, r2
+        li   r10, 0
+sqlv_l: eq   r16, r8, r9
+        jnz  r16, sqlv_q
+        ldx.32 r16, r53, r8
+        li   r17, @oc_end
+        eq   r17, r16, r17
+        jnz  r17, sqlv_q
+        addi r18, r8, 8
+        li   r17, @oc_ref                  ; an answer's column by its name: what stands there
+        ne   r17, r16, r17
+        jnz  r17, sqlv_c
+        ldx.64 r1, r53, r18
+        li   r2, -1
+        call sqlevel
+        mov  r19, r0
+        jmp  sqlv_m
+sqlv_c: li   r17, @oc_score                ; SCORE(): the table of its MATCH
+        ne   r17, r16, r17
+        jnz  r17, sqlv_d
+        ld.64 r19, r52, 2688
+        jmp  sqlv_m
+sqlv_d: li   r17, @oc_coln
+        lt   r17, r16, r17
+        jnz  r17, sqlv_n
+        li   r17, @oc_colv
+        lt   r17, r17, r16
+        jnz  r17, sqlv_n
+        ldx.64 r19, r53, r18
+sqlv_m: lt   r16, r10, r19
+        jz   r16, sqlv_n
+        mov  r10, r19
+sqlv_n: addi r8, r8, 32
+        jmp  sqlv_l
+sqlv_q: mov  r0, r10
+        ret
+
+; sqpath: how the rows of table r1 are found: its record's +8 0 all of them, 1 by an index of several columns or a
+; key, 2 by a text column's index, 3 by a table of the values made on the way, 4 a MATCH's hits (sqlnear.tasm), 5 and
+; 6 by its number (sqlscn.tasm);
+; +40 the sides, +48 the index's root object (3: the table, made when first needed), +56 the columns of the index
+; (3: the column's base).
+; r8 the record at S+1,024, r9 the one at S+2,048, r10 the equalities found: 24 bytes each, a column's base and a side;
+; r11 their count, r12 the condition or the index at hand, r13 the best index so far, r14 its columns.
+sqpath: save r8, r15
+        li   r16, 6
+        shl  r8, r1, r16
+        addi r9, r8, 2047
+        addi r9, r9, 1
+        addi r8, r8, 1024
+        li   r16, 0
+        addi r17, r8, 8
+        stx.64 r52, r16, r17
+        addi r16, r9, 48
+        ldx.64 r17, r52, r16
+        addi r16, r8, 32
+        jz   r17, sqpa_l
+        addi r16, r8, 24
+sqpa_l: ldx.64 r12, r52, r16
+        jz   r12, sqpl_q
+        mov  r15, r16
+        li   r17, 1024                     ; the first table: a MATCH before all; another: when nothing is equal
+        ne   r17, r8, r17
+        jnz  r17, sqpa_b
+        mov  r1, r15
+        call sqpmat
+        jnz  r0, sqpl_q
+sqpa_b: li   r1, 768
+        call sqmem
+        mov  r10, r0
+        li   r11, 0
+sqpa_c: call sqequal
+        addi r16, r12, 8
+        ldx.64 r12, r52, r16
+        li   r16, 32
+        lt   r16, r11, r16
+        jz   r16, sqpa_i
+        jnz  r12, sqpa_c
+sqpa_i: jz   r11, sqpa_h
+        ldx.64 r47, r52, r9
+        li   r13, 0
+        li   r14, 0
+        li   r12, 0
+sqpa_x: call cxn
+        lt   r16, r12, r0
+        jz   r16, sqpa_t
+        mov  r1, r12
+        call cxat
+        mov  r1, r0
+        call slab
+        mov  r15, r0
+        call sqcover
+        jz   r0, sqpa_n
+        ld.32 r16, r15, 20
+        ldc  r17, 65000                    ; a key's rule: one row at the most
+        ldx.32 r17, r15, r17
+        jz   r17, sqpa_u
+        addi r16, r16, 64
+sqpa_u: lt   r17, r14, r16
+        jz   r17, sqpa_n
+        mov  r14, r16
+        mov  r13, r15
+sqpa_n: addi r12, r12, 1
+        jmp  sqpa_x
+sqpa_t: jz   r13, sqpa_s
+        ld.32 r14, r13, 20                 ; the sides in the index's order
+        li   r1, 512
+        call sqmem
+        mov  r15, r0
+        li   r12, 0
+sqpa_k: addi r16, r12, 24
+        ldx.8 r1, r13, r16
+        and  r1, r1, r38
+        call colbase
+        mov  r1, r0
+        call sqfind
+        addi r16, r0, 8
+        ldx.64 r1, r10, r16
+        addi r16, r0, 16
+        ldx.64 r2, r10, r16
+        li   r16, 4
+        shl  r16, r12, r16
+        stx.64 r15, r1, r16
+        addi r16, r16, 8
+        stx.64 r15, r2, r16
+        addi r12, r12, 1
+        lt   r16, r12, r14
+        jnz  r16, sqpa_k
+        li   r1, 1
+        jmp  sqpa_w
+sqpa_s: li   r12, 0                        ; a text column's own index
+sqpa_sl: ldx.64 r16, r10, r12
+        addi r16, r16, 368
+        ldx.32 r1, r47, r16
+        jnz  r1, sqpa_sy
+        addi r12, r12, 24
+        addi r11, r11, -1
+        jnz  r11, sqpa_sl
+        li   r16, 1024                     ; none: a table of the values, but for the first table
+        eq   r16, r8, r16
+        jnz  r16, sqpl_q
+        li   r12, 0
+        ldx.64 r14, r10, r12
+        li   r13, 0
+        li   r1, 3
+        jmp  sqpa_sw
+sqpa_sy: call slab
+        mov  r13, r0
+        li   r14, 1
+        li   r1, 2
+sqpa_sw: addi r12, r12, 8                  ; the side stands behind its column
+        mov  r15, r10
+        addi r16, r12, 8
+        ldx.64 r2, r10, r12
+        ldx.64 r3, r10, r16
+        li   r16, 0
+        stx.64 r15, r2, r16
+        li   r16, 8
+        stx.64 r15, r3, r16
+sqpa_w: addi r16, r8, 8
+        stx.64 r52, r1, r16
+        addi r16, r8, 40
+        stx.64 r52, r15, r16
+        addi r16, r8, 48
+        stx.64 r52, r13, r16
+        addi r16, r8, 56
+        stx.64 r52, r14, r16
+        ret
+sqpa_h: mov  r1, r15
+        tail sqpmat
+
+; sqfind: r0 the place in r10 of the equality on the column of base r1, or -1. Uses r16-r18.
+sqfind: li   r0, 0
+        mov  r18, r11
+sqfi_l: ldx.64 r16, r10, r0
+        eq   r16, r16, r1
+        jnz  r16, sqpl_q
+        addi r0, r0, 24
+        addi r18, r18, -1
+        jnz  r18, sqfi_l
+        li   r0, -1
+        ret
+
+; sqcover: r0 1 when every column of the index r15 has its equality. Uses r1-r3, r16-r18.
+sqcover: li  r2, 0
+        ld.32 r3, r15, 20
+sqco_l: addi r16, r2, 24
+        ldx.8 r1, r15, r16
+        and  r1, r1, r38
+        call colbase
+        mov  r1, r0
+        call sqfind
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqco_n
+        addi r2, r2, 1
+        lt   r16, r2, r3
+        jnz  r16, sqco_l
+        li   r0, 1
+        ret
+sqco_n: li   r0, 0
+        ret
+
+; sqequal: the condition r12, when it says that a column of the table r9 is what tables before it have, joins r10.
+; Uses r0-r7, r16-r19.
+sqequal: save r12, r15
+        ldx.64 r12, r52, r12
+        mov  r1, r12
+        call ndend
+        addi r13, r0, -32                  ; its last node: an = ?
+        ldx.32 r16, r53, r13
+        li   r17, @oc_cmp
+        ne   r16, r16, r17
+        jnz  r16, sqpl_q
+        addi r16, r13, 8
+        ldx.64 r16, r53, r16
+        jnz  r16, sqpl_q
+        addi r16, r13, 16
+        ldx.64 r16, r53, r16
+        jnz  r16, sqpl_q
+        addi r16, r13, 4
+        ldx.32 r14, r53, r16               ; the right side's first node (rc_cmp)
+        mov  r1, r12
+        mov  r2, r14
+        call sqonly
+        jz   r0, sqeq_r
+        mov  r15, r0
+        mov  r1, r14
+        mov  r2, r13
+        jmp  sqeq_t
+sqeq_r: mov  r1, r14
+        mov  r2, r13
+        call sqonly
+        jz   r0, sqpl_q
+        mov  r15, r0
+        mov  r1, r12
+        mov  r2, r14
+sqeq_t: mov  r12, r1
+        mov  r13, r2
+        call sqlevel
+        lt   r16, r0, r9
+        jz   r16, sqpl_q
+        li   r16, 24
+        mul  r16, r11, r16
+        stx.64 r10, r15, r16
+        addi r16, r16, 8
+        stx.64 r10, r12, r16
+        addi r16, r16, 8
+        stx.64 r10, r13, r16
+        addi r11, r11, 1
+        ret
+
+; sqonly: the nodes from r1 to r2 are one column of the table r9 (a number's or a text's): r0 its base, or 0.
+; Uses r16, r17.
+sqonly: li   r0, 0
+        addi r16, r1, 32
+        ne   r16, r16, r2
+        jnz  r16, sqpl_q
+        ldx.32 r16, r53, r1
+        li   r17, @oc_coln
+        eq   r17, r16, r17
+        jnz  r17, sqon_y
+        li   r17, @oc_colt
+        ne   r17, r16, r17
+        jnz  r17, sqpl_q
+sqon_y: addi r16, r1, 8
+        ldx.64 r16, r53, r16
+        ne   r16, r16, r9
+        jnz  r16, sqpl_q
+        addi r16, r1, 16
+        ldx.64 r0, r53, r16
+        ret
+
+; sideval: the side at r2 of object r1 worked out: r0-r3 as ev gives it.
+sideval: save r8, r9
+        ldx.64 r16, r1, r2
+        addi r2, r2, 8
+        ldx.64 r8, r1, r2
+        ldx.32 r9, r53, r8                 ; the node after it stands for the end while it runs
+        li   r17, @oc_end
+        stx.32 r53, r17, r8
+        mov  r1, r16
+        call ev
+        stx.32 r53, r9, r8
+        ret

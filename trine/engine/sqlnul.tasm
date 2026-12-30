@@ -1,0 +1,189 @@
+; ---- NULL as the older commands see it -------------------------------------------------------------------
+; A number cell that holds a NaN is a NULL: no text can write one. They show it as an empty field, and SUM, MIN,
+; MAX and GROUPBY's SUM, AVG, MIN and MAX pass over it; a text's NULL is an empty text to them; GROUPBY and JOIN take
+; the NULLs among their keys for one key. In the old reading (r51 + 104) a NaN is 0.9.0's NaN, everywhere.
+; Bit 8 of a column's flags (sqlddl.tasm, +28,840) says that a NULL was stored in it once.
+
+; sqnulf: that bit for the column at base r16. Uses r16-r18.
+sqnulf: addi r16, r16, -128                ; (b - 128) / 384, as gbound.tasm divides
+        ldc  r17, 43691
+        mul  r16, r16, r17
+        li   r17, 24
+        shr  r16, r16, r17
+        ldc  r17, 28840
+        add  r16, r16, r17
+        ldx.8 r17, r47, r16
+        li   r18, 8
+        or   r17, r17, r18
+        stx.8 r47, r17, r16
+        ret
+
+; sqsumn: colsum's sum r1, its NaNs passed over: colsum ends here when it met one. Uses r1-r7, r16-r20, r28-r30.
+sqsumn: ld.32 r2, r47, 4
+        addi r16, r12, 84
+        ldx.32 r3, r47, r16
+        li   r4, 16
+        shl  r3, r3, r4
+        add  r3, r3, r50
+        li   r5, 0
+        li   r1, 0
+        li   r6, 0
+        ldc  r7, 8191
+sqsn_c: jz   r2, sqsn_e
+        ldx.16 r16, r3, r5
+        shl  r16, r16, r4
+        add  r28, r16, r50
+        mov  r29, r7
+        lt   r16, r2, r7
+        jz   r16, sqsn_n
+        mov  r29, r2
+sqsn_n: sub  r2, r2, r29
+        li   r16, 3
+        shl  r29, r29, r16
+        addi r5, r5, 2
+        li   r30, 0
+sqsn_l: ldx.64 r17, r28, r30
+        feq  r18, r17, r17
+        jz   r18, sqsn_x
+        fadd r18, r1, r17
+        fsub r19, r18, r1
+        fsub r20, r18, r19
+        fsub r20, r1, r20
+        fsub r17, r17, r19
+        fadd r17, r17, r20
+        fadd r6, r6, r17
+        mov  r1, r18
+sqsn_x: addi r30, r30, 8
+        lt   r16, r30, r29
+        jnz  r16, sqsn_l
+        jmp  sqsn_c
+sqsn_e: fadd r16, r1, r6
+        feq  r17, r16, r16
+        jz   r17, sqnl_q
+        mov  r1, r16
+sqnl_q: ret
+
+; sqext: r1 the least (r54 0) or the greatest value of the number column at base r12, its NaNs passed over; a NaN when
+; there is no other. Uses r2-r7, r16-r18, r28-r30.
+sqext:  ld.32 r2, r47, 4
+        addi r16, r12, 84
+        ldx.32 r3, r47, r16
+        li   r4, 16
+        shl  r3, r3, r4
+        add  r3, r3, r50
+        li   r5, 0
+        ldc  r1, 0x7FF8000000000000
+        ldc  r7, 8191
+sqex_c: jz   r2, sqnl_q
+        ldx.16 r16, r3, r5
+        shl  r16, r16, r4
+        add  r28, r16, r50
+        mov  r29, r7
+        lt   r16, r2, r7
+        jz   r16, sqex_n
+        mov  r29, r2
+sqex_n: sub  r2, r2, r29
+        li   r16, 3
+        shl  r29, r29, r16
+        addi r5, r5, 2
+        li   r30, 0
+sqex_l: ldx.64 r17, r28, r30
+        feq  r18, r17, r17
+        jz   r18, sqex_x
+        feq  r18, r1, r1
+        jz   r18, sqex_s
+        flt  r18, r17, r1
+        jz   r54, sqex_t
+        flt  r18, r1, r17
+sqex_t: jz   r18, sqex_x
+sqex_s: mov  r1, r17
+sqex_x: addi r30, r30, 8
+        lt   r16, r30, r29
+        jnz  r16, sqex_l
+        jmp  sqex_c
+
+; sqmml: agg.tasm's MIN and MAX go here when the column's running sum is a NaN.
+sqmml:  ld.64 r16, r51, 104
+        jz   r16, sqmm_n
+        tail mm_lanes
+sqmm_n: call sqext
+        call okcell
+        tail finish
+
+; sqmmok: okcell for the answer r1 of MIN and MAX: a NaN is looked for again without them.
+sqmmok: feq  r16, r1, r1
+        jnz  r16, sqmm_o
+        ld.64 r16, r51, 104
+        jnz  r16, sqmm_o
+        call sqext
+sqmm_o: tail okcell
+
+; sqisof: isofmt for a cell of a DATETIME column, cast (r1): a NULL is no text.
+sqisof: ldc  r16, -9223372036854775808
+        ne   r16, r1, r16
+        jnz  r16, sqio_f
+        ld.64 r16, r51, 104
+        jnz  r16, sqio_f
+        li   r0, 0
+        ret
+sqio_f: tail isofmt
+
+; sqgmm: S+328 2 for GROUPBY's MIN and MAX (r10) of a column (base r11) that held a NULL once: the general way.
+sqgmm:  jz   r10, sqnl_q
+        ld.64 r16, r51, 104
+        jnz  r16, sqnl_q
+        addi r16, r11, -128
+        ldc  r17, 43691
+        mul  r16, r16, r17
+        li   r17, 24
+        shr  r16, r16, r17
+        ldc  r17, 28840
+        add  r16, r16, r17
+        ldx.8 r16, r47, r16
+        li   r17, 8
+        and  r16, r16, r17
+        jz   r16, sqnl_q
+        li   r16, 2
+        st.64 r15, r16, 328
+        ret
+
+; sqwset: GROUPBY's MIN and MAX take the value r19 (group.tasm's ws_set): a NULL is a group's value until it has
+; another: its rows are counted from none again.
+sqwset: stx.64 r60, r19, r16
+        feq  r17, r19, r19
+        jnz  r17, sqnl_q
+        ld.64 r17, r51, 104
+        jnz  r17, sqnl_q
+        addi r17, r61, 4
+        li   r18, 0
+        stx.32 r60, r18, r17
+        ret
+
+; sqnld: LOAD's look at a number column (base r11): a NaN in an older file is a NULL. Uses r1, r16-r25, r36.
+sqnld:  ld.32 r19, r47, 4
+        addi r16, r11, 84
+        ldx.32 r20, r47, r16
+        li   r21, 16
+        shl  r20, r20, r21
+        add  r20, r20, r50
+        li   r22, 0
+        ldc  r23, 8191
+sqnd_c: jz   r19, sqnl_q
+        ldx.16 r16, r20, r22
+        shl  r16, r16, r21
+        add  r24, r16, r50
+        li   r25, 0                        ; (the place in it: a pair with r24)
+        mov  r36, r23
+        lt   r16, r19, r23
+        jz   r16, sqnd_n
+        mov  r36, r19
+sqnd_n: sub  r19, r19, r36
+        addi r22, r22, 2
+        vmin.f64 r1, r24, r36              ; (a NaN of either sign stands at an end of the total order)
+        feq  r16, r1, r1
+        jz   r16, sqnd_y
+        vmax.f64 r1, r24, r36
+        feq  r16, r1, r1
+        jnz  r16, sqnd_c
+sqnd_y: mov  r16, r11
+        tail sqnulf

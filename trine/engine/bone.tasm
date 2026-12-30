@@ -1,0 +1,191 @@
+; bone.tasm: bsrch's path for a query of one term, and the array of the hits made short.
+; A single term's posting gives its row's whole score, so nothing is kept between postings but the heap of the
+; best k: no array of scores (four bytes a row the index has seen, zeroed by Trine), no list, no slots, and no
+; pass over them after. The score's bits are binary32(idf x w): what the array holds after its one addition to
+; +0, so every reply is the array's.
+; The loop is written to the hot-loop rule. Its three references sit in the registers the compiler checks once
+; for a loop: r16 the block's slab, r21 the chunk of dl, r28 the table of w (a reference with no table too: r30
+; says whether it is used). None is written inside the innermost loop: a posting in another chunk of dl (bso_k)
+; and a posting that enters the heap (bso_c: bhput writes r16, and takes the bits in r21) leave it backwards and
+; come in again at its head, as the next block does (bso_e).
+
+; bsone: entered from bsr_wn with r3 1 and r13 1: r6 the term's live postings, r7 k, r8 the root, r24-r28 as
+; there, the term in s_bterm. Leaves at bsr_hx with the heap r57 of r11 = r12 elements; bsr_0 with no live
+; posting; bsr_m when the heap could not be made. Uses r0-r7, r9-r23, r27-r37.
+bsone:
+        jz   r6, bsr_0
+        mov  r9, r28                       ; k1 + 1
+        mov  r30, r24                      ; whether the table of w is used
+        mov  r12, r6                       ; the heap's room: min(live postings, k)
+        lt   r16, r7, r12
+        jz   r16, bso_r
+        mov  r12, r7
+bso_r:  mov  r1, r12
+        call bhnew
+        jz   r0, bsr_m
+        mov  r57, r0
+        li   r11, 0                        ; held
+        li   r13, 1                        ; the threshold: worst + 1, and 0x7F800000 - worst (worst 0 until full)
+        ldc  r14, 0x7F800000
+        li   r4, 0
+        ldd  r28, s_bwt
+        ldd  r18, s_bterm
+        ld.64 r15, r18, 0                  ; the term's first block
+        ld.64 r36, r18, 8                  ; its idf
+        li   r6, 13
+        ldc  r7, 8191
+        li   r20, 2
+        li   r29, 4
+        li   r31, 3
+        li   r23, 0
+        li   r3, 0                         ; what is passed over unrounded: nothing until the heap is full
+        li   r33, -1                       ; the chunk of dl: none yet (r21 a reference all the same)
+        mov  r21, r28
+        mov  r19, r28
+bso_e:  jz   r15, bso_x                    ; the next block: hbref, inline
+        li   r17, 16
+        shr  r18, r15, r17
+        shl  r32, r18, r17
+        add  r32, r32, r50
+        mov  r16, r32                      ; its slab
+        ldc  r17, 65535
+        and  r35, r15, r17
+        addi r17, r35, 4
+        ldx.16 r34, r16, r17
+        ldx.32 r15, r16, r35
+        addi r35, r35, 8
+        li   r17, 3
+        shl  r34, r34, r17
+        add  r34, r34, r35
+        jz   r15, bso_p
+        li   r17, 16                       ; the block after it read from now, so that its wait for memory runs
+        shr  r18, r15, r17                 ; beside this block's work (its postings are 8 to 504 bytes elsewhere)
+        shl  r18, r18, r17
+        add  r18, r18, r50
+        ldc  r17, 65535
+        and  r17, r15, r17
+        ldx.32 r17, r18, r17
+        jmp  bso_p
+bso_c:  mov  r21, r22                      ; into the heap: row r10, its score's bits
+        call bqone                         ; bhput, then the rest of the search (bskip.tasm)
+        li   r3, 0
+        lt   r17, r11, r12
+        jnz  r17, bso_cr
+        addi r17, r13, -2
+        s2f  r3, r17                       ; full: the binary32 just under the worst's, as a double. A product
+bso_cr:
+        mov  r16, r32
+        mov  r21, r19
+        li   r23, 0
+        jmp  bso_p
+bso_k:  mov  r33, r17                      ; another chunk of dl, 8,192 rows: bdlc, inline
+        add  r18, r17, r17
+        ldc  r17, 2144
+        add  r18, r18, r17
+        ldx.16 r18, r8, r18
+        li   r17, 16
+        shl  r19, r18, r17
+        add  r19, r19, r50
+        mov  r21, r19
+bso_p:  lt   r17, r35, r34
+        jz   r17, bso_e
+        ldx.32 r10, r16, r35               ; the row
+        shr  r17, r10, r6
+        ne   r18, r17, r33
+        jnz  r18, bso_k
+        addi r17, r35, 4
+        ldx.32 r37, r16, r17               ; tf
+        addi r35, r35, 8
+        and  r27, r10, r7
+        shl  r27, r27, r20
+        ldx.32 r27, r21, r27               ; dl
+        lt   r17, r27, r23
+        jnz  r17, bso_p                    ; tombstoned
+        jz   r30, bso_d                    ; no table
+        shr  r17, r27, r29
+        or   r17, r17, r37
+        shr  r17, r17, r29
+        jnz  r17, bso_d                    ; tf 16 or more, or dl 256 or more
+        shl  r5, r37, r29
+        shl  r5, r5, r29
+        or   r5, r5, r27
+        shl  r5, r5, r31                   ; w's entry: (tf << 8 | dl) x 8
+        ldx.64 r18, r28, r5
+        jnz  r18, bso_w                    ; filled (w > 0)
+        i2f  r17, r37
+        fmul r18, r17, r9
+        i2f  r27, r27
+        fmul r27, r25, r27
+        fadd r27, r26, r27
+        fadd r27, r17, r27
+        fdiv r18, r18, r27                 ; w, as below
+        stx.64 r28, r18, r5
+        ldc  r17, 32792                    ; and listed, for its clearing (bsrch's bsr_wc)
+        ldx.64 r27, r28, r17
+        addi r27, r27, 1
+        stx.64 r28, r27, r17
+        add  r27, r27, r27
+        ldc  r17, 32798
+        add  r27, r27, r17
+        stx.16 r28, r5, r27
+        jmp  bso_w
+bso_d:  i2f  r17, r37
+        fmul r18, r17, r9                  ; tf (k1 + 1)
+        i2f  r27, r27
+        fmul r27, r25, r27                 ; B dl
+        fadd r27, r26, r27                 ; A + B dl
+        fadd r27, r17, r27                 ; tf + (A + B dl)
+        fdiv r18, r18, r27                 ; w
+bso_w:  fmul r18, r36, r18                 ; idf w
+        flt  r17, r18, r3                  ; below that rounds to it at most (rounding keeps the order), so the
+        jnz  r17, bso_p                    ; posting is under the worst: passed over without its rounding
+        f2s  r22, r18                      ; the score's bits: one rounding
+        lt   r17, r11, r12
+        jnz  r17, bso_c                    ; room
+        sub  r17, r22, r13
+        ltu  r17, r17, r14                 ; worst < bits <= +inf
+        jnz  r17, bso_c
+        addi r17, r13, -1
+        ne   r17, r22, r17
+        jnz  r17, bso_p                    ; below the worst
+        li   r17, 32                       ; tied with it: the element decides (the rows need not ascend)
+        shl  r18, r22, r17
+        ldc  r17, 0xFFFFFFFF
+        xor  r27, r10, r17
+        or   r18, r18, r27
+        ltu  r17, r4, r18
+        jnz  r17, bso_c
+        jmp  bso_p
+bso_x:  mov  r12, r11                      ; the hits shown: the postings read whose row is live
+        jmp  bsr_hx
+
+; bhnew: the array of r1 hits (8 bytes each) for bsrch's heap. When the line keeps its arrays (BSEARCH, SEARCH:
+; s_bsf) or the hits are more than a chunk's 4,096, bcnew's. Else a directory of one entry and a chunk only as
+; long as the hits, 1,024 bytes at least (a reader's checked register may ask for 912), where anew
+; makes 32,768 that Trine zeroes: 15% of a rare-word search. r0 the directory, 0 when the memory
+; runs out. Uses r0-r3, r16-r24.
+bhnew:  ldd  r16, s_bsf
+        ld.64 r16, r16, 0
+        jnz  r16, bhn_c
+        ldc  r16, 4096
+        lt   r17, r16, r1
+        jnz  r17, bhn_c
+        li   r18, 3
+        shl  r18, r1, r18
+        ldc  r16, 1024
+        lt   r17, r18, r16
+        jz   r17, bhn_g
+        mov  r18, r16
+bhn_g:  li   r1, 8
+        call galloc
+        jz   r0, bhn_r
+        mov  r19, r0
+        mov  r1, r18
+        call galloc
+        jz   r0, bhn_r
+        st.64 r19, r0, 0
+        mov  r0, r19
+bhn_r:  ret
+bhn_c:  li   r2, 3
+        li   r3, 16
+        jmp  bcnew

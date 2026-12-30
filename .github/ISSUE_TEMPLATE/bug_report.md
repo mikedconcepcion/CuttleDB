@@ -28,8 +28,8 @@ block with the exact commands or Python/JS snippet is ideal. -->
 ## Environment
 
 - CuttleDB version: <!-- output of `cuttledb-server --version` -->
-- OS + arch: <!-- Linux x64 / macOS arm64 / Windows x64 -->
-- Server build flags: <!-- e.g. CUTTLEDB_WITH_TLS=1, default, etc. -->
+- OS + arch: <!-- Linux x64 / Windows x64 -->
+- Server build flags: <!-- e.g. CDB_WITH_TLS=1, default, etc. -->
 - Adapter version: <!-- pip show cuttledb / npm ls cuttledb -->
 - Python / Node version (if adapter-side): ...
 

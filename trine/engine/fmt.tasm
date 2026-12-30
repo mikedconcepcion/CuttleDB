@@ -1,0 +1,133 @@
+; fmt.tasm: printing the engine's numbers. Each was a host request, answered by the C library's
+; snprintf; each now calls Trine's own printer (Trine's lib/fp_print.tasm, joined after the engine by
+; engine/build.py). The request numbers 4103, 4104, 4116, 4119 and 4123 stay reserved.
+;
+; Like the requests they replace, these change only r0 (n_vecfmt r1 too): num.tasm's n_save and n_restore keep the
+; rest, and the loops keep their state in r8-r14 under a save. r45 moves as the reply grows, and the callers set it
+; from r0 after, as they did.
+;
+;   n_fmtg      r1 a binary64's bits, r2 a reference (>= 64 B) -> r0 the length of its "%g", the bytes there
+;               (4103 FMTG)
+;   n_fmt17     the same, "%.17g" (4116 FMT17)
+;   n_vecfmt    r1 a chunk's reference, r2 the vector cell's byte in it, r3 dim, r4 send_n -> GET's vector cell
+;               into the reply as 0.9's emit_row_columns writes it: each binary32 widened, as "%g", '|' between,
+;               cut at 64 KiB as safe_appendf cuts (out_txt); r0 the new send_n, r1 1 when the reply was full before
+;               the cell ended (4104 VECFMT)
+;   n_knnfmt    r1 a reference to r2 entries (u64), r3 send_n, r4 i -> each entry's "%d:%.4f" (its row, its
+;               binary32 score), ';' before each but the reply's first (i = 0), as 0.9's KNN writes them; r0 the
+;               new send_n (4119 KNNFMT)
+;   n_scorefmt  the same, "%d:%.6f" (4123 SCOREFMT: SEARCH, BSEARCH)
+
+n_fmtg: call n_save
+        mov  r3, r2
+        li   r2, 6
+        li   r4, 0
+        call fp_fmtg
+        jmp  n_restore
+
+n_fmt17:
+        call n_save
+        mov  r3, r2
+        li   r2, 17
+        li   r4, 0
+        call fp_fmtg
+        jmp  n_restore
+
+n_vecfmt:
+        save r8, r12
+        call n_save
+        mov  r8, r1                        ; the chunk
+        mov  r9, r2                        ; the cell's byte
+        mov  r10, r3                       ; dim
+        mov  r45, r4
+        li   r11, 0                        ; d
+        li   r12, 0                        ; stopped
+fv_lp:  lt   r16, r11, r10
+        jz   r16, fv_end
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jnz  r17, fv_go
+        li   r12, 1                        ; the reply is full
+        jmp  fv_end
+fv_go:  jz   r11, fv_v
+        li   r1, 124                       ; '|'
+        call out_b
+fv_v:   li   r16, 2
+        shl  r16, r11, r16
+        add  r16, r16, r9
+        ldx.32 r1, r8, r16
+        s2f  r1, r1                        ; the binary32, widened
+        li   r2, 6
+        mov  r3, r51
+        li   r4, 0
+        call fp_fmtg
+        call out_txt
+        addi r11, r11, 1
+        jmp  fv_lp
+fv_end: ldd  r16, n_regs
+        st.64 r16, r12, 8                  ; r1 after: stopped
+        mov  r0, r45
+        jmp  n_restore
+
+n_knnfmt:
+        save r8, r14
+        li   r14, 4
+        jmp  fk_go
+n_scorefmt:
+        save r8, r14
+        li   r14, 6
+fk_go:  call n_save
+        mov  r8, r1                        ; the entries
+        mov  r9, r2                        ; their count
+        mov  r45, r3
+        mov  r10, r4                       ; i
+        li   r11, 0                        ; j
+fk_lp:  lt   r16, r11, r9
+        jz   r16, fk_end
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, fk_end
+        jz   r10, fk_e
+        li   r1, 59                        ; ';'
+        call out_b
+fk_e:   li   r16, 3
+        shl  r16, r11, r16
+        ldx.64 r12, r8, r16                ; the entry: bits 0-30 the row, 31 a -0 score, 32-63 the score's key
+        ldc  r16, 0x7FFFFFFF
+        and  r1, r12, r16
+        call dec                           ; r51: the row, r0 its length
+        li   r16, 58                       ; ':'
+        stx.8 r51, r16, r0
+        addi r13, r0, 1
+        li   r16, 32                       ; the key back to the binary32 0.9 printed (host/req.c's knn_score was)
+        shr  r17, r12, r16
+        jnz  r17, fk_k
+        ldc  r1, 0x7FC00000                ; 0: a NaN
+        jmp  fk_s
+fk_k:   ldc  r16, 0x80000000
+        and  r18, r17, r16
+        jz   r18, fk_p
+        li   r16, 31                       ; a key from a score >= 0: the sign flipped back; -0 by bit 31
+        shr  r18, r12, r16
+        li   r16, 1
+        and  r18, r18, r16
+        ldc  r1, 0x80000000
+        jnz  r18, fk_s
+        ldc  r16, 0x80000000
+        xor  r1, r17, r16
+        jmp  fk_s
+fk_p:   not  r1, r17                       ; a key from a score < 0: all flipped back
+        ldc  r16, 0xFFFFFFFF
+        and  r1, r1, r16
+fk_s:   s2f  r1, r1
+        mov  r2, r14
+        mov  r3, r51
+        mov  r4, r13
+        call fp_fmtf
+        add  r0, r0, r13                   ; the item's length
+        call out_txt
+        addi r11, r11, 1
+        addi r10, r10, 1
+        jmp  fk_lp
+fk_end: mov  r0, r45
+        jmp  n_restore

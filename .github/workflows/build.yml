@@ -1,0 +1,121 @@
+name: build
+
+# Builds cuttledb-server from source on one system and tests it. Called by
+# ci.yml on every push and by release.yml for a release's binaries.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TRINE_TAG: v1.1.2          # the Trine release the engine is checked on
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: mikedconcepcion/Trine
+          ref: ${{ env.TRINE_TAG }}
+          path: .trine
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Names and compiler
+        id: names
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "exe=.exe" >> "$GITHUB_OUTPUT"
+            echo "asset=cuttledb-server-windows-x64.exe" >> "$GITHUB_OUTPUT"
+            echo "ROOT=$(cygpath -m "$PWD")" >> "$GITHUB_ENV"
+            echo "CC=gcc" >> "$GITHUB_ENV"
+          else
+            echo "exe=" >> "$GITHUB_OUTPUT"
+            echo "asset=cuttledb-server-linux-x64" >> "$GITHUB_OUTPUT"
+            echo "ROOT=$PWD" >> "$GITHUB_ENV"
+            echo "CC=clang" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build the server
+        run: |
+          "$CC" --version
+          TRINE_SRC="$ROOT/.trine" sh trine/host/build.sh
+          ls -l trine/build
+
+      - name: Check numbers, finds, joins and filters against a model
+        env:
+          EXE: ${{ steps.names.outputs.exe }}
+        run: |
+          B="$ROOT/trine/build"
+          python -I trine/check/num1.py --engine "$B/engine.tbin" --host "$B/cdb-replay$EXE" --seeds 1-8
+          python -I trine/check/num1_find.py --engine "$B/engine.tbin" --host "$B/cdb-replay$EXE" --seeds 1-40
+
+      - name: Check SQL, and transactions of several connections
+        run: |
+          cd trine
+          python -I check/sqlhand.py
+          python -I check/sql1.py --n 20000 --seed 1            # beside Python's own SQLite
+          python -I check/sql1.py --dbs 100 --n 200 --seed 1
+          python -I check/sqlnear.py --dbs 60 --seed 1
+          python -I check/txwait.py
+
+      - name: Check the library
+        run: TRINE_SRC="$ROOT/.trine" bash trine/check/lib_check.sh
+
+      - name: Run the adapters' tests
+        env:
+          CUTTLEDB_PORT: '7780'
+          CUTTLEDB_AUTH_PORT: '7781'
+          CUTTLEDB_AUTH_TOKEN: root-secret-for-tests
+          CUTTLEDB_CLUSTER_PORT_A: '7782'
+          CUTTLEDB_CLUSTER_PORT_B: '7783'
+          CUTTLEDB_STRESS: '1'
+        run: |
+          export CUTTLEDB_BIN="$ROOT/trine/build/cuttledb-server${{ steps.names.outputs.exe }}"
+          python -m pip install --upgrade pip
+          export CUTTLEDB_SERVER_BIN="$CUTTLEDB_BIN"        # the log, signal and limit tests start their own
+          python -m pip install -e "adapters/python[test,crypto]"
+          # some tests save to a temporary folder by its full path
+          "$CUTTLEDB_BIN" --port 7780 --file-paths any > server.log 2>&1 &
+          "$CUTTLEDB_BIN" --port 7781 --auth "$CUTTLEDB_AUTH_TOKEN" > server-auth.log 2>&1 &
+          "$CUTTLEDB_BIN" --port 7782 > server-a.log 2>&1 &
+          "$CUTTLEDB_BIN" --port 7783 > server-b.log 2>&1 &
+          sleep 2
+          (cd adapters/python && python -m pytest tests -q --ignore tests/test_soak.py)
+          node adapters/tests/smoke.mjs
+          node adapters/tests/sql.mjs
+          node adapters/tests/files.mjs
+
+      - name: The servers' logs
+        if: failure()
+        run: cat server.log server-auth.log server-a.log server-b.log || true
+
+      - name: Keep the binary
+        run: |
+          mkdir -p out
+          cp "trine/build/cuttledb-server${{ steps.names.outputs.exe }}" "out/${{ steps.names.outputs.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.names.outputs.asset }}
+          path: out/
+          if-no-files-found: error

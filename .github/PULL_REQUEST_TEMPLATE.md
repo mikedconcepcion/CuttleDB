@@ -26,7 +26,7 @@ the diff already shows the what. -->
   against a live `cuttledb-server`
 - [ ] If user-facing: `CHANGELOG.md` entry under `[Unreleased]`
 - [ ] If a public-API surface changed: docs updated
-  (README / `docs/FEATURES.md` / `PROTOCOL.md` as appropriate)
+  (README / `docs/SQL.md` / `PROTOCOL.md` as appropriate)
 - [ ] Lint clean (`ruff check adapters/python/cuttledb/` from
   `adapters/python/`)
 

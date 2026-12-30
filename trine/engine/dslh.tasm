@@ -1,0 +1,302 @@
+; ---- BSEARCH's helpers (dsl.tasm): the evaluator and 0.9.0's cuttledb_dsl.c scanners -----------------------
+
+; deval: r0 1 when row r1 passes the expression (the program r2 of r3 entries, the data r4, the strings r5; r6 a
+; stack of bytes), else 0. Postfix: no short cut, as no atom has an effect. Uses r8-r15 (saved), r0-r7, r16-r26.
+deval:  save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        mov  r12, r5
+        mov  r13, r6
+        li   r14, 0
+        li   r15, 0
+dv_lp:  lt   r16, r14, r10
+        jz   r16, dv_end
+        mov  r1, r9
+        mov  r2, r14
+        call ent
+        addi r14, r14, 1
+        li   r16, 7
+        and  r7, r0, r16
+        li   r16, 3
+        shr  r6, r0, r16
+        li   r16, 2
+        lt   r17, r7, r16
+        jnz  r17, dv_pr
+        eq   r17, r7, r16
+        jnz  r17, dv_one
+        addi r15, r15, -1                  ; AND, OR
+        ldx.8 r18, r13, r15
+        addi r16, r15, -1
+        ldx.8 r19, r13, r16
+        li   r17, 3
+        eq   r17, r7, r17
+        jz   r17, dv_or
+        and  r19, r19, r18
+        stx.8 r13, r19, r16
+        jmp  dv_lp
+dv_or:  or   r19, r19, r18
+        stx.8 r13, r19, r16
+        jmp  dv_lp
+dv_one: li   r0, 1
+        jmp  dv_pu
+dv_pr:  mov  r1, r11
+        mov  r2, r6
+        call ent
+        mov  r3, r0
+        mov  r1, r11
+        addi r2, r6, 1
+        call ent
+        mov  r4, r0
+        ldc  r16, 0xFFFFFFFF
+        and  r1, r3, r16
+        mov  r2, r8
+        call cellr
+        ldx.64 r5, r0, r1                  ; the cell
+        li   r16, 32
+        shr  r21, r3, r16
+        li   r16, 255
+        and  r21, r21, r16                 ; the operator
+        jnz  r7, dv_s
+        mov  r1, r5
+        call wkey
+        li   r16, 40
+        shr  r17, r3, r16
+        li   r16, 1
+        and  r17, r17, r16
+        or   r1, r1, r17
+        jz   r1, dv_k
+        li   r16, 1
+        eq   r0, r21, r16                  ; a NaN: only != holds
+        jmp  dv_pu
+dv_k:   eq   r25, r0, r4
+        ltu  r26, r0, r4
+        jmp  dv_op
+dv_s:   mov  r7, r21                       ; the operator (scmp uses r16-r22)
+        li   r16, 16                       ; the cell: slab | offset << 16 | length << 32
+        ldc  r17, 65535
+        and  r1, r5, r17
+        shl  r1, r1, r16
+        add  r1, r1, r50
+        shr  r2, r5, r16
+        and  r2, r2, r17
+        li   r16, 32
+        shr  r3, r5, r16
+        mov  r6, r4
+        ldc  r16, 0xFFFFFFFF
+        and  r5, r6, r16
+        li   r16, 32
+        shr  r6, r6, r16
+        mov  r4, r12
+        call scmp
+        mov  r21, r7
+        li   r16, 0
+        eq   r25, r0, r16
+        lt   r26, r0, r16
+dv_op:  mov  r0, r25                       ; 0 =
+        jz   r21, dv_pu
+        li   r16, 1
+        xor  r0, r25, r16                  ; 1 !=
+        eq   r17, r21, r16
+        jnz  r17, dv_pu
+        mov  r0, r26                       ; 2 <
+        li   r16, 2
+        eq   r17, r21, r16
+        jnz  r17, dv_pu
+        or   r0, r25, r26                  ; 3 <=
+        li   r16, 3
+        eq   r17, r21, r16
+        jnz  r17, dv_pu
+        li   r16, 1
+        xor  r0, r0, r16                   ; 4 >
+        li   r16, 4
+        eq   r17, r21, r16
+        jnz  r17, dv_pu
+        li   r16, 1
+        xor  r0, r26, r16                  ; 5 >=
+dv_pu:  stx.8 r13, r0, r15
+        addi r15, r15, 1
+        jmp  dv_lp
+dv_end: ld.8 r0, r13, 0
+        ret
+
+; dbuf: r0 a new object of min(n + 8, 65,534) bytes (0 when the memory is out). Uses r1, r16, r17.
+dbuf:   addi r1, r41, 8
+        ldc  r16, 65534
+        lt   r17, r16, r1
+        jz   r17, dbf_a
+        mov  r1, r16
+dbf_a:  jmp  galloc
+
+; dat: r0 the byte at p + r1 as 0.9.0's string has it: unsigned, 0 past the line. Uses r16, r17.
+dat:    add  r16, r42, r1
+        li   r0, 0
+        lt   r17, r16, r41
+        jz   r17, dat_r
+        ldx.8 r0, r40, r16
+        and  r0, r0, r38
+dat_r:  ret
+
+; dskip: p past spaces and tabs (skip_ws). Uses r0, r16, r17.
+dskip:  call atp
+        li   r16, 32
+        eq   r17, r0, r16
+        li   r16, 9
+        eq   r16, r0, r16
+        or   r17, r17, r16
+        jz   r17, dsk_r
+        addi r42, r42, 1
+        jmp  dskip
+dsk_r:  ret
+
+; dint: parse_int at p: digits, at least one, as an int that wraps; r0 the value, r1 1 when there is no digit.
+; Uses r2, r3, r16-r18.
+dint:   li   r2, 0
+        li   r3, 0
+di_lp:  call atp
+        addi r16, r0, -48
+        li   r17, 10
+        ltu  r18, r16, r17
+        jz   r18, di_e
+        mul  r2, r2, r17
+        add  r2, r2, r16
+        li   r3, 1
+        addi r42, r42, 1
+        jmp  di_lp
+di_e:   li   r16, 32
+        shl  r2, r2, r16
+        sar  r0, r2, r16
+        li   r1, 1
+        sub  r1, r1, r3
+        ret
+
+; dop: parse_op at p: r0 the operator (0 =, 1 !=, 2 <, 3 <=, 4 >, 5 >=) and p past it, or -1. Uses r1-r4, r16, r17.
+dop:    call atp
+        mov  r2, r0
+        li   r1, 1
+        call dat
+        li   r16, 61                       ; '=' next
+        ne   r4, r0, r16
+        jnz  r4, do_1
+        li   r0, 1
+        li   r16, 33
+        eq   r17, r2, r16
+        jnz  r17, do_2
+        li   r0, 3
+        li   r16, 60
+        eq   r17, r2, r16
+        jnz  r17, do_2
+        li   r0, 5
+        li   r16, 62
+        eq   r17, r2, r16
+        jnz  r17, do_2
+do_1:   li   r0, 2
+        li   r16, 60
+        eq   r17, r2, r16
+        jnz  r17, do_1b
+        li   r0, 4
+        li   r16, 62
+        eq   r17, r2, r16
+        jnz  r17, do_1b
+        li   r0, 0
+        li   r16, 61
+        eq   r17, r2, r16
+        jnz  r17, do_1b
+        li   r0, -1
+        ret
+do_2:   addi r42, r42, 1
+do_1b:  addi r42, r42, 1
+        ret
+
+; dkw: peek_kw: p past spaces and tabs, then r0 1 when the r2 bytes of data object r1 are there and the byte after
+; them is not a letter, a digit or '_'. Uses r1-r5, r16-r20.
+dkw:    mov  r4, r1
+        mov  r5, r2
+        call dskip
+        mov  r1, r4
+        mov  r2, r5
+        call lmatch
+        jz   r0, dkw_r
+        mov  r1, r5
+        call dat
+        li   r16, 95
+        eq   r17, r0, r16
+        jnz  r17, dkw_n
+        ldd  r16, s_bcls
+        ldx.8 r17, r16, r0
+        jnz  r17, dkw_n
+        li   r0, 1
+        ret
+dkw_n:  li   r0, 0
+dkw_r:  ret
+
+; dquo: parse_quoted at p (its '"'), r1 the buffer (1,024 or 256): up to r1 - 1 bytes, unescaped (\n \r \t, else the
+; byte), into the strings r12 at r13, which moves past them; r0 0, r1 their start, r2 their length; r0 1 when the
+; '"' that ends them is not there. Uses r3-r5, r16, r17.
+dquo:   addi r42, r42, 1
+        addi r3, r1, -1
+        mov  r4, r13
+        li   r5, 0
+dq_lp:  call atp
+        jz   r0, dq_e
+        li   r16, 34
+        eq   r17, r0, r16
+        jnz  r17, dq_e
+        lt   r17, r5, r3
+        jz   r17, dq_e
+        li   r16, 92                       ; '\'
+        ne   r17, r0, r16
+        jnz  r17, dq_ch
+        li   r1, 1
+        call dat
+        jz   r0, dq_bs
+        addi r42, r42, 1
+        li   r16, 110                      ; n
+        ne   r17, r0, r16
+        jnz  r17, dq_r
+        li   r0, 10
+        jmp  dq_ch
+dq_r:   li   r16, 114                      ; r
+        ne   r17, r0, r16
+        jnz  r17, dq_t
+        li   r0, 13
+        jmp  dq_ch
+dq_t:   li   r16, 116                      ; t
+        ne   r17, r0, r16
+        jnz  r17, dq_ch
+        li   r0, 9
+        jmp  dq_ch
+dq_bs:  li   r0, 92                        ; a '\' at the end: itself
+dq_ch:  add  r16, r13, r5
+        stx.8 r12, r0, r16
+        addi r5, r5, 1
+        addi r42, r42, 1
+        jmp  dq_lp
+dq_e:   call atp
+        li   r16, 34
+        ne   r0, r0, r16
+        jnz  r0, dq_x
+        addi r42, r42, 1
+        add  r13, r13, r5
+        mov  r1, r4
+        mov  r2, r5
+dq_x:   ret
+
+; demit: the program's next entry r1 (r8, r9 the verb's). Uses r1-r3, r16, r17.
+demit:  mov  r3, r1
+        mov  r1, r8
+        mov  r2, r9
+        addi r9, r9, 1
+; eput: entry r2 of the chunked array r1 (4,096 a chunk) set to r3. Uses r16, r17.
+eput:   li   r16, 12
+        shr  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r1, r1, r17
+        ldc  r16, 4095
+        and  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        stx.64 r1, r3, r17
+        ret

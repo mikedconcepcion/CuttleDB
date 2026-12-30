@@ -4,16 +4,15 @@ A small wrapper class that lets a Python application talk to a fleet of
 CuttleDB servers as if it were one logical store. Three patterns:
 
   1. **Read replicas.** Round-robin reads across all nodes; writes go to
-     a designated primary. Combine with the ``cuttledb.replicate`` worker
-     to keep replicas in sync.
+     a designated primary. The servers do not copy changes to each other:
+     load the replicas from a snapshot, or write with ``write_to_all``.
 
   2. **Sharding.** A user-supplied ``shard_by(key)`` function picks one
      node per key. Each shard is independent; cross-shard queries are
      N parallel queries + client-side merge.
 
   3. **Fanout writes.** ``write_to_all`` issues the same write to every
-     node — useful for low-write, high-read replicated state when you
-     don't want a separate replicator.
+     node — useful for low-write, high-read state kept on every node.
 
 This class is intentionally thin. Distribution is a topology choice,
 not a database feature, and you compose what you need.
@@ -190,12 +189,10 @@ class Cluster:
 
     def write_to_all(self, write_fn: Callable[[CuttleDB], object]) -> List[object]:
         """Run ``write_fn(node)`` against every node, return their results.
-        Use for low-frequency replicated writes when you don't want a
-        separate replicator process.
+        Use for low-frequency writes that every node must hold.
 
         If ``write_fn`` raises on any node, the others still complete —
-        but the cluster is now inconsistent. Use Pattern 1 (the
-        replicator) for high-volume replicated writes.
+        but the nodes now differ, and you have to repair that one.
         """
         results: List[object] = []
         errors: List[Tuple[int, Exception]] = []

@@ -1,0 +1,505 @@
+; ---- SAVE and LOAD of what SQL adds ----------------------------------------------------------------------
+; A handle none of whose tables has anything of SQL's is saved as before: version 5, byte for byte. Else the version is
+; 6: the tables as in version 5 but without their composites, then this part, which older programs refuse:
+;   "SQL1", then for each table
+;     u32 +28,872 (it may have a rule), u32 +28,876 (the numbering column + 1)
+;     each column: u32 its flags | its DEFAULT text's length << 8 | 1 << 16 when a bitmap follows, u32 0, f64 its
+;       DEFAULT number, 64 bytes its index's name (sqlidx.tasm); the DEFAULT text; the bitmap: a bit a row, 1 for a
+;       NULL text
+;     u32 its composites, each: u32 columns, u32 its rule, u32 its name's length, u32 0, u8 x 32 the columns, 64 bytes
+;       its name
+; S+544: 1 while version 6 is written or read.
+; save.tasm reaches this by the targets of calls and jumps it had already. An instruction more there, or one of another
+; length, moves the older code behind it: SELGT took 27% longer so (2026-12-31).
+
+; sqsvv: SAVE's header (r15, r2 bytes) written, its version made 6 when a table needs it. Uses r0, r1, r16-r18, r47.
+sqsvv:  save r8, r10
+        ldd  r8, s_sq
+        li   r16, 0
+        st.64 r8, r16, 544
+        li   r9, 0
+sqsw_t: ld.32 r16, r46, 8
+        lt   r16, r9, r16
+        jz   r16, sqsw_n
+        li   r16, 2
+        shl  r16, r9, r16
+        addi r16, r16, 64
+        addi r9, r9, 1
+        ldx.32 r1, r46, r16
+        jz   r1, sqsw_t
+        call slab
+        mov  r47, r0
+        ldc  r16, 28872
+        ldx.32 r16, r47, r16
+        jnz  r16, sqsw_y
+        li   r10, 0
+sqsw_c: ld.32 r16, r47, 0
+        lt   r16, r10, r16
+        jz   r16, sqsw_x
+        ldc  r16, 28840
+        add  r16, r16, r10
+        ldx.8 r17, r47, r16
+        jnz  r17, sqsw_y
+        li   r16, 6
+        shl  r16, r10, r16
+        ldc  r17, 29247
+        add  r16, r16, r17
+        ldx.8 r17, r47, r16
+        jnz  r17, sqsw_y
+        addi r10, r10, 1
+        jmp  sqsw_c
+sqsw_x: call cxn
+        mov  r10, r0
+sqsw_i: jz   r10, sqsw_t
+        addi r10, r10, -1
+        mov  r1, r10
+        call cxat
+        mov  r1, r0
+        call slab
+        ldc  r16, 65000
+        ldx.32 r17, r0, r16
+        jnz  r17, sqsw_y
+        ldc  r16, 65008
+        ldx.32 r17, r0, r16
+        jz   r17, sqsw_i
+sqsw_y: li   r16, 1
+        st.64 r8, r16, 544
+        li   r16, 6
+        st.32 r15, r16, 4
+sqsw_n: li   r2, 12
+        tail wobj
+
+; sqcxn: cxn (ixtab.tasm), as SAVE asks for the composites to write: none in version 6.
+sqcxn:  ldd  r16, s_sq
+        ld.64 r16, r16, 544
+        li   r0, 0
+        jnz  r16, sqnl_q
+        tail cxn
+
+; sqldv: LOAD's header read (robj): version 6 is noted at S+544, and stands as 5 for the tables' reader.
+sqldv:  call robj
+        jz   r0, sqnl_q
+        ldd  r17, s_sq
+        li   r16, 0
+        st.64 r17, r16, 544
+        ld.32 r16, r15, 4
+        li   r18, 6
+        ne   r16, r16, r18
+        jnz  r16, sqnl_q
+        li   r16, 1
+        st.64 r17, r16, 544
+        li   r16, 5
+        st.32 r15, r16, 4
+        ret
+
+; sqsvt: wobj for the count of a table's composites; after the last table (r10 of r9) SAVE's last part. r15 the scratch
+; of 344 bytes.
+; r8 the table, r9 the column, r10 how many, r11 its base or the index, r12 the text's length or the row, r13, r14.
+sqsvt:  call wobj
+        ldd  r16, s_sq
+        ld.64 r16, r16, 544
+        jz   r16, sqnl_q
+        addi r16, r10, 1
+        ne   r16, r16, r9
+        jnz  r16, sqnl_q
+        save r8, r14
+        ldc  r16, 0x314C5153               ; "SQL1"
+        st.32 r15, r16, 0
+        li   r2, 4
+        call wobj
+        li   r8, 0
+sqzw_t: ld.32 r16, r46, 8
+        lt   r16, r8, r16
+        jz   r16, sqzw_q
+        call sqtslab
+        ldc  r16, 28872
+        ldx.32 r17, r47, r16
+        st.32 r15, r17, 0
+        ldc  r16, 28876
+        ldx.32 r17, r47, r16
+        st.32 r15, r17, 4
+        li   r2, 8
+        call wobj
+        li   r9, 0
+        ld.32 r10, r47, 0
+sqzw_c: lt   r16, r9, r10
+        jz   r16, sqzw_x
+        mov  r1, r9
+        call colbase
+        mov  r11, r0
+        call sqtnul
+        mov  r13, r0
+        ldc  r16, 29152
+        add  r16, r16, r9
+        ldx.8 r12, r47, r16
+        and  r12, r12, r38
+        ldc  r16, 28840
+        add  r16, r16, r9
+        ldx.8 r17, r47, r16
+        li   r16, 8
+        shl  r18, r12, r16
+        or   r17, r17, r18
+        li   r16, 16
+        shl  r18, r13, r16
+        or   r17, r17, r18
+        st.64 r15, r17, 0
+        li   r16, 3
+        shl  r16, r9, r16
+        ldc  r17, 28896
+        add  r16, r16, r17
+        ldx.64 r17, r47, r16
+        st.64 r15, r17, 8
+        mov  r20, r15
+        li   r21, 16
+        mov  r22, r47
+        li   r16, 6
+        shl  r23, r9, r16
+        ldc  r16, 29184
+        add  r23, r23, r16
+        li   r24, 64
+        copy r20, r22, r24
+        li   r2, 80
+        call wobj
+        jz   r12, sqzw_b
+        mov  r20, r15
+        li   r21, 0
+        mov  r22, r47
+        li   r16, 8
+        shl  r23, r9, r16
+        ldc  r16, 40960
+        add  r23, r23, r16
+        copy r20, r22, r12
+        mov  r2, r12
+        call wobj
+sqzw_b: jz   r13, sqzw_n
+        li   r12, 0                        ; the bitmap, 2,048 rows at a time
+        li   r13, 0
+        li   r14, 0
+sqzw_l: ld.32 r16, r47, 4
+        lt   r16, r12, r16
+        jz   r16, sqzw_e
+        mov  r1, r11
+        mov  r2, r12
+        call cellr
+        ldx.64 r16, r0, r1
+        ldc  r17, 0x10000
+        eq   r16, r16, r17
+        li   r17, 7
+        and  r18, r12, r17
+        shl  r16, r16, r18
+        or   r14, r14, r16
+        addi r12, r12, 1
+        ne   r16, r18, r17
+        jnz  r16, sqzw_l
+        stx.8 r15, r14, r13
+        li   r14, 0
+        addi r13, r13, 1
+        li   r2, 256
+        lt   r16, r13, r2
+        jnz  r16, sqzw_l
+        call wobj
+        li   r13, 0
+        jmp  sqzw_l
+sqzw_e: li   r17, 7
+        and  r16, r12, r17
+        jz   r16, sqzw_f
+        stx.8 r15, r14, r13
+        addi r13, r13, 1
+sqzw_f: jz   r13, sqzw_n
+        mov  r2, r13
+        call wobj
+sqzw_n: addi r9, r9, 1
+        jmp  sqzw_c
+sqzw_x: call cxn
+        mov  r10, r0
+        st.32 r15, r0, 0
+        li   r2, 4
+        call wobj
+        li   r9, 0
+sqzw_i: lt   r16, r9, r10
+        jz   r16, sqzw_o
+        mov  r1, r9
+        call cxat
+        mov  r1, r0
+        call slab
+        mov  r11, r0
+        ld.32 r16, r11, 20
+        st.64 r15, r16, 0
+        ldc  r16, 65000
+        ldx.32 r17, r11, r16
+        st.32 r15, r17, 4
+        ldc  r16, 65008
+        ldx.32 r17, r11, r16
+        st.64 r15, r17, 8
+        mov  r20, r15
+        li   r21, 16
+        mov  r22, r11
+        li   r23, 24
+        li   r24, 32
+        copy r20, r22, r24
+        mov  r20, r15
+        li   r21, 48
+        mov  r22, r11
+        ldc  r23, 65016
+        li   r24, 64
+        copy r20, r22, r24
+        li   r2, 112
+        call wobj
+        addi r9, r9, 1
+        jmp  sqzw_i
+sqzw_o: addi r8, r8, 1
+        jmp  sqzw_t
+sqzw_q: li   r1, 1
+        ret
+
+; sqtslab: r47 the slab of table r8. Uses r0, r1, r16.
+sqtslab: li  r16, 2
+        shl  r16, r8, r16
+        addi r16, r16, 64
+        ldx.32 r1, r46, r16
+        call slab
+        mov  r47, r0
+        ret
+
+; sqtnul: r0 1 when the column r9 (base r11) is of texts and one of them is a NULL now.
+sqtnul: addi r16, r11, 68
+        ldx.32 r16, r47, r16
+        li   r17, 2
+        li   r0, 0
+        ne   r16, r16, r17
+        jnz  r16, sqnl_q
+        ldc  r16, 28840
+        add  r16, r16, r9
+        ldx.8 r16, r47, r16
+        li   r17, 8
+        and  r16, r16, r17
+        jz   r16, sqnl_q
+        save r8, r8
+        li   r8, 0
+sqtn_l: ld.32 r16, r47, 4
+        lt   r16, r8, r16
+        jz   r16, sqtn_n
+        mov  r1, r11
+        mov  r2, r8
+        call cellr
+        ldx.64 r16, r0, r1
+        ldc  r17, 0x10000
+        addi r8, r8, 1
+        ne   r16, r16, r17
+        jnz  r16, sqtn_l
+        li   r0, 1
+        ret
+sqtn_n: li   r0, 0
+        ret
+
+; sqldz: LOAD's jump to its end comes by here.
+sqldz:  call sqldt
+        tail ld_end
+
+; sqldt: version 6's last part read and put on. Its registers as sqsvt's; a file that is not whole or says what cannot
+; be is refused as LOAD refuses one.
+sqldt:  ldd  r16, s_sq
+        ld.64 r16, r16, 544
+        jz   r16, sqnl_q
+        save r8, r14
+        li   r2, 4
+        call robj
+        jz   r0, sqzr_no
+        ld.32 r16, r15, 0
+        ldc  r17, 0x314C5153
+        ne   r16, r16, r17
+        jnz  r16, sqzr_no
+        li   r8, 0
+sqzr_t: ld.32 r16, r46, 8
+        lt   r16, r8, r16
+        jz   r16, sqzw_q
+        call sqtslab
+        li   r2, 8
+        call robj
+        jz   r0, sqzr_no
+        ld.32 r17, r15, 0
+        ldc  r16, 28872
+        stx.32 r47, r17, r16
+        ld.32 r17, r15, 4
+        ld.32 r10, r47, 0
+        ltu  r16, r10, r17
+        jnz  r16, sqzr_no
+        ldc  r16, 28876
+        stx.32 r47, r17, r16
+        jz   r17, sqzr_a
+        addi r1, r17, -1                   ; the numbering column: whole numbers
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r16, r47, r16
+        jnz  r16, sqzr_no
+sqzr_a: li   r9, 0
+sqzr_c: lt   r16, r9, r10
+        jz   r16, sqzr_x
+        li   r2, 80
+        call robj
+        jz   r0, sqzr_no
+        ld.32 r13, r15, 0
+        li   r17, 15
+        and  r17, r13, r17
+        ldc  r16, 28840
+        add  r16, r16, r9
+        stx.8 r47, r17, r16
+        li   r16, 8
+        shr  r12, r13, r16
+        and  r12, r12, r38
+        ldc  r16, 29152
+        add  r16, r16, r9
+        stx.8 r47, r12, r16
+        li   r16, 16
+        shr  r13, r13, r16
+        li   r16, 1
+        and  r13, r13, r16
+        ld.64 r17, r15, 8
+        li   r16, 3
+        shl  r16, r9, r16
+        ldc  r18, 28896
+        add  r16, r16, r18
+        stx.64 r47, r17, r16
+        ld.8 r16, r15, 79                  ; the name's length
+        and  r16, r16, r38
+        li   r17, 63
+        lt   r16, r17, r16
+        jnz  r16, sqzr_no
+        mov  r20, r47
+        li   r16, 6
+        shl  r21, r9, r16
+        ldc  r16, 29184
+        add  r21, r21, r16
+        mov  r22, r15
+        li   r23, 16
+        li   r24, 64
+        copy r20, r22, r24
+        jz   r12, sqzr_b
+        mov  r2, r12
+        call robj
+        jz   r0, sqzr_no
+        mov  r20, r47
+        li   r16, 8
+        shl  r21, r9, r16
+        ldc  r16, 40960
+        add  r21, r21, r16
+        mov  r22, r15
+        li   r23, 0
+        copy r20, r22, r12
+sqzr_b: jz   r13, sqzr_n
+        mov  r1, r9
+        call colbase
+        mov  r11, r0
+        addi r16, r11, 68
+        ldx.32 r16, r47, r16
+        li   r17, 2
+        ne   r16, r16, r17
+        jnz  r16, sqzr_no
+        li   r12, 0
+sqzr_p: ld.32 r16, r47, 4                  ; the bitmap's next piece
+        sub  r13, r16, r12
+        jz   r13, sqzr_n
+        ldc  r16, 2048
+        lt   r17, r16, r13
+        jz   r17, sqzr_r
+        mov  r13, r16
+sqzr_r: addi r2, r13, 7
+        li   r16, 3
+        shr  r2, r2, r16
+        call robj
+        jz   r0, sqzr_no
+        li   r14, 0
+sqzr_l: li   r16, 3
+        shr  r16, r14, r16
+        ldx.8 r17, r15, r16
+        li   r16, 7
+        and  r16, r14, r16
+        shr  r17, r17, r16
+        li   r16, 1
+        and  r17, r17, r16
+        jz   r17, sqzr_k
+        mov  r1, r11
+        add  r2, r12, r14
+        call cellr
+        ldx.64 r16, r0, r1
+        jnz  r16, sqzr_no                  ; a text there
+        ldc  r16, 0x10000
+        stx.64 r0, r16, r1
+sqzr_k: addi r14, r14, 1
+        lt   r16, r14, r13
+        jnz  r16, sqzr_l
+        add  r12, r12, r13
+        jmp  sqzr_p
+sqzr_n: addi r9, r9, 1
+        jmp  sqzr_c
+sqzr_x: li   r2, 4
+        call robj
+        jz   r0, sqzr_no
+        ld.32 r10, r15, 0
+        li   r16, 9
+        ltu  r16, r10, r16
+        jz   r16, sqzr_no
+        li   r9, 0
+sqzr_i: lt   r16, r9, r10
+        jz   r16, sqzr_o
+        li   r2, 112
+        call robj
+        jz   r0, sqzr_no
+        ld.32 r12, r15, 0                  ; 1 to 32 columns, none a vector
+        addi r16, r12, -1
+        li   r17, 32
+        ltu  r16, r16, r17
+        jz   r16, sqzr_no
+        ld.32 r16, r15, 8
+        li   r17, 64
+        ltu  r16, r16, r17
+        jz   r16, sqzr_no
+        li   r13, 0
+sqzr_v: addi r16, r13, 16
+        ldx.8 r1, r15, r16
+        and  r1, r1, r38
+        ld.32 r16, r47, 0
+        lt   r16, r1, r16
+        jz   r16, sqzr_no
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r16, r47, r16
+        li   r17, 3
+        eq   r16, r16, r17
+        jnz  r16, sqzr_no
+        addi r13, r13, 1
+        lt   r16, r13, r12
+        jnz  r16, sqzr_v
+        mov  r1, r15
+        li   r2, 16
+        mov  r3, r12
+        call cbuild
+        jz   r0, sqzr_no
+        mov  r13, r0
+        mov  r1, r0
+        call cxput
+        mov  r1, r13
+        call slab
+        ld.32 r17, r15, 4
+        ldc  r16, 65000
+        stx.32 r0, r17, r16
+        ld.32 r17, r15, 8
+        ldc  r16, 65008
+        stx.32 r0, r17, r16
+        mov  r20, r0
+        ldc  r21, 65016
+        mov  r22, r15
+        li   r23, 48
+        li   r24, 64
+        copy r20, r22, r24
+        addi r9, r9, 1
+        jmp  sqzr_i
+sqzr_o: addi r8, r8, 1
+        jmp  sqzr_t
+sqzr_no: li  r45, 0
+        tail ld_bad
+
+; The ways out of the sql files into the older code: `tail`, reached by jumps forward (a jump back there would be a loop
+; to the compiler, with all the engine in it: check/plan_slots.py).
+sqfinx: tail finish
+sqixhx: tail ixhash

@@ -1,0 +1,701 @@
+; ---- SQL: a table walked whole, faster -------------------------------------------------------------------
+; After sqplan: a table whose rows are all looked at (its record's +8 is 0) gets ranges, 32 bytes each in the object at
+; +40 of its record, +48 how many: +0 the column's base, +8 0 a number from +16 to +24, both ends in it; 1 a text of
+; +16 bytes; 2 as 0, a NULL too. jl (sqlrun.tasm) looks only at the rows that sqnext finds. A table found by its
+; INTEGER PRIMARY KEY has 5 at +8, 6 when that equality is its list's only condition: sqbyid looks at the row where the
+; number should be.
+; S+488: 1 the only table is walked from its last row to its first (ORDER BY with LIMIT, and the last row is the better
+; one: the latest twenty of a table that grows), 2 its first range is ORDER BY's too (sqtight).
+
+; sqscan: every table's record. r8 the table, r9 its record.
+sqscan: save r8, r9
+        li   r8, 0
+        st.64 r52, r8, 488
+sqsc_t: ld.64 r16, r52, 192
+        lt   r16, r8, r16
+        jz   r16, sqsc_q
+        li   r16, 6
+        shl  r9, r8, r16
+        addi r9, r9, 1024
+        addi r8, r8, 1
+        addi r16, r9, 8
+        ldx.64 r17, r52, r16
+        jnz  r17, sqsc_i
+        call sqranges
+        jmp  sqsc_t
+sqsc_i: li   r16, 1
+        ne   r16, r17, r16
+        jnz  r16, sqsc_t
+        addi r16, r9, 56                   ; an index of one column, the numbering one: 5
+        ldx.64 r16, r52, r16
+        li   r17, 1
+        ne   r16, r16, r17
+        jnz  r16, sqsc_t
+        addi r16, r9, 1024
+        ldx.64 r17, r52, r16
+        ldc  r16, 28876
+        ldx.32 r18, r17, r16
+        addi r16, r9, 48
+        ldx.64 r19, r52, r16
+        li   r16, 24
+        ldx.8 r16, r19, r16
+        and  r16, r16, r38
+        addi r16, r16, 1
+        ne   r16, r16, r18
+        jnz  r16, sqsc_t
+        li   r18, 5
+        addi r16, r9, 1072
+        ldx.64 r16, r52, r16
+        addi r17, r9, 32
+        jz   r16, sqsc_o
+        addi r17, r9, 24
+sqsc_o: ldx.64 r17, r52, r17
+        addi r17, r17, 8
+        ldx.64 r17, r52, r17
+        jnz  r17, sqsc_5
+        li   r18, 6
+sqsc_5: addi r17, r9, 8
+        stx.64 r52, r18, r17
+        jmp  sqsc_t
+sqsc_q: ret
+
+; sqranges: the record r9's ranges, from its conditions (ON's for a LEFT JOIN's table: the others look at its empty row
+; too). A range is its condition, which leaves the list; a text's length is not. r10 the object (0: none), r11 how
+; many, r12 where the place of the condition at hand stands, r13 its entry, r14 the range's place.
+sqranges: save r10, r14
+        li   r10, 0
+        li   r11, 0
+        addi r16, r9, 1072
+        ldx.64 r16, r52, r16
+        addi r12, r9, 32
+        jz   r16, sqrg_o
+        addi r12, r9, 24
+sqrg_o: ldx.64 r16, r52, r12
+        jz   r16, sqrg_q
+        li   r1, 160                       ; four, and one of ORDER BY's (sqtop)
+        call sqmem
+        mov  r10, r0
+sqrg_l: ldx.64 r13, r52, r12
+        jz   r13, sqrg_q
+        ldx.64 r1, r52, r13
+        call sqrange
+        jz   r0, sqrg_n
+        li   r14, 0
+        li   r17, 5
+        shl  r5, r11, r17
+sqrg_s: lt   r16, r14, r5                  ; a range of this column already: the two in one
+        jz   r16, sqrg_a
+        ldx.64 r16, r10, r14
+        eq   r16, r16, r1
+        addi r17, r14, 8
+        ldx.64 r17, r10, r17
+        eq   r17, r17, r2
+        and  r16, r16, r17
+        jnz  r16, sqrg_m
+        addi r14, r14, 32
+        jmp  sqrg_s
+sqrg_a: li   r16, 128
+        eq   r16, r5, r16
+        jnz  r16, sqrg_n                   ; no room: it stays a condition
+        addi r11, r11, 1
+        stx.64 r10, r1, r14
+        addi r16, r14, 8
+        stx.64 r10, r2, r16
+        addi r16, r14, 16
+        stx.64 r10, r3, r16
+        addi r16, r14, 24
+        stx.64 r10, r4, r16
+        jmp  sqrg_u
+sqrg_m: jnz  r2, sqrg_n
+        addi r16, r14, 16
+        ldx.64 r17, r10, r16
+        flt  r17, r17, r3
+        jz   r17, sqrg_h
+        stx.64 r10, r3, r16
+sqrg_h: addi r16, r14, 24
+        ldx.64 r17, r10, r16
+        flt  r17, r4, r17
+        jz   r17, sqrg_u
+        stx.64 r10, r4, r16
+sqrg_u: jnz  r2, sqrg_n
+        addi r16, r13, 8                   ; out of the list
+        ldx.64 r16, r52, r16
+        stx.64 r52, r16, r12
+        jmp  sqrg_l
+sqrg_n: addi r12, r13, 8
+        jmp  sqrg_l
+sqrg_q: jnz  r11, sqrg_w
+        li   r10, 0
+sqrg_w: addi r16, r9, 40
+        stx.64 r52, r10, r16
+        addi r16, r9, 48
+        stx.64 r52, r11, r16
+        ret
+
+; sqrange: is the expression at r1 a range of a column of the record r9's table? r0 0 no, else r1 the column's base,
+; r2 the kind, r3 and r4 its ends. Uses r5-r7, r16-r20.
+sqrange: li  r0, 0
+        ldx.32 r5, r53, r1
+        addi r16, r1, 32
+        ldx.32 r6, r53, r16
+        addi r16, r1, 64
+        ldx.32 r7, r53, r16
+        addi r16, r1, 96
+        ldx.32 r20, r53, r16
+        li   r17, @oc_cmp
+        ne   r16, r7, r17
+        jnz  r16, sqrn_b
+        li   r17, @oc_end
+        ne   r16, r20, r17
+        jnz  r16, sqsc_q
+        addi r16, r1, 72                   ; which sign
+        ldx.64 r7, r53, r16
+        addi r2, r1, 32                    ; the constant's node; r1 the column's
+        li   r17, @oc_coln
+        eq   r16, r5, r17
+        jnz  r16, sqrn_n
+        eq   r16, r6, r17
+        jnz  r16, sqrn_w
+        jnz  r7, sqsc_q                    ; texts: = alone
+        li   r17, @oc_colt
+        eq   r16, r5, r17
+        jnz  r16, sqrn_t
+        ne   r16, r6, r17
+        jnz  r16, sqsc_q
+        mov  r2, r1
+        addi r1, r1, 32
+        mov  r6, r5
+sqrn_t: li   r17, @oc_text
+        ne   r16, r6, r17
+        jnz  r16, sqsc_q
+        call sqrn_c
+        jz   r0, sqsc_q
+        addi r16, r2, 16
+        ldx.64 r3, r53, r16
+        mov  r4, r3
+        li   r2, 1
+        ret
+sqrn_w: mov  r2, r1                        ; number sign column: turned round
+        addi r1, r1, 32
+        mov  r6, r5
+        li   r16, 2
+        lt   r16, r7, r16
+        jnz  r16, sqrn_n
+        li   r16, 4                        ; 2 < and 4 >, 3 <= and 5 >=
+        lt   r17, r7, r16
+        li   r16, 2
+        jnz  r17, sqrn_y
+        li   r16, -2
+sqrn_y: add  r7, r7, r16
+sqrn_n: li   r16, 1                        ; <> is no range
+        eq   r16, r7, r16
+        jnz  r16, sqsc_q
+        li   r17, @oc_num
+        ne   r16, r6, r17
+        jnz  r16, sqsc_q
+        call sqrn_c
+        jz   r0, sqsc_q
+        addi r16, r2, 16
+        ldx.64 r5, r53, r16
+        call sqrn_i
+        jz   r0, sqsc_q
+        ldc  r3, 0xFFF0000000000000
+        ldc  r4, 0x7FF0000000000000
+        li   r2, 0
+        li   r16, 2
+        eq   r17, r7, r16
+        jnz  r17, sqrn_lt
+        li   r16, 3
+        eq   r17, r7, r16
+        jnz  r17, sqrn_le
+        li   r16, 4
+        eq   r17, r7, r16
+        jnz  r17, sqrn_gt
+        mov  r3, r5                        ; >= and =
+        jnz  r7, sqsc_q
+sqrn_le: mov r4, r5
+        ret
+sqrn_lt: ldc r16, 0x8000000000000000
+        xor  r5, r5, r16
+        call sqrn_up
+        ldc  r16, 0x8000000000000000
+        xor  r4, r5, r16
+        ret
+sqrn_gt: call sqrn_up
+        mov  r3, r5
+        ret
+sqrn_b: li   r17, @oc_betw                 ; column BETWEEN number AND number
+        ne   r16, r20, r17
+        jnz  r16, sqsc_q
+        addi r16, r1, 128
+        ldx.32 r16, r53, r16
+        li   r17, @oc_end
+        ne   r16, r16, r17
+        jnz  r16, sqsc_q
+        li   r17, @oc_coln
+        ne   r16, r5, r17
+        jnz  r16, sqsc_q
+        li   r17, @oc_num
+        ne   r16, r6, r17
+        jnz  r16, sqsc_q
+        ne   r16, r7, r17
+        jnz  r16, sqsc_q
+        addi r16, r1, 48
+        ldx.64 r5, r53, r16
+        call sqrn_i
+        jz   r0, sqsc_q
+        mov  r3, r5
+        addi r16, r1, 80
+        ldx.64 r5, r53, r16
+        call sqrn_i
+        jz   r0, sqsc_q
+        mov  r4, r5
+        call sqrn_c
+        li   r2, 0
+        ret
+; sqrn_c: r1 the base of the column at the node r1, r0 1 when it is the record r9's table's. Uses r16, r17.
+sqrn_c: addi r16, r1, 8
+        ldx.64 r16, r53, r16
+        addi r17, r9, 1024
+        eq   r0, r16, r17
+        addi r16, r1, 16
+        ldx.64 r1, r53, r16
+        ret
+; sqrn_i: r0 1 when the number r5 is finite. Uses r16, r17.
+sqrn_i: fsub r16, r5, r5
+        li   r17, 0
+        feq  r0, r16, r17
+        ret
+; sqrn_up: the least double above the finite r5, in r5. Uses r16.
+sqrn_up: li  r16, 0
+        feq  r16, r5, r16
+        jnz  r16, sqry_0
+        li   r16, 0
+        lt   r16, r5, r16
+        jnz  r16, sqry_n
+        addi r5, r5, 1
+        ret
+sqry_n:
+        addi r5, r5, -1
+        ret
+sqry_0:
+        li   r5, 1
+        ret
+
+; sqnext: r0 the first row from r10 on that is in every range of jl's record r8, or r14, the rows. The first range is
+; looked for along a chunk, the others at each row it finds. r23 the chunk's first row, r28 its cells, r25 and r26 the
+; cell at hand and the end in bytes, r29 the ranges, r30 their bytes. Uses r0-r2, r16-r31.
+sqnext: addi r16, r8, 40
+        ldx.64 r29, r52, r16
+        addi r16, r8, 48
+        ldx.64 r30, r52, r16
+        li   r16, 5
+        shl  r30, r30, r16
+        ldx.64 r47, r52, r9
+        mov  r0, r10
+sqnx_c: lt   r16, r0, r14
+        jz   r16, sqnx_e
+        ld.64 r17, r29, 0
+        ld.64 r31, r29, 8
+        ld.64 r19, r29, 16
+        ld.64 r20, r29, 24
+        addi r16, r17, 100
+        ldx.32 r18, r47, r16               ; cells a chunk
+        div  r22, r0, r18
+        mul  r23, r22, r18
+        sub  r25, r0, r23
+        sub  r26, r14, r23
+        lt   r16, r18, r26
+        jz   r16, sqnx_1
+        mov  r26, r18
+sqnx_1: addi r16, r17, 84
+        ldx.32 r16, r47, r16
+        li   r17, 16
+        shl  r16, r16, r17
+        add  r16, r16, r50                 ; the directory
+        add  r22, r22, r22
+        ldx.16 r16, r16, r22
+        shl  r16, r16, r17
+        add  r28, r16, r50
+        li   r16, 3
+        shl  r25, r25, r16
+        shl  r26, r26, r16
+        li   r24, 32
+        li   r16, 1
+        eq   r16, r31, r16
+        jnz  r16, sqnx_t
+        jnz  r31, sqnx_n
+sqnx_r: ldx.64 r17, r28, r25
+        fle  r16, r19, r17
+        fle  r27, r17, r20
+        and  r16, r16, r27
+        jnz  r16, sqnx_h
+        addi r25, r25, 8
+        lt   r16, r25, r26
+        jnz  r16, sqnx_r
+        add  r0, r23, r18
+        jmp  sqnx_c
+sqnx_n: ldx.64 r17, r28, r25
+        flt  r16, r17, r19
+        flt  r27, r20, r17
+        or   r16, r16, r27
+        jz   r16, sqnx_h
+        addi r25, r25, 8
+        lt   r16, r25, r26
+        jnz  r16, sqnx_n
+        add  r0, r23, r18
+        jmp  sqnx_c
+sqnx_t: ldx.64 r17, r28, r25
+        shr  r16, r17, r24
+        eq   r16, r16, r19
+        jnz  r16, sqnx_h
+        addi r25, r25, 8
+        lt   r16, r25, r26
+        jnz  r16, sqnx_t
+        add  r0, r23, r18
+        jmp  sqnx_c
+sqnx_h: li   r16, 3
+        shr  r25, r25, r16
+        add  r0, r23, r25
+        call sqothers
+        jnz  r1, sqsc_q
+        addi r0, r0, 1
+        jmp  sqnx_c
+sqnx_e: mov  r0, r14
+        ret
+
+; sqprev: the last row from r10 down that is in every range of jl's record r8, or -1. As sqnext, the other way; r26 is
+; not used.
+sqprev: addi r16, r8, 40
+        ldx.64 r29, r52, r16
+        addi r16, r8, 48
+        ldx.64 r30, r52, r16
+        li   r16, 5
+        shl  r30, r30, r16
+        ldx.64 r47, r52, r9
+        mov  r0, r10
+sqpv_c: li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqpv_e
+        ld.64 r17, r29, 0
+        ld.64 r31, r29, 8
+        ld.64 r19, r29, 16
+        ld.64 r20, r29, 24
+        addi r16, r17, 100
+        ldx.32 r18, r47, r16               ; cells a chunk
+        div  r22, r0, r18
+        mul  r23, r22, r18
+        sub  r25, r0, r23
+        addi r16, r17, 84
+        ldx.32 r16, r47, r16
+        li   r17, 16
+        shl  r16, r16, r17
+        add  r16, r16, r50                 ; the directory
+        add  r22, r22, r22
+        ldx.16 r16, r16, r22
+        shl  r16, r16, r17
+        add  r28, r16, r50
+        li   r16, 3
+        shl  r25, r25, r16
+        li   r24, 0
+        jnz  r31, sqpv_n                   ; (the first range is ORDER BY's: a number's)
+sqpv_r: ldx.64 r17, r28, r25
+        fle  r16, r19, r17
+        fle  r27, r17, r20
+        and  r16, r16, r27
+        jnz  r16, sqpv_h
+        addi r25, r25, -8
+        lt   r16, r25, r24
+        jz   r16, sqpv_r
+        addi r0, r23, -1
+        jmp  sqpv_c
+sqpv_n: ldx.64 r17, r28, r25
+        flt  r16, r17, r19
+        flt  r27, r20, r17
+        or   r16, r16, r27
+        jz   r16, sqpv_h
+        addi r25, r25, -8
+        lt   r16, r25, r24
+        jz   r16, sqpv_n
+        addi r0, r23, -1
+        jmp  sqpv_c
+sqpv_h: li   r16, 3
+        shr  r25, r25, r16
+        add  r0, r23, r25
+        call sqothers
+        jnz  r1, sqsc_q
+        addi r0, r0, -1
+        jmp  sqpv_c
+sqpv_e: li   r0, -1
+        ret
+
+; sqothers: r1 1 when the row r0 is in the ranges after the first; r0 stays. Uses r2, r16-r22, r24, r27.
+sqothers: li r1, 1
+        li   r27, 32
+sqot_l: lt   r16, r27, r30
+        jz   r16, sqsc_q
+        mov  r24, r0
+        ldx.64 r1, r29, r27
+        mov  r2, r0
+        call cellr
+        ldx.64 r17, r0, r1
+        mov  r0, r24
+        addi r16, r27, 16
+        ldx.64 r19, r29, r16
+        addi r16, r27, 24
+        ldx.64 r20, r29, r16
+        addi r16, r27, 8
+        ldx.64 r16, r29, r16
+        addi r27, r27, 32
+        jnz  r16, sqot_t
+        fle  r16, r19, r17
+        fle  r18, r17, r20
+        and  r1, r16, r18
+        jnz  r1, sqot_l
+        ret
+sqot_t: li   r16, 32
+        shr  r16, r17, r16
+        eq   r1, r16, r19
+        jnz  r1, sqot_l
+        ret
+
+; sqbyid: the row of jl's table whose number is the side's: r0 it, or -1 (the index must say). Looked at: the row the
+; number less one, and the one as far before the last as the numbers are apart. r24 the number, r25 the column's base,
+; r26 the rows. Uses r0-r7, r16-r26.
+sqbyid: addi r16, r8, 40
+        ldx.64 r1, r52, r16
+        li   r2, 0
+        call sideval
+        li   r16, 1
+        ne   r16, r0, r16
+        jnz  r16, sqid_n
+        mov  r24, r1
+        ldx.64 r47, r52, r9
+        addi r16, r8, 48
+        ldx.64 r17, r52, r16
+        li   r16, 24
+        ldx.8 r1, r17, r16
+        and  r1, r1, r38
+        call colbase
+        mov  r25, r0
+        addi r16, r9, 32
+        ldx.64 r26, r52, r16
+        jz   r26, sqid_n
+        ldc  r23, 0x3FF0000000000000
+        fsub r23, r24, r23
+        call sqid_at
+        jnz  r0, sqid_y
+        mov  r1, r25
+        addi r2, r26, -1
+        call cellr
+        ldx.64 r17, r0, r1
+        fsub r17, r17, r24
+        addi r16, r26, -1
+        i2f  r16, r16
+        fsub r23, r16, r17
+        call sqid_at
+        jnz  r0, sqid_y
+sqid_n: li   r0, -1
+        ret
+sqid_y: mov  r0, r23
+        ret
+; sqid_at: r0 1 when the row r23 (a double; whole afterwards) is there and holds r24. Uses r1, r2, r16-r22.
+sqid_at: li  r0, 0
+        li   r16, 0
+        fle  r16, r16, r23
+        jz   r16, sqsc_q
+        i2f  r16, r26
+        flt  r16, r23, r16
+        jz   r16, sqsc_q
+        f2i  r23, r23
+        mov  r1, r25
+        mov  r2, r23
+        call cellr
+        ldx.64 r16, r0, r1
+        feq  r0, r16, r24
+        ret
+
+; sqtop: ORDER BY's first term, when it is a number column of the only table and LIMIT keeps a few: its range, made the
+; first, or a new one, open at both ends until the few are known. No groups, no DISTINCT. r8 the ranges, r9 the
+; column's base, r10 S+488.
+sqtop:  ld.64 r16, r52, 296
+        jz   r16, sqsc_q
+        ld.64 r16, r52, 448
+        jz   r16, sqsc_q
+        ld.64 r16, r52, 192
+        li   r17, 1
+        ne   r16, r16, r17
+        jnz  r16, sqsc_q
+        ld.64 r16, r52, 352
+        ld.64 r17, r52, 320
+        or   r16, r16, r17
+        ld.64 r17, r52, 1032
+        or   r16, r16, r17
+        jnz  r16, sqsc_q
+        ldc  r16, 16896
+        ldx.64 r1, r52, r16
+        ldx.32 r16, r53, r1
+        li   r17, @oc_coln
+        ne   r16, r16, r17
+        jnz  r16, sqsc_q
+        addi r16, r1, 32
+        ldx.32 r16, r53, r16
+        li   r17, @oc_end
+        ne   r16, r16, r17
+        jnz  r16, sqsc_q
+        ld.64 r0, r52, 1064
+        jnz  r0, sqtp_s
+        li   r1, 160
+        call sqmem
+        st.64 r52, r0, 1064
+sqtp_s: save r8, r10
+        mov  r8, r0
+        ldc  r16, 16896
+        ldx.64 r16, r52, r16
+        addi r16, r16, 16
+        ldx.64 r9, r53, r16
+        li   r10, 2
+        ld.64 r47, r52, 2048
+        ld.64 r16, r52, 2080
+        jz   r16, sqtp_f
+        mov  r1, r9                        ; which end of the table has the better row
+        addi r2, r16, -1
+        call cellr
+        ldx.64 r3, r0, r1
+        mov  r1, r9
+        li   r2, 0
+        call cellr
+        ldx.64 r4, r0, r1
+        ldc  r16, 16912
+        ldx.64 r16, r52, r16
+        li   r17, 1
+        and  r16, r16, r17
+        flt  r17, r4, r3
+        jnz  r16, sqtp_b
+        flt  r17, r3, r4
+sqtp_b: add  r10, r10, r17
+sqtp_f: st.64 r52, r10, 488
+        ld.64 r16, r52, 1072
+        li   r17, 5
+        shl  r16, r16, r17
+        li   r18, 0
+sqtp_x: lt   r17, r18, r16                 ; WHERE has a range of it
+        jz   r17, sqtp_y
+        ldx.64 r17, r8, r18
+        eq   r17, r17, r9
+        addi r19, r18, 8
+        ldx.64 r19, r8, r19
+        li   r20, 0
+        eq   r19, r19, r20
+        and  r17, r17, r19
+        jnz  r17, sqtp_z
+        addi r18, r18, 32
+        jmp  sqtp_x
+sqtp_z: li   r17, 0                        ; the two change places
+sqtp_c: ldx.64 r19, r8, r17
+        ldx.64 r20, r8, r18
+        stx.64 r8, r20, r17
+        stx.64 r8, r19, r18
+        addi r17, r17, 8
+        addi r18, r18, 8
+        li   r16, 32
+        lt   r16, r17, r16
+        jnz  r16, sqtp_c
+        ret
+sqtp_y: ld.64 r16, r52, 1072               ; the others one place on
+        addi r17, r16, 1
+        st.64 r52, r17, 1072
+        li   r17, 5
+        shl  r16, r16, r17
+sqtp_l: jz   r16, sqtp_w
+        addi r16, r16, -8
+        ldx.64 r18, r8, r16
+        addi r17, r16, 32
+        stx.64 r8, r18, r17
+        jmp  sqtp_l
+sqtp_w: st.64 r8, r9, 0
+        li   r16, 2
+        st.64 r8, r16, 8
+        ldc  r16, 0xFFF0000000000000
+        st.64 r8, r16, 16
+        ldc  r16, 0x7FF0000000000000
+        st.64 r8, r16, 24
+        ret
+
+; sqtight: the wanted rows are sorted: the last one's first key is an end of sqtop's range, unless it is a NULL. Uses
+; r0-r2, r16-r18.
+sqtight: ld.64 r16, r52, 488
+        jz   r16, sqsc_q
+        ld.64 r2, r52, 448
+        addi r2, r2, -1
+        call sosat
+        ldx.64 r1, r0, r1
+        feq  r16, r1, r1
+        jz   r16, sqsc_q
+        ld.64 r17, r52, 1064
+        ldc  r16, 16912
+        ldx.64 r16, r52, r16
+        li   r18, 1
+        and  r16, r16, r18                 ; DESC: no less than it; else no more
+        jnz  r16, sqtg_d
+        ld.64 r16, r17, 24
+        flt  r16, r1, r16
+        jz   r16, sqsc_q
+        st.64 r17, r1, 24
+        ret
+sqtg_d:
+        ld.64 r16, r17, 16
+        flt  r16, r16, r1
+        jz   r16, sqsc_q
+        st.64 r17, r1, 16
+        ret
+
+; sqwalk: the rows of all the tables (jl from the first one). COUNT(*) alone over one table without a condition: one
+; row is looked at, and its counts become the table's rows. r8 the rows, r9 the aggregate, r10 how many are left.
+sqwalk: ld.64 r16, r52, 192
+        li   r17, 1
+        ne   r16, r16, r17
+        ld.64 r17, r52, 288
+        or   r16, r16, r17
+        ld.64 r17, r52, 1032
+        or   r16, r16, r17
+        ld.64 r17, r52, 1048
+        or   r16, r16, r17
+        ld.64 r17, r52, 1064
+        ld.64 r18, r52, 1056
+        or   r17, r17, r18
+        or   r16, r16, r17
+        jnz  r16, sqwk_j
+        ld.64 r17, r52, 96
+        jz   r17, sqwk_j
+        li   r18, 7168
+sqwk_a: ldx.64 r16, r52, r18
+        jnz  r16, sqwk_j
+        addi r18, r18, 40
+        addi r17, r17, -1
+        jnz  r17, sqwk_a
+        ld.64 r16, r52, 2080
+        jz   r16, sqwk_j
+        save r8, r10
+        mov  r8, r16
+        li   r16, 1
+        st.64 r52, r16, 2080
+        li   r1, 0
+        call jl
+        st.64 r52, r8, 2080
+        ld.64 r1, r52, 480
+        li   r2, 0
+        call rsat
+        stx.64 r0, r8, r1
+        li   r9, 7168
+        ld.64 r10, r52, 96
+sqwk_c: addi r16, r9, 32
+        ldx.64 r16, r52, r16
+        add  r16, r16, r1
+        stx.64 r0, r8, r16
+        addi r9, r9, 40
+        addi r10, r10, -1
+        jnz  r10, sqwk_c
+        ret
+sqwk_j: li   r1, 0
+        tail jl

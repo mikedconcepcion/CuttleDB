@@ -204,6 +204,23 @@ async function runTransportSuite(label, makeDb) {
         assert.equal(await db.count(h2, t2), 5);
     });
 
+    await test("numbers keep their fractions", async () => {
+        const h2 = await db.open();
+        const t2 = await db.create(h2, "t", [["v", 1], ["n", 0], ["name", 2]]);
+        await db.insertBatch(h2, t2, [[2.75, 1, "a"], [2.25, 3000000000, "b"], [2, 3, "c"]]);
+        assert.deepEqual(await db.get(h2, t2, 1), ["2.25", "3000000000", "b"]);
+        assert.equal(await db.sum(h2, t2, 0), 7);
+        assert.equal(await db.fcountGt(h2, t2, 0, 2.5), 1);
+        assert.equal(await db.updateWhere(h2, t2, 0, 9.99, 0, 2 /*EQ*/, 2.25), 1);
+        assert.equal((await db.get(h2, t2, 1))[0], "9.99");
+        const g = await db.groupBy(h2, t2, 2, { agg: "sum", aggCol: 0, having: [0 /*GT*/, 2.5] });
+        assert.deepEqual(g.map(x => x.key).sort(), ["a", "b"]);
+        assert.equal(await db.deleteWhere(h2, t2, 0, 1 /*LT*/, 2.5), 1);
+        await assert.rejects(() => db.insert(h2, t2, ["abc", 1, "x"]), /bad number/);
+        assert.equal(await db.count(h2, t2), 2);
+        await db.closeHandle(h2);
+    });
+
     await test("DELETE WHERE bulk", async () => {
         const h2 = await db.open();
         const t2 = await db.create(h2, "t", [["v", 0]]);

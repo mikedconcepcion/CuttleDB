@@ -1,0 +1,146 @@
+; ---- GROUPBY's worker VMs count a chunk of rows an instruction ----------------------------------------
+; v_gvw: v_gbw (gpar.tasm) with its row loop replaced by vgroup.f64, a chunk of rows an instruction, as gvec.tasm
+; does for the line's own scan. Reached from hbatch.tasm's v_hsrw in the place of v_gbw (the jump's target is all
+; that changed there); v_gbw stays in the image, in its place, and is no longer reached. The run, the parts and the
+; refusals are v_gbw's (the note at the head of gpar.tasm). What a worker must refuse is tested a chunk before it
+; is counted:
+; - under MIN or MAX, no NaN: the chunk's least and greatest by IEEE 754's total order (vmin.f64, vmax.f64), where
+;   a NaN of either sign is past every number, so one of the two is a NaN when any value is;
+; - under SUM or AVG, each value within the bound (the chunk's least and greatest again) and a whole number, by a
+;   loop that reads the values and nothing else and jumps on none of them;
+; - a key that is not a whole number stops the instruction: fewer rows taken than given.
+; Registers: r9 the rows, r10 the op, r11 and r13 the columns' bases, r12 the part's end, r59 its chunk, r8 its row,
+; r63 the part, r55 the chunk's rows, r33 the bound's bits, r60 the table's bytes, r61 the rounding constant; and
+; the instruction's own, kept as it reads them: r28 the table, r29 0, r30 the slots, r31 the groups; r16 the key
+; chunk, r17 0, r18 the value chunk, r19 0; r24 the rows, r25 its op, r26 the least key, r27 the first row. r21 is
+; the value chunk again, for the loop. No number is ever put in r16, r21 or r28: the compiler keeps their objects'
+; bounds for the loops, and a number there sends the run to its slower copy of the engine.
+v_gvw:
+        host 4136                          ; GWORK
+        jz   r0, bad
+        li   r62, 0
+        mov  r60, r2
+        mov  r13, r3
+        mov  r11, r4
+        mov  r10, r5
+        mov  r26, r6
+        mov  r30, r7
+        li   r2, 0
+        call handle
+        jz   r0, bad
+        add  r47, r60, r50
+        ld.32 r9, r47, 4                   ; rows
+        jz   r9, bad
+        li   r34, 4
+        li   r35, 3
+        li   r37, 16
+        ldc  r36, 0x7FFFFFFFFFFFFFFF
+        li   r20, 1
+        eq   r32, r10, r20
+        eq   r22, r10, r34
+        or   r32, r32, r22                 ; SUM or AVG
+        mov  r25, r10                      ; the instruction's op: AVG adds, as SUM does
+        jz   r22, gx_op
+        li   r25, 1
+gx_op:  ldc  r20, 9007199254740992
+        div  r20, r20, r9
+        i2f  r33, r20                      ; 2^53 / rows: a value's greatest magnitude under SUM
+        ldc  r61, 0x4338000000000000       ; 1.5 * 2^52 (gx_v)
+        addi r20, r13, 100
+        ldx.32 r56, r47, r20               ; cells a chunk
+        addi r20, r13, 84
+        ldx.32 r57, r47, r20
+        shl  r57, r57, r37
+        add  r57, r57, r50                 ; the key column's directory
+        mov  r58, r57
+        jz   r10, gx_c0
+        addi r20, r11, 84
+        ldx.32 r58, r47, r20
+        shl  r58, r58, r37
+        add  r58, r58, r50
+gx_c0:  li   r20, 20
+        mul  r60, r30, r20
+        ldc  r20, 912                      ; the table at least what the engine's widest access through r28 asks
+        lt   r22, r60, r20
+        jz   r22, gx_pt
+        mov  r60, r20
+gx_pt:  host 4137                          ; GNEXT
+        li   r20, 0
+        lt   r22, r0, r20
+        jnz  r22, gx_end
+        mov  r63, r0
+        mov  r59, r1
+        mov  r12, r2
+        mul  r8, r59, r56                  ; the part's first row
+        mov  r1, r60
+        call galloc
+        jz   r0, gx_ref
+        mov  r28, r0
+        li   r29, 0
+        li   r31, 0
+        li   r17, 0
+        li   r19, 0
+gx_ch:  lt   r22, r59, r12
+        jz   r22, gx_put
+        lt   r22, r8, r9
+        jz   r22, gx_put
+        add  r22, r59, r59
+        ldx.16 r23, r57, r22
+        shl  r23, r23, r37
+        add  r16, r23, r50                 ; the key chunk
+        ldx.16 r23, r58, r22
+        shl  r23, r23, r37
+        add  r21, r23, r50                 ; the value chunk
+        mov  r18, r21
+        sub  r55, r9, r8
+        lt   r22, r56, r55
+        jz   r22, gx_c1
+        mov  r55, r56
+gx_c1:  jz   r10, gx_go                    ; COUNT reads no value
+        vmin.f64 r22, r18, r55             ; the chunk's least and greatest in total order: a NaN of either sign,
+        vmax.f64 r23, r18, r55             ; an infinity or a value past the bound is one of the two
+        jnz  r32, gx_sm
+        feq  r22, r22, r22                 ; MIN, MAX: a NaN refuses the part
+        feq  r23, r23, r23
+        and  r22, r22, r23
+        jz   r22, gx_ref
+        jmp  gx_go
+gx_sm:  and  r22, r22, r36                 ; SUM, AVG: every value within the bound,
+        and  r23, r23, r36
+        lt   r22, r33, r22
+        lt   r23, r33, r23
+        or   r22, r22, r23
+        jnz  r22, gx_ref
+        shl  r20, r55, r35                 ; and a whole number: v + 1.5 * 2^52 is rounded to one, and less it is
+        li   r14, 0                        ; v again only when v is one (a -0 comes back +0; past 2^51 a whole
+        li   r22, 0                        ; number may not come back, and is refused with no harm)
+gx_v:   ldx.64 r24, r21, r14               ; (the chunk has a row: the loop's test is at its end)
+        fadd r27, r24, r61
+        fsub r27, r27, r61
+        xor  r27, r27, r24
+        or   r22, r22, r27
+        addi r14, r14, 8
+        lt   r23, r14, r20
+        jnz  r23, gx_v
+        jz   r22, gx_go
+        jmp  gx_ref
+gx_go:  mov  r24, r55
+        mov  r27, r8
+        vgroup.f64 r28, r16, r24
+        ne   r22, r24, r55                 ; a key that is not a whole number stopped it
+        jnz  r22, gx_ref
+        add  r8, r8, r55
+        addi r59, r59, 1
+        jmp  gx_ch
+gx_put: mov  r1, r63
+        mov  r2, r28
+        mov  r3, r31
+        host 4138                          ; GPUT
+        jmp  gx_pt
+gx_ref: mov  r1, r63                       ; the part not to be counted apart: the run ends, the line scans alone
+        li   r2, 0
+        li   r3, -1
+        host 4138
+gx_end: li   r1, 0
+        call ok_int
+        jmp  finish

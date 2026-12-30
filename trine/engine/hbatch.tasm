@@ -1,0 +1,501 @@
+; ---- HNSW: INDEX in batches ---------------------------------------------------------
+; hbat: nodes r1 .. r1 + r2 - 1 (r2 >= 2, the graph not empty) inserted as one batch, as the oracle's
+; oracle_batch_build: each node's record in row order (hins1); each node's searches against the graph as it stood
+; before the batch, from the batch's entry point and top level (hsrch, the candidates kept in the batch's store at
+; +288, its directory, and +296, per node j at j x 18 + level: cursor << 32 | count, and at j x 18 + 17 its first
+; level); each node's neighbours chosen and linked in row order (hlink). Step 2 runs on the host's workers when it
+; takes the batch (HBATCH, stage 2: the scratch's +320 then 1, and hlink takes the chosen from the host:
+; and the prunes' kept lists, which the workers replayed by the list they change). r0 0,
+; or -1 when the handle or the engine's memory is out. Uses r8-r11 (saved), r0-r7, r16-r37.
+hbat:   save r8, r11
+        mov  r8, r1
+        mov  r9, r2
+        ld.32 r16, r59, 32
+        st.64 r58, r16, 304                ; the batch's entry point
+        ld.32 r16, r59, 36
+        st.64 r58, r16, 312                ; and top level
+        li   r10, 0
+hbt_1:   lt   r16, r10, r9
+        jz   r16, hbt_2s
+        add  r1, r8, r10
+        call hins1
+        jnz  r0, hbt_no
+        addi r10, r10, 1
+        jmp  hbt_1
+hbt_2s:  mov  r1, r8
+        mov  r2, r9
+        sub  r3, r47, r50
+        li   r16, 16
+        shr  r3, r3, r16                   ; the table's slab
+        mov  r4, r60                       ; the column's base
+        sub  r5, r59, r50
+        shr  r5, r5, r16                   ; the root's slab (the column has it only after the build)
+        host 4126                          ; HBATCH: 1 when the host's workers searched
+        st.64 r58, r0, 320
+        jnz  r0, hbt_3s
+        li   r10, 0
+        li   r11, 0                        ; the store's cursor
+hbt_2:   lt   r16, r10, r9
+        jz   r16, hbt_3s
+        add  r1, r8, r10
+        mov  r2, r10
+        mov  r3, r11
+        call hsrch
+        mov  r11, r0
+        addi r10, r10, 1
+        jmp  hbt_2
+hbt_3s:  li   r10, 0
+hbt_3:   lt   r16, r10, r9
+        jz   r16, hbt_ok
+        add  r1, r8, r10
+        mov  r2, r10
+        call hlink
+        jnz  r0, hbt_no
+        addi r10, r10, 1
+        jmp  hbt_3
+hbt_ok:  li   r0, 0
+        st.64 r58, r0, 320
+        ret
+hbt_no:  li   r0, 0
+        st.64 r58, r0, 320
+        li   r0, -1
+        ret
+
+; v_hsrw: the host's internal line "\0HSR" on a batch's worker (stage 2): the batch's handle lent
+; read-only, its graph made current, then the nodes the host gives (HNEXT) searched, each level's candidates handed
+; to the host (hsrch with the scratch's +320 2). In phase B the groups the host gives (HGROUP) are
+; replayed instead (hpsim). +OK 0, or -ERR bad when the line is not a worker's or the engine's memory ran out. Uses
+; r8-r15 as a verb does.
+v_hsrw: host 4127                          ; HWORK: r1 the handle, r2 the table's slab, r3 the column's base, r4
+        jz   r0, v_knw                     ; the root's slab, r5 the phase (0 A, 1 B). 0: no such batch runs, and
+                                           ; the line is a group-by's worker or nobody's (gpar.tasm)
+        mov  r8, r2
+        mov  r9, r3
+        mov  r10, r4
+        mov  r11, r5
+        li   r2, 0
+        call handle
+        jz   r0, bad
+        mov  r1, r8
+        call slab
+        mov  r47, r0
+        call hctx
+        jz   r0, bad
+        mov  r1, r9
+        mov  r2, r10
+        call hset
+        li   r16, 2
+        st.64 r58, r16, 320
+        ld.32 r16, r59, 32
+        st.64 r58, r16, 304                ; the batch's entry point: the root's until its links
+        ld.32 r16, r59, 36
+        st.64 r58, r16, 312
+        jnz  r11, hw_pl
+hw_lp:  host 4128                          ; HNEXT: r0 the node's index in the batch (-1 none left), r1 the node
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, hw_end
+        mov  r2, r0
+        li   r3, 0
+        call hsrch
+        ld.64 r16, r58, 104
+        jnz  r16, bad
+        jmp  hw_lp
+hw_pl:  ld.64 r1, r58, 80                  ; Q1: the group's nodes, u32
+        host 4131                          ; HGROUP: r0 the group (-1 none left), r1 its node, r2 its level, r3 how
+        li   r16, 0                        ; many nodes link to it
+        lt   r17, r0, r16
+        jnz  r17, hw_end
+        mov  r4, r3
+        mov  r3, r2
+        mov  r2, r1
+        mov  r1, r0
+        call hpsim
+        ld.64 r16, r58, 104
+        jnz  r16, bad
+        jmp  hw_pl
+hw_end: li   r1, 0
+        call ok_int
+        jmp  finish
+
+; hpsim: phase B of group r1: node r2's list at level r3, which the r4 nodes at Q1 (u32, in row order)
+; link to. Its list is copied to LB and their appends replayed on the copy as hlink makes them (happ when its count
+; is under the capacity, else hprune); each prune's kept list is handed to the host (HPPUT) with the node that caused
+; it. A list over its capacity (hlist then reads past it) is handed back as -1: the host's prunes off for the batch.
+; No list at that level (no block, or a block below it): nothing, as hcount reads 0 there. Uses r8-r15 (saved),
+; r0-r7, r16-r37.
+hpsim:  save r8, r15
+        mov  r8, r1                        ; the group
+        mov  r9, r2                        ; n
+        mov  r10, r3                       ; the level
+        mov  r11, r4                       ; how many link to it
+        ld.64 r12, r58, 40                 ; the capacity: M_max0 at level 0
+        jz   r10, hps_l
+        ld.64 r12, r58, 32                 ; M above
+        mov  r1, r9
+        call hrec
+        addi r16, r1, 8
+        ldx.32 r1, r0, r16
+        jz   r1, hps_ok
+        call hbref
+        ldx.32 r18, r0, r1                 ; its block's L
+        lt   r16, r18, r10
+        jnz  r16, hps_ok
+hps_l:   mov  r1, r9
+        mov  r2, r10
+        call hlist                         ; LB: its list; r0 its count
+        mov  r13, r0
+        lt   r16, r12, r13
+        jnz  r16, hps_un
+        li   r14, 0
+hps_lp:  lt   r16, r14, r11
+        jz   r16, hps_ok
+        ld.64 r16, r58, 80
+        li   r17, 2
+        shl  r17, r14, r17
+        ldx.32 r15, r16, r17               ; the node linking
+        lt   r16, r13, r12
+        jz   r16, hps_pr
+        li   r16, 0
+        lt   r17, r13, r16
+        jnz  r17, hps_c                     ; a negative count: happ writes none
+        ld.64 r16, r58, 208
+        li   r17, 2
+        shl  r17, r13, r17
+        stx.32 r16, r15, r17
+hps_c:   addi r13, r13, 1
+        jmp  hps_nx
+hps_pr:  mov  r1, r15
+        call hrec
+        addi r16, r1, 4
+        ldx.32 r16, r0, r16
+        st.64 r58, r16, 88                 ; its norm, which the prune reads
+        mov  r1, r9
+        mov  r2, r10
+        mov  r3, r13
+        mov  r4, r15
+        call hpcore
+        mov  r13, r0                       ; the count after it
+        mov  r1, r8
+        mov  r2, r15
+        ld.64 r3, r58, 208
+        mov  r4, r13
+        host 4132                          ; HPPUT: group r1's prune by node r2, its r4 kept at r3
+hps_nx:  addi r14, r14, 1
+        jmp  hps_lp
+hps_un:  mov  r1, r8
+        li   r2, 0
+        li   r3, 0
+        li   r4, -1
+        host 4132
+hps_ok:  li   r0, 0
+        ret
+
+; hins1: hins's first part for node r1: its level drawn, its record made (level, norm, count 0, level-0 list -1, a
+; block when its level is 1 or more). r0 0, or -1 when the handle is full. Uses r8-r15 (saved), r0-r7, r16-r37.
+hins1:  save r8, r15
+        mov  r8, r1
+        ld.64 r1, r59, 40
+        ld.32 r2, r59, 4
+        call n_hlevel                      ; 0.9.0's sample_level, the state advanced (flog.tasm)
+        st.64 r59, r1, 40
+        mov  r9, r0                        ; its level
+        mov  r1, r8
+        call hrec
+        mov  r10, r0
+        mov  r11, r1
+        stx.8 r10, r9, r11
+        li   r12, 0                        ; its norm: 0 without a row
+        ld.64 r16, r58, 24
+        lt   r17, r8, r16
+        jz   r17, h1_n
+        mov  r1, r8
+        ld.64 r2, r58, 80
+        call hrowto
+        ld.64 r1, r58, 80
+        call hnorm
+        mov  r12, r0
+h1_n:   st.64 r58, r12, 88
+        addi r16, r11, 4
+        stx.32 r10, r12, r16
+        addi r16, r11, 2
+        li   r17, 0
+        stx.8 r10, r17, r16                ; count 0
+        mov  r30, r10
+        addi r31, r11, 12
+        ld.64 r32, r58, 256
+        li   r33, 0
+        ld.64 r34, r58, 40
+        li   r16, 2
+        shl  r34, r34, r16
+        copy r30, r32, r34                 ; its level-0 list -1
+        li   r16, 1
+        lt   r17, r9, r16
+        jnz  r17, h1_ok
+        addi r16, r11, 8
+        ldx.32 r17, r10, r16
+        jnz  r17, h1_ok                    ; a block there is kept (0.9.0's grow_higher)
+        mov  r1, r9
+        call hbnew
+        jz   r0, h1_no
+        mov  r1, r8
+        mov  r14, r0
+        call hrec
+        addi r16, r1, 8
+        stx.32 r0, r14, r16
+h1_ok:  li   r0, 0
+        ret
+h1_no:  li   r0, -1
+        ret
+
+; hsrch: node r1's searches (batch index r2), against the graph as it stood before the batch: the greedy descent
+; from the batch's top level to its level + 1, then at each level from min(its level, top) down an ef_construction
+; search, qsorted, the best the next level's entry; each level's candidates copied to the batch's store from cursor
+; r3. r0 the cursor after them. On a worker (the scratch's +320 2) each level's neighbours are chosen (hheur, as
+; hlink would) and go to the host (HPUT) instead. Uses r8-r15 (saved), r0-r7, r16-r37; Q1 and +88 (its vector and
+; norm).
+hsrch:  save r8, r15
+        mov  r8, r1
+        li   r16, 18
+        mul  r10, r2, r16                  ; its entries in the store's directory: from j x 18
+        mov  r11, r3
+        ld.64 r16, r58, 24
+        lt   r17, r8, r16
+        jz   r17, hr_q
+        mov  r1, r8
+        ld.64 r2, r58, 80
+        call hrowto                        ; Q1: its vector
+hr_q:   mov  r1, r8
+        call hrec
+        ldx.8 r9, r0, r1                   ; its level
+        addi r16, r1, 4
+        ldx.32 r16, r0, r16
+        st.64 r58, r16, 88                 ; its norm
+        ld.64 r13, r58, 304                ; the batch's entry point
+        ld.64 r14, r58, 312                ; and top level
+hr_gl:  lt   r16, r9, r14
+        jz   r16, hr_l
+        mov  r1, r14
+        mov  r2, r13
+        call hgreedy
+        mov  r13, r0
+        addi r14, r14, -1
+        jmp  hr_gl
+hr_l:   ld.64 r14, r58, 312
+        lt   r16, r9, r14
+        jz   r16, hr_s
+        mov  r14, r9                       ; its first level: min(its level, top)
+hr_s:   ld.64 r16, r58, 320
+        jnz  r16, hr_ll                    ; a worker: the host keeps it
+        ld.64 r1, r58, 296
+        addi r2, r10, 17
+        call hel
+        stx.64 r0, r14, r1
+hr_ll:  li   r16, 0
+        lt   r17, r14, r16
+        jnz  r17, hr_e
+        mov  r1, r14
+        mov  r2, r13
+        ld.64 r3, r58, 48
+        call hsef
+        mov  r15, r0                       ; its candidates at this level
+        ld.64 r16, r58, 320
+        jnz  r16, hr_w
+        ld.64 r1, r58, 296
+        add  r2, r10, r14
+        call hel
+        li   r16, 32
+        shl  r17, r11, r16
+        or   r17, r17, r15
+        stx.64 r0, r17, r1                 ; cursor << 32 | count
+hr_w:   jz   r15, hr_p
+        ld.64 r1, r58, 192
+        mov  r2, r15
+        call hqs
+        ld.64 r16, r58, 192
+        ld.64 r16, r16, 0
+        ld.64 r13, r16, 0
+        ldc  r17, 0x7FFFFFFF
+        and  r13, r13, r17                 ; the next level's entry: the best
+hr_p:   ld.64 r16, r58, 320
+        jz   r16, hr_c0
+        li   r1, 0
+        jz   r15, hr_put
+        ld.64 r3, r58, 40                  ; phase A: its neighbours chosen here, as hlink would
+        jz   r14, hr_mu                    ; (M_max0 at level 0, else M)
+        ld.64 r3, r58, 32
+hr_mu:  ld.64 r1, r58, 192
+        mov  r2, r15
+        call hheur
+        mov  r15, r0
+        ld.64 r1, r58, 192
+        ld.64 r1, r1, 0                    ; CA's first chunk: ef_construction <= 2,000
+hr_put: mov  r2, r15
+        li   r16, 18
+        div  r3, r10, r16
+        mov  r4, r14
+        host 4129                          ; HPUT: r2 candidates at r1, node r3, level r4
+        jmp  hr_nl
+hr_c0:  jz   r15, hr_nl
+        li   r12, 0
+hr_cp:  lt   r16, r12, r15
+        jz   r16, hr_cd
+        ld.64 r1, r58, 192
+        mov  r2, r12
+        call hel
+        ldx.64 r21, r0, r1
+        ld.64 r1, r58, 288
+        add  r2, r11, r12
+        call hel
+        stx.64 r0, r21, r1
+        addi r12, r12, 1
+        jmp  hr_cp
+hr_cd:  add  r11, r11, r15
+hr_nl:  addi r14, r14, -1
+        jmp  hr_ll
+hr_e:   mov  r0, r11
+        ret
+
+; hlink: node r1's links (batch index r2), as hins makes them: at each level its search covered, its candidates
+; copied back to CA, M (M_max0 at level 0) chosen (hheur) and linked both ways, a full list pruned; then the entry
+; point and top level when it rose above them, and the count. When the host's workers searched (the scratch's +320
+; 1) the chosen come from the host (HTAKE), and each prune's kept list too (HPTAKE; hprune when the host has none).
+; r0 0, or -1 when the engine's memory ran out. Uses r8-r15 (saved), r0-r7, r16-r37.
+hlink:  save r8, r15
+        mov  r8, r1
+        li   r16, 18
+        mul  r13, r2, r16
+        mov  r1, r8
+        call hrec
+        ldx.8 r9, r0, r1                   ; its level
+        addi r16, r1, 4
+        ldx.32 r16, r0, r16
+        st.64 r58, r16, 88                 ; its norm, which the prunes read
+        ld.64 r16, r58, 320
+        jz   r16, hl_fs
+        li   r1, 0
+        li   r16, 18
+        div  r2, r13, r16
+        li   r3, -1
+        host 4130                          ; HTAKE: r0 its first level
+        mov  r14, r0
+        jmp  hl_ll
+hl_fs:  ld.64 r1, r58, 296
+        addi r2, r13, 17
+        call hel
+        ldx.64 r14, r0, r1                 ; its first level
+hl_ll:  li   r16, 0
+        lt   r17, r14, r16
+        jnz  r17, hl_top
+        ld.64 r16, r58, 320
+        jz   r16, hl_sd
+        ld.64 r1, r58, 192
+        li   r2, 0
+        call hel                           ; CA's first chunk (made at its first use)
+        mov  r1, r0
+        li   r16, 18
+        div  r2, r13, r16
+        mov  r3, r14
+        host 4130                          ; HTAKE: r0 its candidates at this level, copied to r1
+        mov  r15, r0
+        jz   r15, hl_nl
+        jmp  hl_cd
+hl_sd:  ld.64 r1, r58, 296
+        add  r2, r13, r14
+        call hel
+        ldx.64 r16, r0, r1
+        ldc  r17, 0xFFFFFFFF
+        and  r15, r16, r17                 ; its candidates at this level
+        li   r17, 32
+        shr  r11, r16, r17                 ; their cursor
+        jz   r15, hl_nl
+        li   r12, 0
+hl_cp:  lt   r16, r12, r15
+        jz   r16, hl_cd
+        ld.64 r1, r58, 288
+        add  r2, r11, r12
+        call hel
+        ldx.64 r21, r0, r1
+        ld.64 r1, r58, 192
+        mov  r2, r12
+        call hel
+        stx.64 r0, r21, r1
+        addi r12, r12, 1
+        jmp  hl_cp
+hl_cd:  ld.64 r16, r58, 40
+        jz   r14, hl_mu
+        ld.64 r16, r58, 32
+hl_mu:  st.64 r58, r16, 272                ; M_use
+        ld.64 r17, r58, 320
+        jnz  r17, hl_s0                    ; the workers chose them (phase A)
+        ld.64 r1, r58, 192
+        mov  r2, r15
+        mov  r3, r16
+        call hheur
+        mov  r15, r0                       ; n_select
+hl_s0:  li   r12, 0
+hl_sl:  lt   r16, r12, r15
+        jz   r16, hl_nl
+        ld.64 r16, r58, 192
+        ld.64 r16, r16, 0                  ; CA's first chunk: i < M_use <= 126
+        li   r17, 3
+        shl  r17, r12, r17
+        ldx.64 r16, r16, r17
+        ldc  r17, 0x7FFFFFFF
+        and  r16, r16, r17
+        st.64 r58, r16, 280                ; the neighbour
+        mov  r1, r8
+        mov  r2, r14
+        mov  r3, r16
+        call happ
+        ld.64 r1, r58, 280
+        mov  r2, r14
+        call hcount
+        ld.64 r16, r58, 272
+        lt   r17, r0, r16
+        jz   r17, hl_pr
+        ld.64 r1, r58, 280
+        mov  r2, r14
+        mov  r3, r8
+        call happ
+        jmp  hl_sn
+hl_pr:  mov  r20, r0                       ; its count
+        ld.64 r16, r58, 320
+        jz   r16, hl_pp
+        ld.64 r1, r58, 280
+        mov  r2, r14
+        mov  r3, r8
+        ld.64 r4, r58, 208
+        host 4133                          ; HPTAKE: r0 the kept of n r1's prune at level r2 by node r3, copied to
+        li   r16, 0                        ; r4 (LB); -1 when the host has none
+        lt   r17, r0, r16
+        jnz  r17, hl_pp
+        mov  r4, r0
+        ld.64 r1, r58, 280
+        mov  r2, r14
+        ld.64 r3, r58, 208
+        call hrepl
+        jmp  hl_sn
+hl_pp:  ld.64 r1, r58, 280
+        mov  r2, r14
+        mov  r3, r20
+        mov  r4, r8
+        call hprune
+hl_sn:  addi r12, r12, 1
+        jmp  hl_sl
+hl_nl:  addi r14, r14, -1
+        jmp  hl_ll
+hl_top: ld.32 r16, r59, 36
+        lt   r17, r16, r9
+        jz   r17, hl_cnt
+        st.32 r59, r8, 32
+        st.32 r59, r9, 36
+hl_cnt: ld.32 r16, r59, 20
+        addi r16, r16, 1
+        st.32 r59, r16, 20
+        ld.64 r16, r58, 104
+        jnz  r16, hl_no
+        li   r0, 0
+        ret
+hl_no:  li   r0, -1
+        ret
