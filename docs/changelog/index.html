@@ -78,9 +78,6 @@
 <a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
 </nav>
 </header>
-<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
-releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
-documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
 
 <div class="frame">
 <nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/" aria-current="page">Changelog</a></li></ul></nav>
@@ -89,7 +86,7 @@ documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it fr
 
 <h1 id="changelog">Changelog</h1>
 <p>What changed in CuttleDB, by version. The versions follow <a href="https://semver.org/">Semantic Versioning</a>.</p>
-<h2 id="110---2026-12-29">[1.1.0] - 2026-12-29</h2>
+<h2 id="110---2026-12-31">[1.1.0] - 2026-12-31</h2>
 <p>A new engine, and a small SQL on top of it. The engine now runs on
 <a href="https://github.com/mikedconcepcion/Trine">Trine</a> 1.1.2, a sandboxed virtual machine with a compiler inside. The
 commands, the client libraries and 0.9.0's files work as before, apart from what is listed here. The last published
@@ -142,6 +139,8 @@ other tools win.</p>
 <p>Wrong answers:</p>
 <ul>
 <li>After <code>ROLLBACK</code> of a <code>DELETE</code>, searches missed the rows that came back.</li>
+<li>A <code>ROLLBACK</code> did not tell a table's subscribers of an <code>UPDATE</code> it took back, so whoever had read the row in between
+  kept a value that was no longer there.</li>
 <li><code>FINDC</code> could return wrong rows after an <code>UPDATE</code> of a column in its index, or after a <code>ROLLBACK</code>.</li>
 <li>Strings of 8,192 bytes and more were misread from a snapshot.</li>
 <li><code>GROUPBY ... ORDER</code> and text search put equal results in an order that depended on the C library. The order is now

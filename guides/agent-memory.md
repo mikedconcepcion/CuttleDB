@@ -1,7 +1,5 @@
 # Give an AI agent a memory
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 An agent's memory is a table: what was said, who said it, when, and a vector that stands for its meaning. In CuttleDB
 that table answers by word and by meaning in the same `SELECT`, and a note you delete is gone from both searches at
 once, so the agent can't bring back what it was told to forget.

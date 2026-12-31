@@ -2,7 +2,7 @@
 
 > CuttleDB is an open-source database server that finds each row by value, by word and by meaning in a small SQL, and tells programs when a row changes.
 
-These pages describe version 1.1.0, which is not released yet: PyPI, npm and the releases page still have 0.9.0, without SQL. The overview says how to build it. It runs on Windows and Linux (x86-64), is made by The CuttleDB Authors under Apache-2.0, and has clients for Python and JavaScript.
+The current version is 1.1.0. It runs on Windows and Linux (x86-64), is made by The CuttleDB Authors under Apache-2.0, and has clients for Python and JavaScript.
 
 Before you write code against it: its SQL is small and refuses what is not on the SQL page; values go where a `?` stands; a database holds up to 2 GiB, in memory; without `--wal-dir` nothing is kept on disk.
 

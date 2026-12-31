@@ -53,7 +53,10 @@
     "https://github.com/mikedconcepcion/CuttleDB",
     "https://pypi.org/project/cuttledb/",
     "https://www.npmjs.com/package/cuttledb"
-   ]
+   ],
+   "softwareVersion": "1.1.0",
+   "dateModified": "2026-12-31",
+   "downloadUrl": "https://github.com/mikedconcepcion/CuttleDB/releases/latest"
   },
   {
    "@type": "WebSite",
@@ -108,6 +111,14 @@
     },
     {
      "@type": "Question",
+     "name": "Does CuttleDB work with CuttleSearch?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Yes, and CuttleDB is the database CuttleSearch works with best. CuttleSearch is a separate open-source search server that adds English word endings, exact phrases, word beginnings and an HTTP address for a website's search box. Since CuttleSearch 1.0.0 it follows a CuttleDB table, so a changed row shows in searches a moment later."
+     }
+    },
+    {
+     "@type": "Question",
      "name": "Which languages can use CuttleDB?",
      "acceptedAnswer": {
       "@type": "Answer",
@@ -147,9 +158,6 @@
 <a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
 </nav>
 </header>
-<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
-releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
-documents are here</a>. To try 1.1.0 today, <a href="#install">build it from source</a>.</p>
 
 <div class="frame">
 <nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="docs/sql/">SQL</a></li><li><a href="docs/files/">CSV and JSON files</a></li><li><a href="docs/python/">Python client</a></li><li><a href="docs/javascript/">JavaScript client</a></li><li><a href="guides/agent-memory/">Agent memory guide</a></li><li><a href="docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="docs/limits/">Limits</a></li><li><a href="docs/benchmarks/">Benchmarks</a></li><li><a href="docs/architecture/">Architecture</a></li><li><a href="glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="docs/deployment/">More than one machine</a></li><li><a href="docs/security/">Security</a></li><li><a href="docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="docs/build/">Build from source</a></li><li><a href="docs/changelog/">Changelog</a></li></ul></nav>
@@ -198,19 +206,13 @@ queries aren't, and an app written for SQLite or PostgreSQL won't run on it unch
 database outgrows 2 GiB of memory, or if the data must live on several machines at once.
 <a href="docs/limits/">Every limit is on one page</a>.</p>
 <h2 id="install">Install</h2>
-<p>Version 1.1.0 is not released yet, so for now you build it. You need Python 3 and a C compiler (Linux: <code>clang</code>;
-Windows: MSYS2's mingw64 <code>gcc</code>, in its shell).</p>
-<pre><code class="language-bash">git clone --branch release-1.1.0 https://github.com/mikedconcepcion/CuttleDB
-git clone --branch v1.1.2 https://github.com/mikedconcepcion/Trine Trine-1.1.2
-export CC=clang TRINE_SRC=&quot;$PWD/Trine-1.1.2&quot;        # on Windows the next line instead
-# export CC=gcc TRINE_SRC=&quot;$(cygpath -m &quot;$PWD&quot;)/Trine-1.1.2&quot;
-sh CuttleDB/trine/host/build.sh
+<p>Take the program for your system from the <a href="https://github.com/mikedconcepcion/CuttleDB/releases/latest">releases</a>, save
+it as <code>cuttledb-server</code> (<code>cuttledb-server.exe</code> on Windows), then:</p>
+<pre><code class="language-bash">mkdir data                                          # the folder must be there first
+./cuttledb-server --port 7780 --wal-dir ./data      # without --wal-dir nothing is kept on disk
 
-mkdir data                                          # the folder must be there first
-CuttleDB/trine/build/cuttledb-server --port 7780 --wal-dir ./data
-
-pip install ./CuttleDB/adapters/python              # the Python client
-npm install ./CuttleDB/adapters                     # the JavaScript client
+pip install cuttledb                                # the Python client
+npm install cuttledb                                # the JavaScript client
 </code></pre>
 <h2 id="python">Try it in Python</h2>
 <pre><code class="language-python">from cuttledb import CuttleDB
@@ -255,6 +257,15 @@ python -m cuttledb export &quot;SELECT name, score FROM people ORDER BY score DE
 </code></pre>
 <p>All rows go in, or none and the error names the line.</p>
 <p><a href="docs/files/">CSV and JSON files</a> says which type each column gets and what happens to a line that doesn't fit.</p>
+<h2 id="cuttlesearch">What does CuttleSearch add?</h2>
+<p>CuttleDB's <code>MATCH</code> finds whole words, so a search for <em>foxes</em> misses the note about a fox.
+<a href="https://github.com/mikedconcepcion/CuttleSearch">CuttleSearch</a>, from the same makers, finds it. It's a search server
+that knows English word endings, exact phrases and the beginnings of words, and a website can call it over HTTP. From
+version 1.0.0 on it follows a CuttleDB table as it changes:</p>
+<pre><code class="language-bash">cuttlesearch-host-nodb cuttledb:127.0.0.1:7780/notes --http 8787
+</code></pre>
+<p>It takes documents from any database, and CuttleDB is the only one whose tables it follows, so the two work best
+together. CuttleDB doesn't need it for its own searches.</p>
 <h2 id="speed">How fast is CuttleDB?</h2>
 <p>Timed beside a strong tool of each kind on one desktop PC on 2026-12-30, it wins some and loses some. The faster side
 is in bold, and these are times inside one process; over a connection, the trip comes on top.</p>
@@ -321,6 +332,8 @@ reads run side by side, while large scans spread over the machine's cores by the
 <p>On one machine, for vectors that fit in memory, yes: a VECTOR column sits beside the row's other columns, with an optional HNSW index. A database holds up to 2 GiB. If you need vectors spread over many machines, choose a distributed vector database, and if you need nearest neighbours and nothing else, FAISS searched its index faster in our timings.</p>
 <h3 id="does-the-data-survive-a-crash">Does the data survive a crash?</h3>
 <p>Yes, when the server runs with --wal-dir, which keeps a log on disk. The log is written every 20 ms, so a power cut can lose the last moment; --wal-sync always waits for the disk at every commit. Without --wal-dir nothing is kept on disk unless you save it.</p>
+<h3 id="does-cuttledb-work-with-cuttlesearch">Does CuttleDB work with CuttleSearch?</h3>
+<p>Yes, and CuttleDB is the database CuttleSearch works with best. CuttleSearch is a separate open-source search server that adds English word endings, exact phrases, word beginnings and an HTTP address for a website's search box. Since CuttleSearch 1.0.0 it follows a CuttleDB table, so a changed row shows in searches a moment later.</p>
 <h3 id="which-languages-can-use-cuttledb">Which languages can use CuttleDB?</h3>
 <p>Python and JavaScript or TypeScript have clients, cuttledb on PyPI and on npm. Any other language can open a socket and send one line of text for each command. A C program can link the engine as a library and skip the server.</p>
 <h3 id="which-systems-does-cuttledb-run-on">Which systems does CuttleDB run on?</h3>

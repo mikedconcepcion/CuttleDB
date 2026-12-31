@@ -1,7 +1,5 @@
 # CuttleDB
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 ## What is CuttleDB?
 
 **CuttleDB** is an open-source database server for one machine. Each row it holds can be found by value, by the words in
@@ -31,21 +29,15 @@ database outgrows 2 GiB of memory, or if the data must live on several machines 
 
 ## Install
 
-Version 1.1.0 is not released yet, so for now you build it. You need Python 3 and a C compiler (Linux: `clang`;
-Windows: MSYS2's mingw64 `gcc`, in its shell).
+Take the program for your system from the [releases](https://github.com/mikedconcepcion/CuttleDB/releases/latest), save
+it as `cuttledb-server` (`cuttledb-server.exe` on Windows), then:
 
 ```bash
-git clone --branch release-1.1.0 https://github.com/mikedconcepcion/CuttleDB
-git clone --branch v1.1.2 https://github.com/mikedconcepcion/Trine Trine-1.1.2
-export CC=clang TRINE_SRC="$PWD/Trine-1.1.2"        # on Windows the next line instead
-# export CC=gcc TRINE_SRC="$(cygpath -m "$PWD")/Trine-1.1.2"
-sh CuttleDB/trine/host/build.sh
-
 mkdir data                                          # the folder must be there first
-CuttleDB/trine/build/cuttledb-server --port 7780 --wal-dir ./data
+./cuttledb-server --port 7780 --wal-dir ./data      # without --wal-dir nothing is kept on disk
 
-pip install ./CuttleDB/adapters/python              # the Python client
-npm install ./CuttleDB/adapters                     # the JavaScript client
+pip install cuttledb                                # the Python client
+npm install cuttledb                                # the JavaScript client
 ```
 
 ## Try it in Python
@@ -104,6 +96,20 @@ All rows go in, or none and the error names the line.
 
 [CSV and JSON files](https://mikedconcepcion.github.io/CuttleDB/docs/files.md) says which type each column gets and what happens to a line that doesn't fit.
 
+## What does CuttleSearch add?
+
+CuttleDB's `MATCH` finds whole words, so a search for *foxes* misses the note about a fox.
+[CuttleSearch](https://github.com/mikedconcepcion/CuttleSearch), from the same makers, finds it. It's a search server
+that knows English word endings, exact phrases and the beginnings of words, and a website can call it over HTTP. From
+version 1.0.0 on it follows a CuttleDB table as it changes:
+
+```bash
+cuttlesearch-host-nodb cuttledb:127.0.0.1:7780/notes --http 8787
+```
+
+It takes documents from any database, and CuttleDB is the only one whose tables it follows, so the two work best
+together. CuttleDB doesn't need it for its own searches.
+
 ## How fast is CuttleDB?
 
 Timed beside a strong tool of each kind on one desktop PC on 2026-12-30, it wins some and loses some. The faster side
@@ -150,6 +156,10 @@ On one machine, for vectors that fit in memory, yes: a VECTOR column sits beside
 
 Yes, when the server runs with --wal-dir, which keeps a log on disk. The log is written every 20 ms, so a power cut can lose the last moment; --wal-sync always waits for the disk at every commit. Without --wal-dir nothing is kept on disk unless you save it.
 
+### Does CuttleDB work with CuttleSearch?
+
+Yes, and CuttleDB is the database CuttleSearch works with best. CuttleSearch is a separate open-source search server that adds English word endings, exact phrases, word beginnings and an HTTP address for a website's search box. Since CuttleSearch 1.0.0 it follows a CuttleDB table, so a changed row shows in searches a moment later.
+
 ### Which languages can use CuttleDB?
 
 Python and JavaScript or TypeScript have clients, cuttledb on PyPI and on npm. Any other language can open a socket and send one line of text for each command. A C program can link the engine as a library and skip the server.
@@ -173,8 +183,6 @@ CuttleDB is made by The CuttleDB Authors and open source under Apache-2.0: https
 <!-- https://mikedconcepcion.github.io/CuttleDB/docs/sql/ -->
 
 # A small SQL
-
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
 
 CuttleDB takes ordinary SQL for everyday work, and lets you search by word and by meaning inside the same `SELECT`.
 It is small on purpose, and this page is the whole list. A statement that is not on it is answered with an error that
@@ -335,8 +343,6 @@ A database that uses anything of SQL's own is saved in a newer file form, which 
 
 # CSV and JSON files
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 A spreadsheet saved as `people.csv` is a table two lines later:
 
 ```bash
@@ -456,8 +462,6 @@ busy when the import takes longer than five seconds.
 
 # cuttledb — Python client for CuttleDB
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 ```bash
 pip install cuttledb
 ```
@@ -565,8 +569,6 @@ wrap `poll_events` in your own thread — it's three lines.
 <!-- https://mikedconcepcion.github.io/CuttleDB/docs/javascript/ -->
 
 # CuttleDB — JavaScript / TypeScript SDK
-
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
 
 > Embedded realtime database with vector search, BM25, hybrid retrieval,
 > WAL durability, and per-table change streams. ESM only. Works in
@@ -701,13 +703,11 @@ Errors surface as `CuttleSearchError` with `.status` and `.code` (e.g. `400`
 
 ## License
 
-Apache-2.0 — see [`LICENSE`](https://github.com/mikedconcepcion/CuttleDB/blob/release-1.1.0/LICENSE).
+Apache-2.0 — see [`LICENSE`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.1.0/LICENSE).
 
 <!-- https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory/ -->
 
 # Give an AI agent a memory
-
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
 
 An agent's memory is a table: what was said, who said it, when, and a vector that stands for its meaning. In CuttleDB
 that table answers by word and by meaning in the same `SELECT`, and a note you delete is gone from both searches at
@@ -775,8 +775,6 @@ print(recall_word("ana", "tea"))                         # []
 
 # CuttleDB Wire Protocol
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 A simple line-based ASCII protocol. Inspired by Redis's inline-command
 form. One command per line. One response per line.
 
@@ -789,7 +787,7 @@ whichever fits your client.
 |---|---|---|
 | **TCP** | Servers, daemons, Python, Node CLI | Default. `cuttledb-server --port 7780`, connect with raw TCP. |
 | **WebSocket** | Browsers, mobile apps, anywhere TCP is unavailable | Same port — server auto-detects HTTP upgrade. One WS text message per command; a message from the server holds one or more whole responses. |
-| **In-process** | A C program that links the library | `cdb_exec_line(line, out, cap)` of [`cdb.h`](https://github.com/mikedconcepcion/CuttleDB/blob/release-1.1.0/trine/host/cdb.h). No socket. |
+| **In-process** | A C program that links the library | `cdb_exec_line(line, out, cap)` of [`cdb.h`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.1.0/trine/host/cdb.h). No socket. |
 
 For raw TCP and WS, framing is identical at the message level:
 
@@ -1219,6 +1217,11 @@ Subscribe to real-time change events on a table. Server sends a
 The operations are `INS`, `DEL` and `UPD`. An event never waits for its reader: a subscriber that stops reading is
 disconnected, and has to connect and subscribe again. A connection holds up to 16 subscriptions.
 
+Events come with each statement, also inside a transaction that is still open, and a `ROLLBACK` tells of every row it
+takes back: `DEL` for a row it removes again, `INS` for a deleted row it restores and, since 1.1.0, `UPD` for a changed
+cell. `DEL r` means that the last row now stands at `r`. When `INS r` names a place that was taken, the row that stood
+there has moved to the end.
+
 Unsubscribe with `UNSUB <hid> <tid>` → `+OK unsubscribed`. Closing the
 TCP connection clears all subscriptions.
 
@@ -1383,8 +1386,6 @@ Sizes and behaviour to plan around: [Limits](https://mikedconcepcion.github.io/C
 
 # Limits
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 What CuttleDB does not do, or stops at. Each is stated so you can plan around it.
 
 ## Sizes
@@ -1461,8 +1462,6 @@ What CuttleDB does not do, or stops at. Each is stated so you can plan around it
 <!-- https://mikedconcepcion.github.io/CuttleDB/docs/benchmarks/ -->
 
 # How the speeds were measured
-
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
 
 One machine: Ryzen 5 4600G (6 cores, 12 threads), 32 GB, Windows 11, power plan "High performance", 2026-12-30,
 18:45 to 19:43, CuttleDB 1.1.0. Each side ran five rounds, the sides in turn, and the figures are medians.
@@ -1561,8 +1560,6 @@ this machine's noise.
 
 # How CuttleDB is built
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 CuttleDB is one program. It holds the data in memory, writes a log to disk when you ask for one, and answers a simple
 line protocol over TCP and WebSocket on one port. It needs nothing else installed.
 
@@ -1630,8 +1627,6 @@ What it stops at is in [Limits](https://mikedconcepcion.github.io/CuttleDB/docs/
 
 # Glossary
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 Words the CuttleDB pages use, each in a sentence or two.
 
 ## BM25
@@ -1689,8 +1684,6 @@ a transaction cut off in its middle leaves nothing behind.
 <!-- https://mikedconcepcion.github.io/CuttleDB/docs/deployment/ -->
 
 # Running CuttleDB on more than one machine
-
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
 
 One CuttleDB server is one program with its data in memory. It does not copy itself to other machines, elect a leader
 or spread a table over several servers. When one machine is not enough, you put several servers side by side and
@@ -1757,8 +1750,6 @@ FoundationDB.
 <!-- https://mikedconcepcion.github.io/CuttleDB/docs/security/ -->
 
 # Security Policy
-
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
 
 ## Supported Versions
 
@@ -1896,8 +1887,6 @@ to it from `CHANGELOG.md` at the patched version.
 
 # Upgrading from 0.9.0
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 CuttleDB's engine is new since 1.0.0: it runs on [Trine](https://github.com/mikedconcepcion/Trine), a small sandboxed
 virtual machine with a compiler inside. The commands and the client libraries' calls are the same, and 0.9.0's files
 open as they are. The replies are the same but for numbers, below, and what follows after them.
@@ -1978,8 +1967,6 @@ Everything that changed is in [Changelog](https://mikedconcepcion.github.io/Cutt
 
 # CuttleDB's engine and server
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 The database is written in the assembly language of [Trine](https://github.com/mikedconcepcion/Trine), a sandboxed
 virtual machine with a compiler inside. At start, Trine checks the engine and compiles it to machine code. The server
 around it is C.
@@ -2014,6 +2001,7 @@ python -I check/sql1.py --dbs 100 --n 200 --seed 1                 # SQL: random
 python -I check/sqledge.py                                         # SQL: the greatest and the oddest numbers
 python -I check/sqlnear.py --dbs 60 --seed 1                       # SQL: words and distances
 python -I check/txwait.py                                          # transactions of several connections at once
+python -I check/told1.py                                           # who follows a table hears of every change
 python -I check/num1.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-8          # numbers
 python -I check/num1_find.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-40    # finds, joins, filters
 bash check/lib_check.sh                                                                         # the library
@@ -2035,11 +2023,9 @@ temporary folder.
 
 # Changelog
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 What changed in CuttleDB, by version. The versions follow [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] - 2026-12-29
+## [1.1.0] - 2026-12-31
 
 A new engine, and a small SQL on top of it. The engine now runs on
 [Trine](https://github.com/mikedconcepcion/Trine) 1.1.2, a sandboxed virtual machine with a compiler inside. The
@@ -2097,6 +2083,8 @@ Writes that could be lost:
 Wrong answers:
 
 - After `ROLLBACK` of a `DELETE`, searches missed the rows that came back.
+- A `ROLLBACK` did not tell a table's subscribers of an `UPDATE` it took back, so whoever had read the row in between
+  kept a value that was no longer there.
 - `FINDC` could return wrong rows after an `UPDATE` of a column in its index, or after a `ROLLBACK`.
 - Strings of 8,192 bytes and more were misread from a snapshot.
 - `GROUPBY ... ORDER` and text search put equal results in an order that depended on the C library. The order is now

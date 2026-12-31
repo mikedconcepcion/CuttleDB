@@ -1,7 +1,5 @@
 # CuttleDB
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 ## What is CuttleDB?
 
 **CuttleDB** is an open-source database server for one machine. Each row it holds can be found by value, by the words in
@@ -31,21 +29,15 @@ database outgrows 2 GiB of memory, or if the data must live on several machines 
 
 ## Install
 
-Version 1.1.0 is not released yet, so for now you build it. You need Python 3 and a C compiler (Linux: `clang`;
-Windows: MSYS2's mingw64 `gcc`, in its shell).
+Take the program for your system from the [releases](https://github.com/mikedconcepcion/CuttleDB/releases/latest), save
+it as `cuttledb-server` (`cuttledb-server.exe` on Windows), then:
 
 ```bash
-git clone --branch release-1.1.0 https://github.com/mikedconcepcion/CuttleDB
-git clone --branch v1.1.2 https://github.com/mikedconcepcion/Trine Trine-1.1.2
-export CC=clang TRINE_SRC="$PWD/Trine-1.1.2"        # on Windows the next line instead
-# export CC=gcc TRINE_SRC="$(cygpath -m "$PWD")/Trine-1.1.2"
-sh CuttleDB/trine/host/build.sh
-
 mkdir data                                          # the folder must be there first
-CuttleDB/trine/build/cuttledb-server --port 7780 --wal-dir ./data
+./cuttledb-server --port 7780 --wal-dir ./data      # without --wal-dir nothing is kept on disk
 
-pip install ./CuttleDB/adapters/python              # the Python client
-npm install ./CuttleDB/adapters                     # the JavaScript client
+pip install cuttledb                                # the Python client
+npm install cuttledb                                # the JavaScript client
 ```
 
 ## Try it in Python
@@ -104,6 +96,20 @@ All rows go in, or none and the error names the line.
 
 [CSV and JSON files](https://mikedconcepcion.github.io/CuttleDB/docs/files.md) says which type each column gets and what happens to a line that doesn't fit.
 
+## What does CuttleSearch add?
+
+CuttleDB's `MATCH` finds whole words, so a search for *foxes* misses the note about a fox.
+[CuttleSearch](https://github.com/mikedconcepcion/CuttleSearch), from the same makers, finds it. It's a search server
+that knows English word endings, exact phrases and the beginnings of words, and a website can call it over HTTP. From
+version 1.0.0 on it follows a CuttleDB table as it changes:
+
+```bash
+cuttlesearch-host-nodb cuttledb:127.0.0.1:7780/notes --http 8787
+```
+
+It takes documents from any database, and CuttleDB is the only one whose tables it follows, so the two work best
+together. CuttleDB doesn't need it for its own searches.
+
 ## How fast is CuttleDB?
 
 Timed beside a strong tool of each kind on one desktop PC on 2026-12-30, it wins some and loses some. The faster side
@@ -149,6 +155,10 @@ On one machine, for vectors that fit in memory, yes: a VECTOR column sits beside
 ### Does the data survive a crash?
 
 Yes, when the server runs with --wal-dir, which keeps a log on disk. The log is written every 20 ms, so a power cut can lose the last moment; --wal-sync always waits for the disk at every commit. Without --wal-dir nothing is kept on disk unless you save it.
+
+### Does CuttleDB work with CuttleSearch?
+
+Yes, and CuttleDB is the database CuttleSearch works with best. CuttleSearch is a separate open-source search server that adds English word endings, exact phrases, word beginnings and an HTTP address for a website's search box. Since CuttleSearch 1.0.0 it follows a CuttleDB table, so a changed row shows in searches a moment later.
 
 ### Which languages can use CuttleDB?
 

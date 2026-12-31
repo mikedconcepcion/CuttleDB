@@ -1,7 +1,5 @@
 # Running CuttleDB on more than one machine
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 One CuttleDB server is one program with its data in memory. It does not copy itself to other machines, elect a leader
 or spread a table over several servers. When one machine is not enough, you put several servers side by side and
 decide which one holds what. Two arrangements work well.

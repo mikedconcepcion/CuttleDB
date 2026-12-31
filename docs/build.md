@@ -1,7 +1,5 @@
 # CuttleDB's engine and server
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 The database is written in the assembly language of [Trine](https://github.com/mikedconcepcion/Trine), a sandboxed
 virtual machine with a compiler inside. At start, Trine checks the engine and compiles it to machine code. The server
 around it is C.
@@ -36,6 +34,7 @@ python -I check/sql1.py --dbs 100 --n 200 --seed 1                 # SQL: random
 python -I check/sqledge.py                                         # SQL: the greatest and the oddest numbers
 python -I check/sqlnear.py --dbs 60 --seed 1                       # SQL: words and distances
 python -I check/txwait.py                                          # transactions of several connections at once
+python -I check/told1.py                                           # who follows a table hears of every change
 python -I check/num1.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-8          # numbers
 python -I check/num1_find.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-40    # finds, joins, filters
 bash check/lib_check.sh                                                                         # the library

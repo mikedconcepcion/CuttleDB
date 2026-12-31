@@ -1,10 +1,8 @@
 # Changelog
 
-> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
-
 What changed in CuttleDB, by version. The versions follow [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] - 2026-12-29
+## [1.1.0] - 2026-12-31
 
 A new engine, and a small SQL on top of it. The engine now runs on
 [Trine](https://github.com/mikedconcepcion/Trine) 1.1.2, a sandboxed virtual machine with a compiler inside. The
@@ -62,6 +60,8 @@ Writes that could be lost:
 Wrong answers:
 
 - After `ROLLBACK` of a `DELETE`, searches missed the rows that came back.
+- A `ROLLBACK` did not tell a table's subscribers of an `UPDATE` it took back, so whoever had read the row in between
+  kept a value that was no longer there.
 - `FINDC` could return wrong rows after an `UPDATE` of a column in its index, or after a `ROLLBACK`.
 - Strings of 8,192 bytes and more were misread from a snapshot.
 - `GROUPBY ... ORDER` and text search put equal results in an order that depended on the C library. The order is now
