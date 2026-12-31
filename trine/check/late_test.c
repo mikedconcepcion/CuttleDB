@@ -6,6 +6,9 @@
  *   late-test --leave        begin, ask, and end the program at once
  *   late-test --large DIR    a snapshot of more than 16 MB waits for the engine, smaller ones do not; all are right
  *   late-test --time         ms from cdb_init to the first reply, and what a GET costs once the engine is there */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L          /* nanosleep and clock_gettime, which -std=c11 hides */
+#endif
 #include "cdb.h"
 #include <pthread.h>
 #include <stdio.h>
