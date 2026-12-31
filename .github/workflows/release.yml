@@ -8,6 +8,8 @@ name: release
 # 2. The draft is published by hand: the Python package goes to PyPI and the
 #    JavaScript package to npm (docker.yml builds the image from the release).
 #
+# If npm alone refused, "Run workflow" with the tag tries npm again.
+#
 # PyPI's and npm's trusted publishers name this file: do not rename it.
 
 on:
@@ -15,6 +17,11 @@ on:
     tags: ['v*']
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'A published release whose npm package is missing, e.g. v1.1.0'
+        required: true
 
 permissions:
   contents: read
@@ -25,9 +32,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: The tag, VERSION, the Python and the npm package agree
         env:
-          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
         run: |
           V="${TAG#v}"
           P=$(sed -n 's/^version = "\(.*\)"/\1/p' adapters/python/pyproject.toml)
@@ -112,7 +121,7 @@ jobs:
 
   # ── 5. npm package publish ────────────────────────────────────────
   publish-npm:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     needs: version
     permissions:
       contents: read
@@ -120,6 +129,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
@@ -135,9 +146,7 @@ jobs:
           [ "$NAME" = "cuttledb" ] || { echo "package name != cuttledb"; exit 1; }
 
       # npm trusted publishing: configured on npmjs.com, in the package's
-      # settings, with this file's name. A token is used only without it.
+      # settings, with this file's name. No token is stored here.
       - name: Publish to npm
         working-directory: adapters
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public
+        run: npm publish --access public --loglevel verbose
