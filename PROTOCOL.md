@@ -442,6 +442,11 @@ Subscribe to real-time change events on a table. Server sends a
 The operations are `INS`, `DEL` and `UPD`. An event never waits for its reader: a subscriber that stops reading is
 disconnected, and has to connect and subscribe again. A connection holds up to 16 subscriptions.
 
+Events come with each statement, also inside a transaction that is still open, and a `ROLLBACK` tells of every row it
+takes back: `DEL` for a row it removes again, `INS` for a deleted row it restores and, since 1.1.0, `UPD` for a changed
+cell. `DEL r` means that the last row now stands at `r`. When `INS r` names a place that was taken, the row that stood
+there has moved to the end.
+
 Unsubscribe with `UNSUB <hid> <tid>` → `+OK unsubscribed`. Closing the
 TCP connection clears all subscriptions.
 

@@ -82,7 +82,7 @@ jobs:
             -lpthread -ldl -lm
           echo "LD_LIBRARY_PATH=$ROOT/.sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
 
-      - name: Check SQL, and transactions of several connections
+      - name: Check SQL, transactions of several connections, and what a table's followers are told
         run: |
           cd trine
           python -I check/sqlhand.py
@@ -90,6 +90,7 @@ jobs:
           python -I check/sql1.py --dbs 100 --n 200 --seed 1
           python -I check/sqlnear.py --dbs 60 --seed 1
           python -I check/txwait.py
+          python -I check/told1.py
 
       # from here on a step runs although a check before it failed: one run shows all that is wrong
       - name: Check the library

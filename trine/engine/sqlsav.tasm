@@ -499,6 +499,24 @@ sqzr_o: addi r8, r8, 1
 sqzr_no: li  r45, 0
         tail ld_bad
 
+; rbbxa, rbsset: bn_bxa (gbound.tasm) and ixsset (ixtab.tasm), as ROLLBACK's last call for a number and for a text it
+; puts back in row r55: then the feed gets U, and the table's listeners are told. The number's
+; sum is stored after the call; a listener's next line waits for this one's end, so it reads the table whole.
+rbbxa:  save r8, r8
+        call bn_bxa
+        mov  r8, r0
+        mov  r1, r55
+        li   r2, 3
+        call logev
+        mov  r0, r8
+        ret
+
+rbsset: call ixsset
+        mov  r1, r55
+        li   r2, 3
+        call logev
+        ret
+
 ; The ways out of the sql files into the older code: `tail`, reached by jumps forward (a jump back there would be a loop
 ; to the compiler, with all the engine in it: check/plan_slots.py).
 sqfinx: tail finish

@@ -60,6 +60,8 @@ Writes that could be lost:
 Wrong answers:
 
 - After `ROLLBACK` of a `DELETE`, searches missed the rows that came back.
+- A `ROLLBACK` did not tell a table's subscribers of an `UPDATE` it took back, so whoever had read the row in between
+  kept a value that was no longer there.
 - `FINDC` could return wrong rows after an `UPDATE` of a column in its index, or after a `ROLLBACK`.
 - Strings of 8,192 bytes and more were misread from a snapshot.
 - `GROUPBY ... ORDER` and text search put equal results in an order that depended on the C library. The order is now

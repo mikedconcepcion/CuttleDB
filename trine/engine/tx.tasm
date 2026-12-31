@@ -382,7 +382,7 @@ rb_lp:  li   r1, 7
         mov  r1, r55
         mov  r2, r57
         mov  r3, r56
-        call ixsset
+        call rbsset                        ; ixsset, and the feed: U (sqlsav.tasm)
         jmp  rb_lp
 rb_num: jnz  r17, rb_lp                    ; UPD_NUM: not a string, not a vector
         li   r16, 3
@@ -402,7 +402,7 @@ rb_ns:  addi r15, r12, 88
         call xsub
         mov  r2, r0
         mov  r1, r56
-        call bn_bxa
+        call rbbxa                         ; bn_bxa, and the feed: U (sqlsav.tasm)
         stx.64 r47, r0, r15
         jmp  rb_lp
 rb_nk:  mov  r13, r16                      ; the cell now; the slabs the re-key needs, or (the handle full) the

@@ -34,6 +34,7 @@ python -I check/sql1.py --dbs 100 --n 200 --seed 1                 # SQL: random
 python -I check/sqledge.py                                         # SQL: the greatest and the oddest numbers
 python -I check/sqlnear.py --dbs 60 --seed 1                       # SQL: words and distances
 python -I check/txwait.py                                          # transactions of several connections at once
+python -I check/told1.py                                           # who follows a table hears of every change
 python -I check/num1.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-8          # numbers
 python -I check/num1_find.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-40    # finds, joins, filters
 bash check/lib_check.sh                                                                         # the library
