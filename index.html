@@ -259,7 +259,7 @@ python -m cuttledb export &quot;SELECT name, score FROM people ORDER BY score DE
 <p><a href="docs/files/">CSV and JSON files</a> says which type each column gets and what happens to a line that doesn't fit.</p>
 <h2 id="cuttlesearch">What does CuttleSearch add?</h2>
 <p>CuttleDB's <code>MATCH</code> finds whole words, so a search for <em>foxes</em> misses the note about a fox.
-<a href="https://github.com/mikedconcepcion/CuttleSearch">CuttleSearch</a>, from the same makers, finds it. It's a search server
+<a href="https://mikedconcepcion.github.io/CuttleSearch/">CuttleSearch</a>, from the same makers, finds it. It's a search server
 that knows English word endings, exact phrases and the beginnings of words, and a website can call it over HTTP. From
 version 1.0.0 on it follows a CuttleDB table as it changes:</p>
 <pre><code class="language-bash">cuttlesearch-host-nodb cuttledb:127.0.0.1:7780/notes --http 8787

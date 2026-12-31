@@ -99,7 +99,7 @@ All rows go in, or none and the error names the line.
 ## What does CuttleSearch add?
 
 CuttleDB's `MATCH` finds whole words, so a search for *foxes* misses the note about a fox.
-[CuttleSearch](https://github.com/mikedconcepcion/CuttleSearch), from the same makers, finds it. It's a search server
+[CuttleSearch](https://mikedconcepcion.github.io/CuttleSearch/), from the same makers, finds it. It's a search server
 that knows English word endings, exact phrases and the beginnings of words, and a website can call it over HTTP. From
 version 1.0.0 on it follows a CuttleDB table as it changes:
 
