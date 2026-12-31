@@ -1,5 +1,7 @@
 # How CuttleDB is built
 
+> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
+
 CuttleDB is one program. It holds the data in memory, writes a log to disk when you ask for one, and answers a simple
 line protocol over TCP and WebSocket on one port. It needs nothing else installed.
 

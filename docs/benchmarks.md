@@ -1,5 +1,7 @@
 # How the speeds were measured
 
+> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
+
 One machine: Ryzen 5 4600G (6 cores, 12 threads), 32 GB, Windows 11, power plan "High performance", 2026-12-30,
 18:45 to 19:43, CuttleDB 1.1.0. Each side ran five rounds, the sides in turn, and the figures are medians.
 

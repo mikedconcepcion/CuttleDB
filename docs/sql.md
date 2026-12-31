@@ -1,5 +1,7 @@
 # A small SQL
 
+> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
+
 CuttleDB takes ordinary SQL for everyday work, and lets you search by word and by meaning inside the same `SELECT`.
 It is small on purpose, and this page is the whole list. A statement that is not on it is answered with an error that
 names the word where it stopped. Nothing is guessed at or passed over.

@@ -1,5 +1,7 @@
 # Upgrading from 0.9.0
 
+> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
+
 CuttleDB's engine is new since 1.0.0: it runs on [Trine](https://github.com/mikedconcepcion/Trine), a small sandboxed
 virtual machine with a compiler inside. The commands and the client libraries' calls are the same, and 0.9.0's files
 open as they are. The replies are the same but for numbers, below, and what follows after them.

@@ -1,5 +1,7 @@
 # CuttleDB's engine and server
 
+> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
+
 The database is written in the assembly language of [Trine](https://github.com/mikedconcepcion/Trine), a sandboxed
 virtual machine with a compiler inside. At start, Trine checks the engine and compiles it to machine code. The server
 around it is C.

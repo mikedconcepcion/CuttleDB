@@ -1,5 +1,7 @@
 # CuttleDB
 
+> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
+
 ## What is CuttleDB?
 
 **CuttleDB** is an open-source database server for one machine. Each row it holds can be found by value, by the words in
@@ -165,3 +167,5 @@ Make a table with a TEXT column for the note and a VECTOR column for its embeddi
 Every page here has a plain Markdown copy, and links to it. [llms.txt](https://mikedconcepcion.github.io/CuttleDB/llms.txt) lists them all with a line on each,
 and [llms-full.txt](https://mikedconcepcion.github.io/CuttleDB/llms-full.txt) is the whole documentation in one file. If you write code against CuttleDB, read
 [the SQL it takes](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md) first, because a statement outside that list is refused.
+
+CuttleDB is made by The CuttleDB Authors and open source under Apache-2.0: https://github.com/mikedconcepcion/CuttleDB

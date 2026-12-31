@@ -1,5 +1,7 @@
 # CuttleDB — JavaScript / TypeScript SDK
 
+> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
+
 > Embedded realtime database with vector search, BM25, hybrid retrieval,
 > WAL durability, and per-table change streams. ESM only. Works in
 > Node (TCP / WebSocket) and the browser (WebSocket).

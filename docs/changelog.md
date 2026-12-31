@@ -1,5 +1,7 @@
 # Changelog
 
+> Version 1.1.0, described here, is not released yet: `pip install cuttledb` and `npm install cuttledb` still give 0.9.0. [Build it from source](https://mikedconcepcion.github.io/CuttleDB/index.md#install) until then.
+
 What changed in CuttleDB, by version. The versions follow [Semantic Versioning](https://semver.org/).
 
 ## [1.1.0] - 2026-12-29
