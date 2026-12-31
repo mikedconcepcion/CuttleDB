@@ -113,7 +113,7 @@ static int one_thread(const char *dir)      /* "same same compiled both compiled
     for (int i = 0; i < 3; i++) {
         if (start(i > 0)) return 2;
         if (i == 2) nap(300);
-        session(&s[i], dir, 0, 600);
+        session(&s[i], dir, 0, 3000);
         cdb_free();
     }
     printf("%s %s %s %s %s\n", same(&s[0], &s[1]), same(&s[0], &s[2]), how(&s[0]), how(&s[1]), how(&s[2]));
@@ -128,6 +128,8 @@ static int by_cost(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+/* 1,000 rows take a thread several times as long as the engine takes to compile, on a slow computer too: with 200 all
+ * the threads could be done before it was there. */
 #define NT 4
 static int four_threads(const char *dir)    /* "same both", the second for the threads together */
 {
@@ -139,7 +141,7 @@ static int four_threads(const char *dir)    /* "same both", the second for the t
             pthread_t th[NT];
             if (start(late)) return 2;
             for (int t = 0; t < NT; t++) {
-                w[late][t] = (Work){ .dir = dir, .who = t + 1, .rows = 200 };
+                w[late][t] = (Work){ .dir = dir, .who = t + 1, .rows = 1000 };
                 if (pthread_create(&th[t], NULL, work, &w[late][t])) return 2;
             }
             for (int t = 0; t < NT; t++) pthread_join(th[t], NULL);
