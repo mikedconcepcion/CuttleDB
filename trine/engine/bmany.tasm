@@ -1,0 +1,157 @@
+; bmany.tasm: bsrch's form with a score for every row: the scores' array with a list of the rows touched
+; in each chunk, and the pass for the k best that reads only what was touched.
+; A chunk of scores is 8,192 rows of 4 bytes. After them it has room for the places (the row less the chunk's first
+; row, 2 bytes) of 4,096 rows, written by bsrch's loop at each row's first touch through the same register as the
+; scores: the entry is the chunk's count of rows touched, masked, so a chunk more than half touched wraps and is
+; read whole instead. The counts are kept in the directory, after the chunks' references. Above 4,194,304 rows a
+; chunk has no list (a quarter more of the line's bounded memory): its mask is 0, the one entry a spare word.
+
+; bsnew: the scores of r1 rows: r0 the directory (0 when the memory runs out), every chunk made now and zero; r6
+; the byte offset of the counts in it (8 a chunk, zero); r30 the most rows a chunk lists, less one (4,095, or 0).
+; With s_bsf (BSEARCH, SEARCH: one search an atom) the array this line made before (s_bsc +0, its rows +8) when it
+; holds r1 rows: its first r1 scores and its counts zeroed. Uses r0-r3, r6, r12-r14 (saved), r16-r24, r30.
+bsnew:  save r12, r14
+        mov  r12, r1
+        ldd  r16, s_bsf
+        ld.64 r16, r16, 0
+        jz   r16, bsn_n
+        ldd  r16, s_bsc
+        ld.64 r13, r16, 0
+        jz   r13, bsn_n
+        ld.64 r14, r16, 8                  ; the rows it was made for
+        lt   r17, r14, r12
+        jnz  r17, bsn_n
+        mov  r1, r13
+        li   r16, 2
+        shl  r2, r12, r16
+        call bzero
+        ldc  r16, 8191
+        add  r17, r14, r16
+        li   r16, 13
+        shr  r17, r17, r16
+        li   r16, 3
+        shl  r6, r17, r16
+        add  r18, r6, r6
+        mov  r17, r6
+        li   r19, 0
+bsn_z:  lt   r16, r17, r18
+        jz   r16, bsn_o
+        stx.64 r13, r19, r17
+        addi r17, r17, 8
+        jmp  bsn_z
+bsn_o:  mov  r0, r13
+        mov  r1, r14
+        jmp  bsn_m
+bsn_n:  ldc  r16, 8191
+        add  r14, r12, r16
+        li   r16, 13
+        shr  r14, r14, r16                 ; the chunks
+        li   r16, 4
+        shl  r1, r14, r16
+        addi r1, r1, 8
+        call galloc
+        jz   r0, bsn_r
+        mov  r13, r0
+        ldc  r18, 40968                    ; a chunk: 32,768 of scores, 8,192 of places, a spare word
+        ldc  r16, 4194304
+        lt   r17, r16, r12
+        jz   r17, bsn_g
+        ldc  r18, 32776
+bsn_g:  li   r19, 0
+        li   r20, 3
+        shl  r20, r14, r20
+bsn_l:  lt   r16, r19, r20
+        jz   r16, bsn_d
+        mov  r1, r18
+        call galloc
+        jz   r0, bsn_r
+        stx.64 r13, r0, r19
+        addi r19, r19, 8
+        jmp  bsn_l
+bsn_d:  mov  r6, r20
+        ldd  r16, s_bsf
+        ld.64 r16, r16, 0
+        jz   r16, bsn_k
+        ldd  r16, s_bsc
+        st.64 r16, r13, 0
+        st.64 r16, r12, 8
+bsn_k:  mov  r0, r13
+        mov  r1, r12
+bsn_m:  ldc  r30, 4095
+        ldc  r16, 4194304
+        lt   r17, r16, r1
+        jz   r17, bsn_r
+        li   r30, 0
+bsn_r:  ret
+
+; bhch: the k best from the scores r9 of the rows below r15, chunk by chunk, into the heap r57 (bhput's registers:
+; r11 held, r12 its room, r13 and r14 the thresholds, r4 the root's element): r36 the counts' offset in r9, r30
+; the most rows a chunk lists, less one. A chunk nothing touched is not read; one with a whole list is read through
+; it (bhk_p: the rows are in the order first touched, not ascending, so a tie with the worst is decided by the
+; element, as bsone's); one past its list is read whole (bhrh: its rows ascend, and so do the chunks, so there a tie
+; never enters). The list's loop reads through r28 alone and writes none of the three checked registers: a row for
+; the heap leaves it backwards (bhput takes the bits in r21 and writes r16).
+; Uses r0-r5, r10, r11, r16-r29, r31, r32.
+bhch:   li   r25, 0
+        li   r11, 0                        ; held: none yet
+        ldc  r32, 32768
+bhk_c:  li   r16, 13
+        shl  r10, r25, r16                 ; the chunk's first row
+        lt   r16, r10, r15
+        jz   r16, bhk_r
+        li   r16, 3
+        shl  r17, r25, r16
+        ldx.64 r19, r9, r17                ; its scores
+        add  r17, r17, r36
+        ldx.64 r27, r9, r17                ; the rows touched in it
+        addi r25, r25, 1
+        jz   r27, bhk_c
+        addi r16, r27, -1
+        lt   r16, r30, r16
+        jz   r16, bhk_l
+        li   r20, 0                        ; more than its list holds: the chunk whole
+        ldc  r16, 8192
+        add  r26, r10, r16
+        lt   r16, r15, r26
+        jz   r16, bhk_w
+        mov  r26, r15
+bhk_w:  call bhrh
+        jmp  bhk_c
+bhk_l:  mov  r28, r19
+        mov  r16, r19
+        mov  r21, r19
+        mov  r31, r10
+        add  r27, r27, r27                 ; the list's bytes
+        li   r29, 0
+        jmp  bhk_p
+bhk_i:  mov  r21, r22
+        call bhput
+        mov  r16, r28
+        mov  r21, r28
+bhk_p:  lt   r17, r29, r27
+        jz   r17, bhk_c
+        mov  r17, r29
+        add  r17, r17, r32
+        ldx.16 r18, r28, r17               ; the row's place in the chunk
+        addi r29, r29, 2
+        add  r10, r31, r18
+        add  r18, r18, r18
+        add  r18, r18, r18
+        ldx.32 r22, r28, r18               ; its score's bits
+        lt   r17, r11, r12
+        jnz  r17, bhk_i                    ; room
+        sub  r17, r22, r13
+        ltu  r17, r17, r14                 ; worst < bits <= +inf
+        jnz  r17, bhk_i
+        addi r17, r13, -1
+        ne   r17, r22, r17
+        jnz  r17, bhk_p                    ; below the worst
+        li   r17, 32                       ; tied with it: the element decides
+        shl  r18, r22, r17
+        ldc  r17, 0xFFFFFFFF
+        xor  r20, r10, r17
+        or   r18, r18, r20
+        ltu  r17, r4, r18
+        jnz  r17, bhk_i
+        jmp  bhk_p
+bhk_r:  ret

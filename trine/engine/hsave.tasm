@@ -1,0 +1,485 @@
+; ---- HNSW in SAVE and LOAD (0.9.0's hnsw_save and hnsw_load) -------------
+; A table's section: u32 the indexes, then each: u32 its column, the header (8 u32: col_idx, M, M_max0,
+; ef_construction, seed, num_nodes, capacity, dim; 2 i32: entry_point, top_level), and when the capacity is not 0:
+; the tombstones, the levels (bytes), the level-0 lists (capacity x M_max0 i32), the level-0 counts (bytes), the
+; norms (binary32), then each node's u8 "has a block" and, when it has one and its level L >= 1, L x M i32 and L
+; counts. The root's first 40 bytes are that header. The file is written through Q1 (hctx) as a buffer.
+
+; hsave: the HNSW section of the table r47. Keeps r8-r62 (its engine memory counted at r51 + 88, as the hooks').
+hsave:  save r8, r62
+        ld.64 r62, r51, 88
+        call hctx
+        ld.64 r56, r58, 80                 ; the buffer
+        li   r57, 0
+        ld.32 r9, r47, 0
+        li   r10, 0
+        li   r11, 0
+hs_cn:  lt   r16, r10, r9                  ; the count first
+        jz   r16, hs_c1
+        mov  r1, r10
+        call colbase
+        addi r16, r0, 372
+        ldx.32 r16, r47, r16
+        jz   r16, hs_c2
+        addi r11, r11, 1
+hs_c2:  addi r10, r10, 1
+        jmp  hs_cn
+hs_c1:  mov  r1, r11
+        call hwi
+        li   r10, 0
+hs_ix:  lt   r16, r10, r9
+        jz   r16, hs_end
+        mov  r1, r10
+        call colbase
+        addi r16, r0, 372
+        ldx.32 r12, r47, r16
+        jz   r12, hs_nx
+        mov  r1, r10
+        call hwi
+        mov  r1, r12
+        call hsetr
+        mov  r1, r59
+        li   r2, 0
+        li   r3, 40
+        call hwb                           ; the header
+        ld.64 r13, r58, 56
+        jz   r13, hs_nx
+        li   r2, 1                         ; the tombstones, the levels
+        call hwbyt
+        li   r2, 0
+        call hwbyt
+        li   r14, 0
+hs_e0:  lt   r16, r14, r13                 ; the level-0 lists
+        jz   r16, hs_e1
+        mov  r1, r14
+        call hrec
+        addi r2, r1, 12
+        mov  r1, r0
+        ld.64 r3, r58, 40
+        li   r16, 2
+        shl  r3, r3, r16
+        call hwb
+        addi r14, r14, 1
+        jmp  hs_e0
+hs_e1:  li   r2, 2                         ; the counts
+        call hwbyt
+        li   r14, 0
+hs_nm:  lt   r16, r14, r13                 ; the norms
+        jz   r16, hs_hg
+        mov  r1, r14
+        call hrec
+        addi r2, r1, 4
+        mov  r1, r0
+        li   r3, 4
+        call hwb
+        addi r14, r14, 1
+        jmp  hs_nm
+hs_hg:  li   r14, 0
+hs_hl:  lt   r16, r14, r13                 ; the blocks
+        jz   r16, hs_nx
+        mov  r1, r14
+        call hrec
+        ldx.8 r11, r0, r1                  ; its level
+        addi r16, r1, 8
+        ldx.32 r12, r0, r16                ; its block
+        li   r1, 0
+        jz   r12, hs_h1
+        li   r1, 1
+hs_h1:  call hwu8
+        jz   r12, hs_hn
+        li   r16, 1
+        lt   r17, r11, r16
+        jnz  r17, hs_hn
+        mov  r1, r12
+        call hbref
+        ldx.32 r16, r0, r1                 ; L
+        lt   r17, r16, r11
+        jnz  r17, hs_hn                    ; a level past its block: only a crafted file has one
+        mov  r20, r0
+        mov  r21, r1
+        ld.64 r17, r58, 32
+        mul  r22, r16, r17
+        addi r22, r22, 1
+        li   r19, 2
+        shl  r22, r22, r19
+        addi r22, r22, 4
+        add  r22, r22, r21                 ; its counts
+        mov  r1, r20
+        addi r2, r21, 4
+        mul  r3, r11, r17
+        shl  r3, r3, r19
+        call hwb
+        mov  r1, r20
+        mov  r2, r22
+        mov  r3, r11
+        call hwb
+hs_hn:  addi r14, r14, 1
+        jmp  hs_hl
+hs_nx:  addi r10, r10, 1
+        jmp  hs_ix
+hs_end: call hwfl
+        st.64 r51, r62, 88
+        ret
+
+; hwb: r3 bytes of object r1 from offset r2 into the buffer (r56, r57 its bytes), written out as it fills.
+; Uses r0-r4, r16-r18, r24-r27, r30-r34.
+hwb:    jz   r3, hwb_r
+        ldc  r16, 65528
+        sub  r17, r16, r57
+        jnz  r17, hwb_c
+        call hwfl
+        ldc  r17, 65528
+hwb_c:  mov  r34, r3
+        lt   r18, r17, r34
+        jz   r18, hwb_m
+        mov  r34, r17
+hwb_m:  mov  r30, r56
+        mov  r31, r57
+        mov  r32, r1
+        mov  r33, r2
+        copy r30, r32, r34
+        add  r57, r57, r34
+        add  r2, r2, r34
+        sub  r3, r3, r34
+        jmp  hwb
+hwb_r:  ret
+
+; hwfl: the buffer written. Keeps r1-r4; uses r0, r24-r27.
+hwfl:   jz   r57, hwf_r
+        mov  r24, r1
+        mov  r25, r2
+        mov  r26, r3
+        mov  r27, r4
+        li   r1, 0
+        mov  r2, r56
+        li   r3, 0
+        mov  r4, r57
+        host 4110                          ; FWRITE
+        li   r57, 0
+        mov  r1, r24
+        mov  r2, r25
+        mov  r3, r26
+        mov  r4, r27
+hwf_r:  ret
+
+; hwu8, hwi: the byte, the u32 r1 into the buffer. Uses r0-r4, r16-r18, r24-r27, r30-r34.
+hwu8:   ldc  r16, 65528
+        lt   r17, r57, r16
+        jnz  r17, hu8_p
+        call hwfl
+hu8_p:  stx.8 r56, r1, r57
+        addi r57, r57, 1
+        ret
+hwi:    st.32 r15, r1, 0
+        mov  r1, r15
+        li   r2, 0
+        li   r3, 4
+        jmp  hwb
+
+; hwbyt: byte r2 of each record (0 its level, 1 its tombstone, 2 its level-0 count), capacity of them.
+; Uses r0-r4, r16-r19, r22, r24-r27, r30-r34.
+hwbyt:  mov  r22, r2
+        li   r19, 0
+hwy_l:  ld.64 r16, r58, 56
+        lt   r17, r19, r16
+        jz   r17, hwy_r
+        mov  r1, r19
+        call hrec
+        add  r16, r1, r22
+        ldx.8 r1, r0, r16
+        call hwu8
+        addi r19, r19, 1
+        jmp  hwy_l
+hwy_r:  ret
+
+; hload: one index of a LOAD (r15 the 344-byte scratch): its column, its header checked as 0.9.0's hnsw_load does,
+; a root, then the arrays read exactly. Its column's +372 gets it (a column past 31: destroyed). r0 1, or 0 when
+; the file falls short, a check fails or the index does not fit (the LOAD then fails). Keeps r8-r62 (its engine
+; memory counted at r51 + 88: LOAD's r62 is a string's length).
+hload:  save r8, r62
+        ld.64 r62, r51, 88
+        call hctx
+        jz   r0, hdl_no
+        li   r2, 4
+        call robj
+        jz   r0, hdl_no
+        ld.32 r8, r15, 0
+        ldc  r16, 0xFFFFFFFF
+        and  r8, r8, r16                   ; its column (u32)
+        li   r2, 40
+        call robj
+        jz   r0, hdl_no
+        ld.32 r9, r15, 4                   ; M 1..63
+        li   r1, 1
+        li   r2, 63
+        mov  r3, r9
+        call hrng
+        jz   r0, hdl_no
+        ld.32 r10, r15, 8                  ; M_max0 1..126
+        li   r2, 126
+        mov  r3, r10
+        call hrng
+        jz   r0, hdl_no
+        ld.32 r3, r15, 12                  ; ef_construction 1..100,000
+        ldc  r2, 100000
+        call hrng
+        jz   r0, hdl_no
+        ld.32 r11, r15, 24                 ; capacity 0..2^27
+        li   r1, 0
+        ldc  r2, 134217728
+        mov  r3, r11
+        call hrng
+        jz   r0, hdl_no
+        ld.32 r3, r15, 20                  ; num_nodes 0..capacity
+        mov  r2, r11
+        call hrng
+        jz   r0, hdl_no
+        ld.32 r3, r15, 28                  ; dim 1..65,536
+        li   r1, 1
+        ldc  r2, 65536
+        call hrng
+        jz   r0, hdl_no
+        ld.32 r3, r15, 32                  ; entry_point -1..capacity - 1
+        li   r1, -1
+        addi r2, r11, -1
+        call hrng
+        jz   r0, hdl_no
+        ld.32 r3, r15, 36                  ; top_level -1..127
+        li   r2, 127
+        call hrng
+        jz   r0, hdl_no
+        call hslab                         ; the root
+        jz   r0, hdl_no
+        mov  r12, r0
+        mov  r1, r0
+        call slab
+        mov  r13, r0
+        mov  r30, r13
+        li   r31, 0
+        mov  r32, r15
+        li   r33, 0
+        li   r34, 40
+        copy r30, r32, r34                 ; the header as read
+        li   r16, 0
+        st.32 r13, r16, 24                 ; capacity 0 until hgrow
+        ld.32 r16, r15, 16
+        ldc  r17, 0xFFFFFFFF
+        and  r16, r16, r17
+        jnz  r16, hd_s
+        li   r16, 1                        ; the random state restarts at the seed, or 1 (0.9.0's)
+hd_s:   li   r17, 0
+        add  r16, r16, r17
+        st.64 r13, r16, 40
+        li   r16, 2
+        shl  r16, r10, r16
+        addi r16, r16, 12
+        st.32 r13, r16, 48
+        ldc  r17, 65528
+        div  r17, r17, r16
+        st.32 r13, r17, 52
+        li   r16, -1
+        st.32 r13, r16, 56
+        mov  r1, r12
+        call hsetr
+        jz   r11, hd_put
+        mov  r1, r11
+        call hgrow
+        jz   r0, hdl_d
+        li   r2, 1                         ; the tombstones, the levels
+        call hrdby
+        jz   r0, hdl_d
+        li   r2, 0
+        call hrdby
+        jz   r0, hdl_d
+        li   r14, 0                        ; the level-0 lists, as many nodes as Q1 holds at a time
+        li   r16, 2
+        shl  r15, r10, r16                 ; a node's bytes (r15 is back from the stack at ret)
+        ldc  r16, 65528
+        div  r20, r16, r15
+        st.64 r58, r20, 264
+hd_e:   lt   r16, r14, r11
+        jz   r16, hd_c
+        sub  r21, r11, r14
+        ld.64 r20, r58, 264
+        lt   r16, r20, r21
+        jz   r16, hd_e1
+        mov  r21, r20
+hd_e1:  st.64 r58, r21, 272
+        mul  r3, r21, r15
+        call hrd
+        jz   r0, hdl_d
+        li   r20, 0
+hd_e2:  ld.64 r16, r58, 272
+        lt   r16, r20, r16
+        jz   r16, hd_e3
+        add  r1, r14, r20
+        call hrec
+        addi r31, r1, 12
+        mov  r30, r0
+        ld.64 r32, r58, 80
+        mul  r33, r20, r15
+        mov  r34, r15
+        copy r30, r32, r34
+        addi r20, r20, 1
+        jmp  hd_e2
+hd_e3:  ld.64 r16, r58, 272
+        add  r14, r14, r16
+        jmp  hd_e
+hd_c:   li   r2, 2                         ; the counts
+        call hrdby
+        jz   r0, hdl_d
+        li   r14, 0                        ; the norms, 16,382 at a time
+hl_nrm:   lt   r16, r14, r11
+        jz   r16, hd_h
+        sub  r21, r11, r14
+        ldc  r20, 16382
+        lt   r16, r20, r21
+        jz   r16, hd_n1
+        mov  r21, r20
+hd_n1:  st.64 r58, r21, 272
+        li   r16, 2
+        shl  r3, r21, r16
+        call hrd
+        jz   r0, hdl_d
+        li   r20, 0
+hd_n2:  ld.64 r16, r58, 272
+        lt   r16, r20, r16
+        jz   r16, hd_n3
+        add  r1, r14, r20
+        call hrec
+        ld.64 r16, r58, 80
+        li   r17, 2
+        shl  r17, r20, r17
+        ldx.32 r17, r16, r17
+        addi r16, r1, 4
+        stx.32 r0, r17, r16
+        addi r20, r20, 1
+        jmp  hd_n2
+hd_n3:  ld.64 r16, r58, 272
+        add  r14, r14, r16
+        jmp  hl_nrm
+hd_h:   li   r14, 0                        ; each node's block
+hd_hl:  lt   r16, r14, r11
+        jz   r16, hd_put
+        li   r3, 1
+        call hrd
+        jz   r0, hdl_d
+        ld.64 r16, r58, 80
+        ld.8 r16, r16, 0
+        and  r16, r16, r38
+        jz   r16, hd_hn
+        mov  r1, r14
+        call hrec
+        ldx.8 r15, r0, r1                  ; its level
+        li   r16, 1
+        lt   r17, r15, r16
+        jnz  r17, hd_hn                    ; below 1: nothing more (0.9.0's)
+        mov  r1, r15
+        call hbnew
+        jz   r0, hdl_d
+        mov  r20, r0
+        mov  r1, r14
+        call hrec
+        addi r16, r1, 8
+        stx.32 r0, r20, r16
+        ld.64 r17, r58, 32
+        mul  r3, r15, r17
+        li   r16, 2
+        shl  r3, r3, r16
+        st.64 r58, r20, 280
+        call hrd                           ; its lists
+        jz   r0, hdl_d
+        ld.64 r1, r58, 280
+        call hbref
+        mov  r30, r0
+        addi r31, r1, 4
+        ld.64 r32, r58, 80
+        li   r33, 0
+        ld.64 r17, r58, 32
+        mul  r34, r15, r17
+        li   r16, 2
+        shl  r34, r34, r16
+        copy r30, r32, r34
+        mov  r3, r15
+        call hrd                           ; its counts
+        jz   r0, hdl_d
+        ld.64 r1, r58, 280
+        call hbref
+        mov  r30, r0
+        ld.64 r17, r58, 32
+        mul  r16, r15, r17
+        addi r16, r16, 1
+        li   r17, 2
+        shl  r16, r16, r17
+        addi r16, r16, 4
+        add  r31, r1, r16
+        ld.64 r32, r58, 80
+        li   r33, 0
+        mov  r34, r15
+        copy r30, r32, r34
+hd_hn:  addi r14, r14, 1
+        jmp  hd_hl
+hd_put: li   r16, 32
+        lt   r17, r8, r16
+        jz   r17, hd_big
+        mov  r1, r8
+        call colbase
+        addi r16, r0, 372
+        stx.32 r47, r12, r16               ; a column's earlier one is lost (0.9.0 leaks it too)
+        li   r0, 1
+        jmp  hdl_x
+hd_big: mov  r1, r12                       ; a column past the last, read whole: destroyed (0.9.0's)
+        call hdestroy
+        li   r0, 1
+        jmp  hdl_x
+hdl_d:  mov  r1, r12
+        call hdestroy
+hdl_no: li   r0, 0
+hdl_x:  st.64 r51, r62, 88
+        ret
+
+; hrng: r0 1 when r1 <= r3 <= r2 (signed). Uses r16.
+hrng:   li   r0, 0
+        lt   r16, r3, r1
+        jnz  r16, hrg_r
+        lt   r16, r2, r3
+        jnz  r16, hrg_r
+        li   r0, 1
+hrg_r:  ret
+
+; hrd: r3 (<= 65,528) bytes of the file into Q1. r0 1 if they were all there. Uses r0-r4.
+hrd:    ld.64 r1, r58, 80
+        li   r2, 0
+        call br                            ; through LOAD's buffer (save.tasm)
+        ret
+
+; hrdby: capacity bytes of the file into byte r2 of each record. r0 1 if they were all there. Uses r0-r4,
+; r16-r22.
+hrdby:  mov  r22, r2
+        li   r19, 0
+hrb_l:  ld.64 r16, r58, 56
+        lt   r17, r19, r16
+        jz   r17, hrb_y
+        sub  r3, r16, r19
+        ldc  r17, 65528
+        lt   r18, r17, r3
+        jz   r18, hrb_r
+        mov  r3, r17
+hrb_r:  mov  r21, r3
+        call hrd
+        jz   r0, hrb_n
+        li   r20, 0
+hrb_c:  lt   r16, r20, r21
+        jz   r16, hrb_x
+        add  r1, r19, r20
+        call hrec
+        ld.64 r16, r58, 80
+        ldx.8 r17, r16, r20
+        add  r16, r1, r22
+        stx.8 r0, r17, r16
+        addi r20, r20, 1
+        jmp  hrb_c
+hrb_x:  add  r19, r19, r21
+        jmp  hrb_l
+hrb_y:  li   r0, 1
+hrb_n:  ret

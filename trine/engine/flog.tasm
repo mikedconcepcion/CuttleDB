@@ -1,0 +1,56 @@
+; flog.tasm: the engine's logarithms. Each was a host request, answered by the C library's log;
+; each now calls Trine's own, correctly rounded (Trine's lib/fp_log.tasm, joined after the engine by
+; engine/build.py). The request numbers 4120 and 4122 stay reserved.
+;
+;   n_log     r1 a binary64's bits -> r0 log's bits. Like the request it replaces (4122 LOG: BM25's idf), only r0
+;             changes: num.tasm's n_save and n_restore keep the rest.
+;   n_hlevel  r1 the handle's state, r2 M (1..63) -> r0 a node's level, r1 the state advanced: 0.9.0's sample_level
+;             (4120 HLEVEL). xorshift (13, 7, 17), a state of 0 first made 0x9E3779B97F4A7C15; r = (((x
+;             0x2545F4914F6CDD1D) >> 11) + 1) / 2^53; level = floor(-log(r) / log(M)) clamped to 0..16, 0 when M is
+;             1 (m_L infinite). Changes r0-r7 and r16-r34, as its callers allow.
+
+n_log:  call n_save
+        call fp_log
+        jmp  n_restore
+
+n_hlevel:
+        jnz  r1, nh_x
+        ldc  r1, 0x9E3779B97F4A7C15
+nh_x:   li   r0, 13
+        shl  r16, r1, r0
+        xor  r1, r1, r16
+        li   r0, 7
+        shr  r16, r1, r0
+        xor  r1, r1, r16
+        li   r0, 17
+        shl  r16, r1, r0
+        xor  r1, r1, r16                   ; the state advanced
+        li   r0, 1
+        eq   r16, r2, r0
+        jnz  r16, nh_0
+        mov  r32, r1                       ; kept over the logs: lib/ never changes r32-r63
+        mov  r33, r2
+        ldc  r0, 0x2545F4914F6CDD1D
+        mul  r16, r1, r0
+        li   r0, 11
+        shr  r16, r16, r0
+        addi r16, r16, 1
+        i2f  r16, r16                      ; exact: 1 .. 2^53
+        ldc  r0, 0x3CA0000000000000        ; 2^-53
+        fmul r1, r16, r0                   ; r, exact
+        call fp_log
+        fneg r34, r0                       ; -log(r)
+        i2f  r1, r33
+        call fp_log                        ; log(M)
+        ldc  r16, 0x3FF0000000000000
+        fdiv r16, r16, r0                  ; m_L = 1 / log(M)
+        fmul r16, r34, r16
+        f2i  r0, r16                       ; floor: at least 0 (or -0), under 54
+        li   r16, 16
+        lt   r17, r16, r0
+        jz   r17, nh_r
+        li   r0, 16
+nh_r:   mov  r1, r32
+        ret
+nh_0:   li   r0, 0
+        ret

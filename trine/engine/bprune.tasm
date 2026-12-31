@@ -1,0 +1,323 @@
+; ---- a query of several terms scores only the rows that can reach the best k ---------------------------
+; bsrch's form with a score for every row (btext.tasm, bmany.tasm) adds every posting of every term. Here, when the
+; terms are not equally common, most postings are passed over after one read, and the k best come out the same
+; bits:
+; 1. The probe. p is the term with the fewest postings among those with k or more. Its postings are read once, each
+;    one's idf x w rounded to binary32, the k greatest kept (s_bpr + 1024): t is the least of them. A row's score is
+;    a sum of positive contributions, each addition rounded to the nearest binary32, so it is never under the
+;    binary32 of one of them: k rows end at t or above.
+; 2. The essential terms: by postings, fewest first, up to p and on until the others' sum of idf (k1 + 1), times
+;    1.00001, is under t. idf (k1 + 1) bounds a contribution (A + B dl is 0 or more in the exact range); the
+;    1.00001 covers the roundings (16 additions at most, 2^-24 each, and binary64's). A row in no essential term's
+;    postings ends under t: not among the k best, and tied with none of them.
+; 3. The marks: every live row of the essential terms' postings gets the score -0.0 and its place in its chunk's
+;    list, as bsrch's loop lists a first touch; the chunks' counts are kept in the directory.
+; 4. The scores: every term in the query's order, as bsrch's loop, but a posting whose row's score is all zero
+;    bits is passed over before its tf and its length are read. -0.0 + x is x, so a marked row ends with the bits
+;    bsrch's loop gives it. A contribution is 1e-33 or more (idf 2e-16, w 5e-18 at the least), so no marked row
+;    is left at -0.0 or comes back to zero bits.
+; Then bsrch's own loop is left nothing (each term's first block in s_bterm zeroed), and its pass for the best
+; (bhch) reads the lists: the hits are the marked rows, k or more.
+; Not applied, and then no score was written: one term or more than 16, k over 64, outside the exact range, no
+; term with k postings, every term essential, the root's +92 set (below); and two tests of cost, the same before
+; the probe (with 4/5 of p's idf (k1 + 1) for t, which is always under it) and after it: the essential terms hold
+; half the query's postings at the most (a third and a quarter were slower on the benchmark's queries).
+; A row listed twice by a term would break 2. A term's postings are only added by badd: at a build (each row
+; once), after bpurge took the row out of every term (bremove), and at an INSERT, where the slot is new or a
+; tombstone unless the index is older than the table (one put back by a ROLLBACK after another connection's
+; DELETE, or after an undo that the full handle skipped). bp_add, in the place of the INSERT's call of badd, sets
+; the root's +92 when the slot is active: from then on the index is scored whole, until it is built again.
+; The place of this file and of bpmark.tasm (the marks, the scores, bp_add): after everything (build.py's LAST),
+; reached by the targets of two calls that were there (the placement rule: no instruction before them added, moved
+; or changed in length).
+
+; bprune: bsnew's results (r0 the directory or 0, r6, r30), from bsrch's call. Keeps what bsrch holds across that
+; call: r7 (k), r8, r10 (1: the exact range), r13 (the terms), r14 (the table of w or 0), r15, r25 (B), r26 (A),
+; r28 (k1 + 1). Uses r0-r5, r9, r11, r12, r16-r24, r27, r29, r31-r37.
+bprune: call bsnew
+        jz   r0, bp_x
+        jz   r10, bp_x                     ; not the exact range
+        li   r16, 2
+        lt   r17, r13, r16
+        jnz  r17, bp_x
+        li   r16, 16
+        lt   r17, r16, r13
+        jnz  r17, bp_x
+        ldc  r16, 64
+        lt   r17, r16, r7
+        jnz  r17, bp_x
+        ld.32 r16, r8, 92
+        jnz  r16, bp_x                     ; a slot was added to while active: a term may list a row twice
+        mov  r9, r0                        ; the directory
+        mov  r11, r28                      ; k1 + 1
+        mov  r24, r14                      ; the table of w
+        ldd  r12, s_bpr                    ; a term 32 bytes: +0 its postings, +8 idf (k1 + 1), +16 essential
+        ldd  r19, s_bq
+        ldd  r20, s_bterm
+        li   r1, 0                         ; the term
+        li   r2, 0                         ; the postings of all
+        li   r3, -1                        ; p
+        li   r4, 0                         ; p's postings
+bp_a:   lt   r16, r1, r13
+        jz   r16, bp_a9
+        li   r16, 2
+        shl  r16, r1, r16
+        ldx.32 r17, r19, r16               ; the term's record (hbref, inline)
+        li   r16, 16
+        shr  r18, r17, r16
+        shl  r18, r18, r16
+        add  r18, r18, r50
+        ldc  r16, 65535
+        and  r17, r17, r16
+        addi r17, r17, 16
+        ldx.32 r22, r18, r17               ; its postings
+        li   r16, 4
+        shl  r16, r1, r16
+        ldx.64 r17, r20, r16               ; its first block, as phase 1 left it (0: no live posting)
+        addi r18, r16, 8
+        ldx.64 r18, r20, r18               ; idf
+        jnz  r17, bp_a1
+        li   r22, 0
+bp_a1:  li   r23, 5
+        shl  r23, r1, r23
+        stx.64 r12, r22, r23
+        fmul r16, r18, r11
+        addi r23, r23, 8
+        stx.64 r12, r16, r23
+        add  r2, r2, r22
+        lt   r16, r22, r7
+        jnz  r16, bp_a5                    ; fewer than k: not p
+        li   r16, 0
+        lt   r16, r3, r16
+        jnz  r16, bp_a4
+        lt   r16, r22, r4
+        jz   r16, bp_a5
+bp_a4:  mov  r3, r1
+        mov  r4, r22
+bp_a5:  addi r1, r1, 1
+        jmp  bp_a
+bp_a9:  li   r16, 0
+        lt   r16, r3, r16
+        jnz  r16, bp_n                     ; no term has k postings
+        ldc  r16, 512
+        stx.64 r12, r3, r16                ; p, kept
+        ldc  r16, 536
+        stx.64 r12, r2, r16                ; and the postings of all
+        li   r16, 5                        ; the first test of cost, before a posting is read: the essential terms
+        shl  r16, r3, r16                  ; t could give at the most (t is under p's idf (k1 + 1): taken here as
+        addi r16, r16, 8                   ; 4/5 of it) must leave something, and hold half the postings at the
+        ldx.64 r4, r12, r16                ; most
+        ldc  r5, 0x3FF4000000000000        ; 1.25
+        call bp_es
+        li   r16, 0
+        lt   r16, r3, r16
+        jnz  r16, bp_n
+        add  r16, r3, r3
+        ldc  r17, 536
+        ldx.64 r17, r12, r17
+        lt   r16, r17, r16
+        jnz  r16, bp_n
+        ldc  r16, 512
+        ldx.64 r3, r12, r16
+        li   r16, 4
+        shl  r16, r3, r16
+        ldd  r17, s_bterm
+        ldx.64 r20, r17, r16               ; p's first block
+        addi r16, r16, 8
+        ldx.64 r36, r17, r16               ; its idf
+        li   r0, 13
+        ldc  r1, 8191
+        li   r2, 2
+        li   r23, 0
+        li   r29, 4
+        li   r31, 3
+        li   r33, -1                       ; the chunk of dl: none yet
+        li   r4, 0                         ; the least of the k kept: 0 until k are
+        ldc  r16, 520
+        stx.64 r12, r23, r16               ; kept
+        ldd  r28, s_bwt                    ; the loops' three references, as bsrch's: checked where they are entered
+        mov  r21, r28
+        jmp  bp_pe
+; The probe. The loop is written as bsrch's (the hot-loop rule): the block's slab in r16, the chunk of dl in r21;
+; the next block, another chunk and a value among the k greatest leave it backwards. The k kept are at s_bpr +
+; 1024, their count at +520, the place of the least at +528; r4 is the least (0 until k are kept).
+bp_ph:  ldc  r22, 520                      ; r18 among the k greatest so far: one more kept
+        ldx.64 r5, r12, r22
+        lt   r17, r5, r7
+        jz   r17, bp_pr
+        shl  r17, r5, r31
+        ldc  r19, 1024
+        add  r17, r17, r19
+        stx.64 r12, r18, r17
+        addi r5, r5, 1
+        stx.64 r12, r5, r22
+        lt   r17, r5, r7
+        jnz  r17, bp_pp
+        jmp  bp_pm
+bp_pr:  ldc  r22, 528                      ; or the least of them replaced
+        ldx.64 r5, r12, r22
+        shl  r17, r5, r31
+        ldc  r19, 1024
+        add  r17, r17, r19
+        stx.64 r12, r18, r17
+bp_pm:  ldc  r22, 1024                     ; the least of the k, and its place
+        ldx.64 r4, r12, r22
+        li   r5, 0
+        li   r17, 1
+bp_pq:  lt   r19, r17, r7
+        jz   r19, bp_pu
+        shl  r19, r17, r31
+        add  r19, r19, r22
+        ldx.64 r19, r12, r19
+        lt   r18, r19, r4
+        jz   r18, bp_pv
+        mov  r4, r19
+        mov  r5, r17
+bp_pv:  addi r17, r17, 1
+        jmp  bp_pq
+bp_pu:  ldc  r22, 528
+        stx.64 r12, r5, r22
+        jmp  bp_pp
+bp_pe:  jz   r20, bp_pz
+        li   r17, 16                       ; hbref, inline
+        shr  r18, r20, r17
+        shl  r16, r18, r17
+        add  r16, r16, r50
+        ldc  r17, 65535
+        and  r35, r20, r17
+        addi r17, r35, 4
+        ldx.16 r34, r16, r17
+        ldx.32 r20, r16, r35
+        addi r35, r35, 8
+        shl  r34, r34, r31
+        add  r34, r34, r35
+        jmp  bp_pp
+bp_pk:  mov  r33, r17                      ; another chunk of dl (bdlc, inline)
+        add  r18, r17, r17
+        ldc  r19, 2144
+        add  r18, r18, r19
+        ldx.16 r18, r8, r18
+        li   r19, 16
+        shl  r21, r18, r19
+        add  r21, r21, r50
+bp_pp:  lt   r17, r35, r34
+        jz   r17, bp_pe
+        ldx.32 r3, r16, r35                ; the row
+        shr  r17, r3, r0
+        ne   r18, r17, r33
+        jnz  r18, bp_pk
+        addi r17, r35, 4
+        ldx.32 r37, r16, r17               ; tf
+        addi r35, r35, 8
+        and  r22, r3, r1
+        shl  r22, r22, r2
+        ldx.32 r17, r21, r22               ; dl
+        lt   r18, r17, r23
+        jnz  r18, bp_pp                    ; tombstoned
+        jz   r24, bp_pc
+        shr  r18, r17, r29
+        or   r18, r18, r37
+        shr  r18, r18, r29
+        jnz  r18, bp_pc                    ; tf 16 or more, or dl 256 or more
+        shl  r19, r37, r29
+        shl  r19, r19, r29
+        or   r19, r19, r17
+        shl  r19, r19, r31
+        ldx.64 r18, r24, r19               ; w from the table when it is there (nothing is filled here)
+        jnz  r18, bp_pw
+bp_pc:  i2f  r27, r37
+        fmul r18, r27, r11                 ; w, as bsrch's loop: tf (k1 + 1) / (tf + (A + B dl))
+        i2f  r32, r17
+        fmul r32, r25, r32
+        fadd r32, r26, r32
+        fadd r32, r27, r32
+        fdiv r18, r18, r32
+bp_pw:  fmul r18, r36, r18                 ; idf w
+        f2s  r18, r18                      ; binary32: positive, so the bits order as the values
+        lt   r17, r4, r18
+        jnz  r17, bp_ph
+        jmp  bp_pp
+bp_pz:  ldc  r16, 520
+        ldx.64 r16, r12, r16
+        lt   r17, r16, r7
+        jnz  r17, bp_n                     ; p has fewer than k live postings
+        s2f  r4, r4                        ; t
+        ldc  r5, 0x3FF0000A7C5AC472        ; 1.00001
+        call bp_es
+        li   r16, 0
+        lt   r16, r3, r16
+        jnz  r16, bp_n                     ; every term essential: nothing to pass over
+        add  r16, r3, r3                   ; the second test of cost: as the first, with t known
+        ldc  r17, 536
+        ldx.64 r17, r12, r17
+        lt   r16, r17, r16
+        jz   r16, bp_d                     ; the marks and the scores: bpmark.tasm
+bp_n:   mov  r0, r9
+        mov  r28, r11
+bp_x:   ret
+
+; bp_es: the essential terms under the threshold r4 (binary64) and the factor r5: each term's +16 set (one with no
+; posting always: it has nothing to mark and nothing to bound). The term with the fewest postings of those left
+; joins them, until p is among them and the others' sum of idf (k1 + 1), times r5, is under r4. r3 their
+; postings, or -1 when every term is essential. Uses r16-r19, r22, r27, r32.
+bp_es:  li   r17, 0
+bp_s0:  lt   r16, r17, r13
+        jz   r16, bp_s1
+        li   r16, 5
+        shl  r27, r17, r16
+        ldx.64 r16, r12, r27
+        li   r18, 0
+        jnz  r16, bp_s9
+        li   r18, 1
+bp_s9:  addi r27, r27, 16
+        stx.64 r12, r18, r27
+        addi r17, r17, 1
+        jmp  bp_s0
+bp_s1:  li   r3, 0
+bp_c:   li   r17, 0
+        li   r18, 0                        ; the others' sum
+        li   r19, -1                       ; the one of them with the fewest postings
+        li   r22, 0
+bp_c1:  lt   r16, r17, r13
+        jz   r16, bp_c5
+        li   r16, 5
+        shl  r27, r17, r16
+        addi r16, r27, 16
+        ldx.64 r16, r12, r16
+        jnz  r16, bp_c4
+        addi r16, r27, 8
+        ldx.64 r16, r12, r16
+        fadd r18, r18, r16
+        ldx.64 r16, r12, r27
+        li   r32, 0
+        lt   r32, r19, r32
+        jnz  r32, bp_c3
+        lt   r32, r16, r22
+        jz   r32, bp_c4
+bp_c3:  mov  r19, r17
+        mov  r22, r16
+bp_c4:  addi r17, r17, 1
+        jmp  bp_c1
+bp_c5:  li   r16, 0
+        lt   r16, r19, r16
+        jz   r16, bp_c7
+        li   r3, -1
+        ret
+bp_c7:  ldc  r16, 512
+        ldx.64 r16, r12, r16               ; p
+        li   r17, 5
+        shl  r16, r16, r17
+        addi r16, r16, 16
+        ldx.64 r16, r12, r16
+        jz   r16, bp_c6                    ; p not among them yet
+        fmul r16, r18, r5
+        flt  r16, r16, r4
+        jz   r16, bp_c6
+        ret                                ; the others cannot reach r4
+bp_c6:  li   r16, 5
+        shl  r16, r19, r16
+        addi r16, r16, 16
+        li   r17, 1
+        stx.64 r12, r17, r16
+        add  r3, r3, r22
+        jmp  bp_c

@@ -5,14 +5,21 @@
 # image is ~25 MB and runs as UID 65532.
 #
 # Build:
-#     docker build --build-arg VERSION=0.6.0 -t cuttledb:0.6.0 .
+#     docker build --build-arg VERSION=1.1.0 -t cuttledb:1.1.0 .
 #
 # Run:
-#     docker run --rm -p 7780:7780 cuttledb:0.6.0
+#     docker run --rm -p 127.0.0.1:7780:7780 cuttledb:1.1.0
 #     docker run --rm -p 7780:7780 \
 #                -v cuttle-wal:/var/lib/cuttledb/wal \
-#                cuttledb:0.6.0 \
-#                --cuttledb 7780 --wal-dir /var/lib/cuttledb/wal
+#                cuttledb:1.1.0 \
+#                --cuttledb 7780 --bind 0.0.0.0 --auth YOUR_TOKEN \
+#                --wal-dir /var/lib/cuttledb/wal
+#
+# Since 1.1.0 the server listens on its own machine only unless --bind says
+# otherwise; inside a container that would be the container alone, so the
+# default command below gives it. What may reach the port is then decided by
+# docker's -p: 127.0.0.1:7780:7780 keeps it to this machine. Give --auth
+# before opening it to others.
 #
 # Verify on host:
 #     curl http://localhost:7780/health    # → +PONG
@@ -58,8 +65,8 @@ RUN TAG=$(cat /work/.tag) && \
         "https://github.com/mikedconcepcion/CuttleDB/releases/download/${TAG}/${ASSET}.cosign.bundle" && \
     cosign verify-blob \
         --bundle cuttledb-server.cosign.bundle \
-        --certificate-identity-regexp '.*' \
-        --certificate-oidc-issuer-regexp '.*' \
+        --certificate-identity-regexp '^https://github.com/mikedconcepcion/CuttleDB/' \
+        --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
         cuttledb-server && \
     chmod +x cuttledb-server
 
@@ -91,4 +98,4 @@ VOLUME ["/var/lib/cuttledb/wal"]
 # at GET http://<host>:7780/health (pre-auth, returns "+PONG\r\n").
 
 ENTRYPOINT ["/usr/local/bin/cuttledb-server"]
-CMD ["--cuttledb", "7780", "--wal-dir", "/var/lib/cuttledb/wal"]
+CMD ["--cuttledb", "7780", "--bind", "0.0.0.0", "--wal-dir", "/var/lib/cuttledb/wal"]

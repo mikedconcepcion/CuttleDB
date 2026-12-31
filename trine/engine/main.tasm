@@ -1,0 +1,542 @@
+; CuttleDB on Trine: the engine. One line in, 0.9.0's reply out.
+;
+; The host (host/cdb.c) puts the line in an object and calls `main`; at `halt` r0 is the reply's length and the
+; reply is in r43 (bytes 0..32767) and r44 (32768..65535). host/build.sh concatenates engine/*.tasm, main first.
+;
+; Registers kept across a command:
+;   r38 255 (byte mask)             r40 the line (host)     r41 its length n (host) r42 p, the parse cursor
+;   r43 reply chunk 0               r44 reply chunk 1       r45 send_n, the reply's length so far
+;   r39 the line's clock reading (-1 until its first event: feed.tasm)
+;   r46 the lent handle's slab 0    r47 the current table's slab
+;   r50 the reference to lent slab 0's payload (host; slab k is r50 + (k << 16))     r51 a 64-byte scratch object
+;   (80 bytes: +64 and +72 hold two objects the index code makes once a line)
+; Helpers (called) use r0-r7 and r16-r37 only, and save r8-r15 if they touch them. Verb handlers (jumped to from
+; the dispatch, never called) own r8-r15 and r52-r62.
+; Characters are written in decimal with the character in a comment (Trine has no character literals).
+; Host requests (4096 + k, the embedder's range): 4097 LEND, 4098 OPEN, 4099 CLOSE, 4100 ENSURE, 4105 CLOCK,
+; 4106 FLUSH, 4107 EVENT, 4108 LOGLINE, 4109 FOPEN, 4110 FWRITE, 4111 FREAD, 4112 FSTRW, 4113 FCLOSE, 4114 INTERNAL,
+; 4115 TX; 4101, 4102, 4117, 4118, 4124 and 4125 (reading numbers) are reserved: the engine reads them itself
+; (num.tasm, over Trine's lib/fp_read.tasm); so are 4103, 4104, 4116, 4119 and 4123 (printing
+; numbers: fmt.tasm, over lib/fp_print.tasm), and 4120 HLEVEL and 4122 LOG (logarithms:
+; flog.tasm, over lib/fp_log.tasm);
+; 4126-4133 HBATCH, HWORK, HNEXT, HPUT, HTAKE, HGROUP, HPPUT, HPTAKE (host/hbatch.c), 4134 FREADN,
+; 4135-4139 GBATCH, GWORK, GNEXT, GPUT, GTAKE (host/gbatch.c)
+; (host/req.c says what each takes and gives).
+; The transaction (tx.tasm): r48 1 inside one, r49 its handle, r63 its undo entries plus lines (host).
+; GROUPBY, JOIN and KNN also use r62: the bytes of the engine's own memory they took this line
+; (rel.tasm).
+
+.mem 33554432                              ; Trine's most: GROUPBY and JOIN work in it
+.entry main
+
+main:
+        li   r38, 255
+        li   r39, -1                       ; the line's clock reading: none yet
+        ldd  r51, s_scr                    ; 64 of scratch; +64 slfree's zero object, +72 kbuf's (index.tasm), +80 HNSW's
+        li   r16, 0                        ; (hnsw.tasm, made at its first use in the line), +88 the engine memory the
+        st.64 r51, r16, 0                  ; HNSW hooks, SAVE and LOAD took (their callers' r62 is theirs). A data item,
+        st.64 r51, r16, 8                  ; zeroed here as a fresh arena object would be: an alloc.arena per line
+        st.64 r51, r16, 16                 ; left compiled code and came back
+        st.64 r51, r16, 24
+        st.64 r51, r16, 32
+        st.64 r51, r16, 40
+        st.64 r51, r16, 48
+        st.64 r51, r16, 56
+        st.64 r51, r16, 64
+        st.64 r51, r16, 72
+        st.64 r51, r16, 80
+        st.64 r51, r16, 88
+        st.64 r51, r16, 96                 ; LOAD's scratch (save.tasm, br)
+        li   r62, 0                        ; the engine memory this line took (rel.tasm)
+        ldd  r43, s_short                  ; short replies, a data item (only send_n bytes are read); bigrep's are 2 x 32 KiB
+        mov  r44, r43
+        li   r45, 0
+        li   r42, 0
+        jnz  r41, nm_verb                  ; numread.tasm, then m_verb
+        ldd  r1, s_empty
+        li   r2, 12
+        call out_lit
+        jmp  finish
+m_verb: li   r16, 4
+        lt   r17, r41, r16
+        jnz  r17, bad                      ; no verb is shorter than 4 bytes
+        ld.32 r20, r40, 0                  ; the first four bytes, little-endian
+        ldc  r21, 0x474E4950               ; "PING"
+        eq   r22, r20, r21
+        jnz  r22, v_ping
+        ldc  r21, 0x44414800               ; "\0HAD": the host's HNSW add after a checkpoint, or its repack (repack.tasm)
+        eq   r22, r20, r21
+        jnz  r22, rp_in
+        ldc  r21, 0x52534800               ; "\0HSR": a batch's worker (hbatch.tasm; or gpar.tasm's)
+        eq   r22, r20, r21
+        jnz  r22, v_hsrw
+        ldc  r21, 0x4C4C4548               ; "HELL"
+        eq   r22, r20, r21
+        jnz  r22, v_hello
+        ldc  r21, 0x4E45504F               ; "OPEN"
+        eq   r22, r20, r21
+        jnz  r22, v_open
+        ldc  r21, 0x534F4C43               ; "CLOS"
+        eq   r22, r20, r21
+        jnz  r22, v_close
+        ldc  r21, 0x454C4544               ; "DELE"
+        eq   r22, r20, r21
+        jnz  r22, v_delete
+        ldc  r21, 0x4E554F43               ; "COUN"
+        eq   r22, r20, r21
+        jnz  r22, v_count
+        ldc  r21, 0x204D5553               ; "SUM "
+        eq   r22, r20, r21
+        jnz  r22, v_agg
+        ldc  r21, 0x204E494D               ; "MIN "
+        eq   r22, r20, r21
+        jnz  r22, v_agg
+        ldc  r21, 0x2058414D               ; "MAX "
+        eq   r22, r20, r21
+        jnz  r22, v_agg
+        ldc  r21, 0x45534E49               ; "INSE"
+        eq   r22, r20, r21
+        jnz  r22, v_insert
+        ldc  r21, 0x20544547               ; "GET "
+        eq   r22, r20, r21
+        jnz  r22, v_get
+        ldc  r21, 0x41455243               ; "CREA"
+        eq   r22, r20, r21
+        jnz  r22, v_create
+        ldc  r21, 0x574C4544               ; "DELW"
+        eq   r22, r20, r21
+        jnz  r22, v_delw
+        ldc  r21, 0x41445055               ; "UPDA"
+        eq   r22, r20, r21
+        jnz  r22, v_update
+        ldc  r21, 0x52445055               ; "UPDR"
+        eq   r22, r20, r21
+        jnz  r22, v_updr
+        ldc  r21, 0x554F4346               ; "FCOU"
+        eq   r22, r20, r21
+        jnz  r22, v_fcount
+        ldc  r21, 0x474C4553               ; "SELG"
+        eq   r22, r20, r21
+        jnz  r22, v_selgt
+        ldc  r21, 0x45544C41               ; "ALTE"
+        eq   r22, r20, r21
+        jnz  r22, v_alter
+        ldc  r21, 0x20474F4C               ; "LOG "
+        eq   r22, r20, r21
+        jnz  r22, v_log
+        ldc  r21, 0x4F464E49               ; "INFO"
+        eq   r22, r20, r21
+        jnz  r22, v_info
+        ldc  r21, 0x54415453               ; "STAT"
+        eq   r22, r20, r21
+        jnz  r22, v_stats
+        ldc  r21, 0x45564153               ; "SAVE"
+        eq   r22, r20, r21
+        jnz  r22, v_save
+        ldc  r21, 0x44414F4C               ; "LOAD"
+        eq   r22, r20, r21
+        jnz  r22, v_load
+        ldc  r21, 0x49474542               ; "BEGI"
+        eq   r22, r20, r21
+        jnz  r22, v_begin
+        ldc  r21, 0x4D4D4F43               ; "COMM"
+        eq   r22, r20, r21
+        jnz  r22, v_commit
+        ldc  r21, 0x4C4C4F52               ; "ROLL"
+        eq   r22, r20, r21
+        jnz  r22, v_rollback
+        ldc  r21, 0x45444E49               ; "INDE"
+        eq   r22, r20, r21
+        jnz  r22, v_index
+        ldc  r21, 0x444E4946               ; "FIND", "FINDC"
+        eq   r22, r20, r21
+        jnz  r22, v_find
+        ldc  r21, 0x554F5247               ; "GROU"
+        eq   r22, r20, r21
+        jnz  r22, v_groupby
+        ldc  r21, 0x4E494F4A               ; "JOIN"
+        eq   r22, r20, r21
+        jnz  r22, v_join
+        ldc  r21, 0x204E4E4B               ; "KNN "
+        eq   r22, r20, r21
+        jnz  r22, v_knn
+        ldc  r21, 0x4145534C               ; "LSEA"
+        eq   r22, r20, r21
+        jnz  r22, v_lsearch
+        ldc  r21, 0x52414553               ; "SEAR"
+        eq   r22, r20, r21
+        jnz  r22, v_search
+        ldc  r21, 0x41455342               ; "BSEA"
+        eq   r22, r20, r21
+        jnz  r22, v_bsearch
+bad:    li   r45, 0
+        ldd  r1, s_bad
+        li   r2, 10
+        call out_lit
+finish: mov  r0, r45
+        halt
+
+; ---- the small verbs ----------------------------------------------------------------------------------------
+v_ping: li   r16, 4
+        ne   r17, r41, r16                 ; PING is exact: n == 4
+        jnz  r17, bad
+        ldd  r1, s_pong
+        li   r2, 10
+        call out_lit
+        jmp  finish
+v_hello: li  r16, 5                        ; "HELLO", then the end or a space
+        lt   r17, r41, r16
+        jnz  r17, bad
+        ld.8 r18, r40, 4
+        li   r19, 79                       ; 'O'
+        ne   r17, r18, r19
+        jnz  r17, bad
+        eq   r17, r41, r16
+        jnz  r17, vh_ok
+        ld.8 r18, r40, 5
+        li   r19, 32                       ; ' '
+        ne   r17, r18, r19
+        jnz  r17, bad
+vh_ok:  ldd  r1, s_hello
+        li   r2, 28
+        call out_lit
+        jmp  finish
+v_open: li   r16, 4                        ; "OPEN", then the end or a space
+        eq   r17, r41, r16
+        jnz  r17, vo_ok
+        ld.8 r18, r40, 4
+        li   r19, 32
+        ne   r17, r18, r19
+        jnz  r17, bad
+vo_ok:  host 4098                          ; OPEN: the lowest free handle, or -1
+        mov  r1, r0
+        call ok_int
+        jmp  finish
+v_close: li  r16, 6                        ; "CLOSE " (n >= 6)
+        lt   r17, r41, r16
+        jnz  r17, bad
+        ld.16 r18, r40, 4
+        li   r19, 8261                     ; "E " = 0x2045
+        ne   r17, r18, r19
+        jnz  r17, bad
+        li   r42, 6
+        call pnum
+        jnz  r1, bad
+        mov  r1, r0
+        host 4099                          ; CLOSE: 1 closed, 0 no such handle
+        jz   r0, bad
+        ldd  r1, s_ok
+        li   r2, 5
+        call out_lit
+        jmp  finish
+
+; ---- parsing ------------------------------------------------------------------------------------------------
+
+; pint: 0.9's tcph_parse_int at byte r1: one optional '-', then digits, wrapping at 32 bits.
+; r0 the value (an int32, sign-extended), r1 1 if no digit was read (else 0), r2 the offset after it.
+pint:   li   r16, 0                        ; v
+        li   r17, 0                        ; neg
+        li   r18, 0                        ; any digit
+        lt   r19, r1, r41
+        jz   r19, pi_dig
+        ldx.8 r20, r40, r1
+        li   r21, 45                       ; '-'
+        ne   r19, r20, r21
+        jnz  r19, pi_dig
+        li   r17, 1
+        addi r1, r1, 1
+pi_dig: li   r21, 10
+pi_lp:  lt   r19, r1, r41
+        jz   r19, pi_end
+        ldx.8 r20, r40, r1
+        addi r20, r20, -48                 ; '0'
+        ltu  r19, r20, r21                 ; 0..9 (anything below '0' wraps to a huge unsigned)
+        jz   r19, pi_end
+        mul  r16, r16, r21
+        add  r16, r16, r20
+        li   r18, 1
+        addi r1, r1, 1
+        jmp  pi_lp
+pi_end: jz   r17, pi_pos
+        neg  r16, r16
+pi_pos: li   r21, 32                       ; wrap to int32, as 0.9's `int` does
+        shl  r16, r16, r21
+        sar  r0, r16, r21
+        mov  r2, r1
+        li   r1, 1
+        sub  r1, r1, r18
+        ret
+
+; pnum: pint at p; p moves; r0 the value, r1 the error flag.
+pnum:   mov  r1, r42
+        call pint
+        mov  r42, r2
+        ret
+
+; sksp: skip one space at p, if there is one.
+sksp:   lt   r16, r42, r41
+        jz   r16, sk_end
+        ldx.8 r17, r40, r42
+        li   r18, 32
+        ne   r16, r17, r18
+        jnz  r16, sk_end
+        addi r42, r42, 1
+sk_end: ret
+
+; atp: r0 the byte at p (0 at the end of the line, as 0.9's NUL), unsigned.
+atp:    li   r0, 0
+        lt   r16, r42, r41
+        jz   r16, at_end
+        ldx.8 r0, r40, r42
+        and  r0, r0, r38
+at_end: ret
+
+; lmatch: r0 1 if the r2 bytes of data object r1 are the line's at p (all of them inside the line), else 0.
+lmatch: li   r0, 0
+        add  r16, r42, r2
+        lt   r17, r41, r16
+        jnz  r17, lm_end
+        li   r16, 0
+lm_lp:  lt   r17, r16, r2
+        jz   r17, lm_yes
+        add  r18, r42, r16
+        ldx.8 r19, r40, r18
+        ldx.8 r20, r1, r16
+        ne   r17, r19, r20
+        jnz  r17, lm_end
+        addi r16, r16, 1
+        jmp  lm_lp
+lm_yes: li   r0, 1
+lm_end: ret
+
+; ---- the reply ----------------------------------------------------------------------------------------------
+
+; out_lit: append r2 bytes of the object r1 (from its start) to a short reply (chunk 0).
+out_lit: mov r20, r43
+        mov  r21, r45
+        mov  r22, r1
+        li   r23, 0
+        copy r20, r22, r2
+        add  r45, r45, r2
+        ret
+
+; out_b: append the byte r1 at send_n, in chunk 0 or 1.
+out_b:  ldc  r16, 32768
+        lt   r17, r45, r16
+        jz   r17, ob_hi
+        stx.8 r43, r1, r45
+        addi r45, r45, 1
+        ret
+ob_hi:  sub  r17, r45, r16
+        stx.8 r44, r1, r17
+        addi r45, r45, 1
+        ret
+
+; out_txt: append r0 bytes of r51 the way 0.9's safe_appendf does at the 64 KiB cap: all of them; or, when they
+; do not fit, what fits less one byte, then a NUL, and send_n = 65,536; or, already full, nothing (send_n = 65,536).
+out_txt: save r8, r10
+        mov  r8, r0
+        ldc  r9, 65536
+        sub  r9, r9, r45                   ; remaining
+        li   r16, 0
+        le   r17, r9, r16
+        jnz  r17, ot_full
+        le   r17, r9, r8
+        jnz  r17, ot_cut
+        li   r10, 0
+ot_lp:  lt   r17, r10, r8
+        jz   r17, ot_end
+        ldx.8 r1, r51, r10
+        call out_b
+        addi r10, r10, 1
+        jmp  ot_lp
+ot_cut: addi r9, r9, -1
+        li   r10, 0
+ot_cl:  lt   r17, r10, r9
+        jz   r17, ot_nul
+        ldx.8 r1, r51, r10
+        call out_b
+        addi r10, r10, 1
+        jmp  ot_cl
+ot_nul: li   r1, 0
+        call out_b
+ot_full: ldc r45, 65536
+ot_end: ret
+
+; dgt: the decimal text of the int64 r1 written backwards into r51[r19, 40) (r19 returned). Below 2^32 a digit takes
+; one multiply, q = (x * 0xCCCCCCCD) >> 35 (exact for every x below 2^32), and d = x - 10q; from 2^32 up, a div and
+; a multiply. Uses r1, r16-r23.
+dgt:    ldc  r16, -9223372036854775808
+        ne   r17, r1, r16
+        jnz  r17, dg_go
+        ldd  r22, s_i64min                 ; INT64_MIN has no positive twin
+        li   r23, 0
+        mov  r20, r51
+        li   r21, 20
+        li   r19, 20
+        copy r20, r22, r19
+        ret
+dg_go:  li   r18, 0                        ; negative?
+        li   r17, 0
+        lt   r19, r1, r17
+        jz   r19, dg_pos
+        li   r18, 1
+        neg  r1, r1
+dg_pos: li   r19, 40                       ; digits go to r51[..40) backwards
+        li   r20, 10
+        ldc  r22, 0xCCCCCCCD
+        li   r23, 35
+dg_big:
+        ldc  r16, 4294967296
+        lt   r17, r1, r16
+        jnz  r17, dg_lp
+        div  r16, r1, r20
+        mul  r17, r16, r20
+        sub  r21, r1, r17
+        mov  r1, r16
+        addi r21, r21, 48
+        addi r19, r19, -1
+        stx.8 r51, r21, r19
+        jmp  dg_big
+dg_lp:  mul  r16, r1, r22
+        shr  r16, r16, r23
+        mul  r17, r16, r20
+        sub  r21, r1, r17
+        mov  r1, r16
+        addi r21, r21, 48
+        addi r19, r19, -1
+        stx.8 r51, r21, r19
+        jnz  r1, dg_lp
+        jz   r18, dg_r
+        addi r19, r19, -1
+        li   r21, 45                       ; '-'
+        stx.8 r51, r21, r19
+dg_r:   ret
+
+; dec: the decimal text of the int64 r1 into r51; r0 its length. Uses r1, r16-r23.
+dec:    call dgt
+        li   r0, 40
+        sub  r0, r0, r19
+        mov  r20, r51
+        li   r21, 0
+        mov  r22, r51
+        mov  r23, r19
+        copy r20, r22, r0
+        ret
+
+; oint: the decimal text of the int64 r1 appended to the reply as dec and out_txt append it: straight from r51 into
+; chunk 0 in one copy when send_n is at most 32,748 (the text, at most 20 bytes, fits there, far below the 64 KiB
+; cap); else by them. Uses r0, r1, r16-r23.
+oint:
+        ldc  r16, 32748
+        lt   r17, r16, r45
+        jnz  r17, oi_slow
+        call dgt
+        li   r0, 40
+        sub  r0, r0, r19
+        mov  r20, r43
+        mov  r21, r45
+        mov  r22, r51
+        mov  r23, r19
+        copy r20, r22, r0
+        add  r45, r45, r0
+        ret
+oi_slow: call dec
+        jmp  out_txt
+
+; ok_int: the reply "+OK <r1>\r\n".
+ok_int: save r8, r8
+        mov  r8, r1
+        ldd  r1, s_okspace
+        li   r2, 4
+        call out_lit
+        mov  r1, r8
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit
+        ret
+
+; ---- text ---------------------------------------------------------------------------------------------------
+.data s_empty
+.ascii "-ERR empty\r\n"
+.data s_bad
+.ascii "-ERR bad\r\n"
+.data s_pong
+.ascii "+OK PONG\r\n"
+.data s_hello
+.ascii "+OK cuttledb 1.1.0 proto 1\r\n"
+.data s_ok
+.ascii "+OK\r\n"
+.data s_okspace
+.ascii "+OK "
+.data s_crlf
+.ascii "\r\n"
+.data s_notfound
+.ascii "-ERR not found\r\n"
+.data s_full
+.ascii "-ERR handle full\r\n"
+.data s_i64min
+.ascii "-9223372036854775808"
+.data s_colerr
+.ascii "-ERR col "
+.data s_exceeds
+.ascii " exceeds MAX="
+.data s_prefix
+.ascii " body must start with an allowed prefix\r\n"
+.data s_insert
+.ascii "INSERT "
+.data s_toolong
+.ascii "-ERR line too long\r\n"
+.data s_inserts
+.ascii "INSERTS "
+.data s_bmshape
+.ascii "-ERR INSERTS takes a table of numbers with no index\r\n"
+.data s_delete
+.ascii "DELETE "
+.data s_count
+.ascii "COUNT "
+.data s_create
+.ascii "CREATE "
+.data s_max
+.ascii "MAX="
+.data s_pfx
+.ascii "PREFIX="
+.data s_delw
+.ascii "DELW "
+.data s_update
+.ascii "UPDATE "
+.data s_updates
+.ascii "UPDATES "
+.data s_updr
+.ascii "UPDR "
+.data s_updrs
+.ascii "UPDRS "
+.data s_fcount
+.ascii "FCOUNT "
+.data s_selgt
+.ascii "SELGT "
+.data s_alter
+.ascii "ALTER "
+.data s_add
+.ascii "ADD "
+; the long reply's two chunks (get.tasm's bigrep): static, so a line does not zero 64 KiB of arena
+.data s_rep0
+.zero 32768
+.data s_rep1
+.zero 32768
+; main's scratch, the short reply and INSERT's decoded strings (a line of up to 4 KiB): static, no alloc per line
+.data s_scr
+.zero 112
+.data s_short
+.zero 160
+.data s_ins
+.zero 4096
+; rheld's and infast's row: 16 cells. 1,024 bytes: a reference kept in a cached register
+; (r28) must be as long as the widest fixed access through that register anywhere in the engine (912 bytes, in
+; Trine's number printing), or the loop that uses it runs in the compiler's unguarded copy.
+.data s_row
+.zero 1024

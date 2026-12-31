@@ -1,0 +1,430 @@
+; ---- SQL: DROP TABLE, ALTER TABLE ... ADD, SHOW TABLES, BEGIN, COMMIT, ROLLBACK --------------------------
+; A table's number is its place in the handle, and the older commands name tables by it, so the others keep theirs: a
+; dropped table leaves an empty one without a name (no columns, no rows, +28,872 set so that nothing older writes to
+; it), which the next CREATE TABLE takes. At the end of the list the places themselves go.
+
+sq_drop: ldc r1, 0x5845444E49              ; "INDEX"
+        call acw
+        jnz  r0, sq_dix                    ; sqlidx.tasm
+        ldc  r1, 0x454C424154              ; "TABLE"
+        call needw
+        call ifex
+        mov  r12, r0
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r13, r2, r1
+        call sqend
+        call sqalone
+        mov  r1, r13
+        call sqtab
+        mov  r9, r0
+        li   r16, 0
+        lt   r16, r9, r16
+        jz   r16, sqdr_y
+        jz   r12, sqw_no
+        tail sqdone0
+sqdr_y: call sqtfree
+        host 4108                          ; LOGLINE
+sqdone0: li  r1, 0
+        li   r2, 0
+        tail sqok
+
+; ifex: [IF EXISTS]: r0 1 when it stands there.
+ifex:   ldc  r1, 0x4649                    ; "IF"
+        call acw
+        jz   r0, sqf_q
+        ldc  r1, 0x535453495845            ; "EXISTS"
+        call needw
+        li   r0, 1
+        ret
+
+; sqalone: the handle lent to be changed by something ROLLBACK cannot take back: refused inside a transaction, and
+; while another connection's has changed the handle (its undo names tables and indexes by their places).
+sqalone: jnz r48, sqal_t
+        li   r1, 1
+        call sqlend
+        li   r1, 14                        ; HELD: 1 when an open transaction has changed the handle r2
+        mov  r2, r8
+        host 4115
+        jnz  r0, sqal_h
+        ret
+sqal_t: ldd  r1, m_intx
+        tail sqer0
+sqal_h: ldd  r1, m_held
+        tail sqer0
+
+; sqtfree: the table number r9 (its slab r47) leaves: every slab of its columns and indexes back to the store. Uses
+; r0-r2, r16-r37.
+sqtfree: save r9, r14
+        ld.32 r10, r47, 0
+        li   r11, 128
+sqtf_c: jz   r10, sqtf_x
+        addi r16, r11, 372
+        ldx.32 r1, r47, r16
+        jz   r1, sqtf_b
+        call hdestroy
+sqtf_b: addi r16, r11, 376
+        ldx.32 r1, r47, r16
+        jz   r1, sqtf_s
+        call bdestroy
+sqtf_s: addi r16, r11, 368
+        ldx.32 r1, r47, r16
+        jz   r1, sqtf_d
+        call ixfree
+sqtf_d: addi r16, r11, 84                  ; the cells: the directory's chunks, then it
+        ldx.32 r12, r47, r16
+        jz   r12, sqtf_n
+        mov  r1, r12
+        call slab
+        mov  r13, r0
+        li   r14, 0
+sqtf_l: ldx.16 r1, r13, r14
+        jz   r1, sqtf_e
+        call slfree
+        addi r14, r14, 2
+        ldc  r16, 65528
+        lt   r16, r14, r16
+        jnz  r16, sqtf_l
+sqtf_e: mov  r1, r12
+        call slfree
+sqtf_n: addi r11, r11, 384
+        addi r10, r10, -1
+        jmp  sqtf_c
+sqtf_x: call cxn
+        mov  r10, r0
+sqtf_i: jz   r10, sqtf_t
+        addi r10, r10, -1
+        mov  r1, r10
+        call cxat
+        mov  r1, r0
+        call ixfree
+        jmp  sqtf_i
+sqtf_t: li   r16, 2
+        shl  r10, r9, r16
+        addi r10, r10, 64
+        ldx.32 r1, r46, r10
+        call slfree
+        ld.32 r16, r46, 8
+        addi r17, r9, 1
+        eq   r16, r16, r17
+        jnz  r16, sqtf_p
+        call newslab                       ; (the one just freed, zero)
+        stx.32 r46, r0, r10
+        mov  r1, r0
+        call slab
+        st.32 r0, r9, 80
+        ldc  r16, 28872
+        li   r17, 1
+        stx.32 r0, r17, r16
+        ret
+sqtf_p: li   r17, 0                        ; the last: its place goes, and those before it that stand empty
+        stx.32 r46, r17, r10
+        st.32 r46, r9, 8
+        jz   r9, sqf_q
+        addi r9, r9, -1
+        addi r10, r10, -4
+        ldx.32 r1, r46, r10
+        jz   r1, sqtf_p
+        call slab
+        call sqgone
+        jz   r16, sqf_q
+        ldx.32 r1, r46, r10
+        call slfree
+        jmp  sqtf_p
+
+; sqrbc: handle (store.tasm), as ROLLBACK calls it for a CREATE it takes back (r1 the handle, r2 1, r54 the table): the
+; table leaves as DROP's does. r0 0: nothing more to do.
+sqrbc:  call handle
+        jz   r0, sqf_q
+        li   r0, 0
+        ld.32 r16, r46, 8
+        ltu  r16, r54, r16
+        jz   r16, sqf_q
+        li   r16, 2
+        shl  r16, r54, r16
+        addi r16, r16, 64
+        ldx.32 r1, r46, r16
+        jz   r1, sqf_q
+        save r9, r9
+        call slab
+        mov  r47, r0
+        mov  r9, r54
+        call sqtfree
+        li   r0, 0
+        ret
+
+; sqplace: S+528 the number the next new table gets: a dropped one's, or the next. Uses r0, r1, r16-r18.
+sqplace: li  r18, 0
+sqpc_l: st.64 r52, r18, 528
+        ld.32 r16, r46, 8
+        lt   r16, r18, r16
+        jz   r16, sqf_q
+        li   r16, 2
+        shl  r16, r18, r16
+        addi r16, r16, 64
+        ldx.32 r1, r46, r16
+        addi r18, r18, 1
+        jz   r1, sqpc_l
+        call slab
+        call sqgone
+        jz   r16, sqpc_l
+        ret
+
+; sqgone: r16 not 0 when the table of slab r0 was dropped: no name, and marked (an older table may have no name).
+sqgone: ld.32 r16, r0, 12
+        jnz  r16, sqgo_n
+        ldc  r16, 28872
+        ldx.32 r16, r0, r16
+        ret
+sqgo_n: li   r16, 0
+        ret
+
+; ---- ALTER TABLE name ADD [COLUMN] a column as CREATE has it -------------------------------------------------------
+; r8 the handle, r9 the column's number, r10 the table's, r11 the rows, r12 the cell, r13 the table's name then the row,
+; r14 the record, r15 the base.
+sq_alt: ldc  r1, 0x454C424154              ; "TABLE"
+        call needw
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r13, r2, r1
+        ldc  r1, 0x444441                  ; "ADD"
+        call acw
+        jz   r0, sqat_o
+        ldc  r1, 0x4E4D554C4F43            ; "COLUMN"
+        call acw
+        li   r8, 0
+        li   r10, 0
+        li   r14, 0
+        call sqcol
+        call sqend
+        jnz  r10, sqat_k
+        call sqmdef
+        li   r1, 1
+        call sqwtab
+        mov  r10, r0
+        ldc  r14, 9472
+        mov  r1, r47
+        ldx.64 r2, r52, r14
+        call colnm
+        li   r16, 0
+        lt   r16, r0, r16
+        jz   r16, sqo_two
+        ld.32 r9, r47, 0
+        li   r16, 32
+        lt   r16, r9, r16
+        jz   r16, sqo_mn
+        ld.32 r11, r47, 4
+        ldc  r16, 9480
+        ldx.64 r12, r52, r16               ; its type
+        jz   r11, sqat_1
+        li   r16, 3
+        eq   r16, r12, r16
+        jnz  r16, sqat_v
+        ldc  r16, 9504                     ; the rows there get its DEFAULT, which NOT NULL needs
+        ldx.64 r16, r52, r16
+        jnz  r16, sqat_1
+        ldc  r16, 9496
+        ldx.64 r16, r52, r16
+        li   r17, 1
+        and  r16, r16, r17
+        jnz  r16, sqat_n
+sqat_1: li   r1, 1
+        call txck
+        jz   r0, sqfinx
+        jz   r11, sqat_2
+        ldc  r16, 8191                     ; the directory, the chunks, a text
+        div  r1, r11, r16
+        addi r1, r1, 3
+        call take
+        jz   r0, sqfinx
+sqat_2: mov  r1, r9
+        call colbase
+        mov  r15, r0
+        call sqmcol                        ; sqlmake.tasm
+        jz   r11, sqat_s
+        call sqatc
+        li   r13, 0
+sqat_f: mov  r1, r15
+        mov  r2, r13
+        call cellw
+        stx.64 r0, r12, r1
+        addi r13, r13, 1
+        lt   r16, r13, r11
+        jnz  r16, sqat_f
+sqat_s: addi r16, r9, 1
+        st.32 r47, r16, 0
+        jz   r48, sqat_e
+        call txhid
+        li   r1, 3
+        li   r2, 5                         ; UNDO_ALTER_ADD
+        mov  r3, r8
+        mov  r4, r10
+        li   r5, 0
+        li   r6, 0
+        mov  r7, r9
+        host 4115
+sqat_e: host 4108                          ; LOGLINE
+        tail sqdone0
+sqat_o: ldd  r1, m_onlyadd
+        tail sqer
+sqat_k: ldd  r1, m_addkey
+        tail sqer0
+sqat_v: ldd  r1, m_addvec
+        tail sqer0
+sqat_n: ldd  r1, m_addnn
+        tail sqer0
+
+; sqatc: r12 (the type) becomes the cell each of the r11 rows gets in the new column r9 of base r15; its sum with it.
+sqatc:  li   r16, 2
+        eq   r16, r12, r16
+        jnz  r16, sqac_t
+        ldc  r16, 9504
+        ldx.64 r16, r52, r16
+        ldc  r12, 0x7FF8000000000000       ; NULL: the sum is added up (colsum)
+        jz   r16, sqac_n
+        ldc  r16, 9512
+        ldx.64 r0, r52, r16
+        mov  r12, r0
+        mov  r5, r15
+        call nput
+        i2f  r16, r11
+        fmul r16, r16, r12
+        addi r17, r15, 88
+        stx.64 r47, r16, r17
+        ldc  r17, 0x4340000000000000       ; not exact any more
+        ldc  r18, 0x7FFFFFFFFFFFFFFF
+        and  r16, r16, r18
+        lt   r16, r16, r17
+        jz   r16, sqac_m
+        ret
+sqac_n: mov  r16, r15
+        call sqnulf                        ; sqlnul.tasm
+sqac_m: addi r16, r15, 380
+        li   r17, 1
+        stx.32 r47, r17, r16
+        ret
+sqac_t: ldc  r16, 9504
+        ldx.64 r16, r52, r16
+        jnz  r16, sqac_v
+        mov  r16, r15
+        call sqnulf
+        ldc  r12, 0x10000
+        ret
+sqac_v:
+        li   r12, 0
+        ldc  r16, 9520
+        ldx.64 r1, r52, r16
+        jz   r1, sqf_q
+        call heap
+        mov  r12, r2
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r40
+        ldc  r16, 9512
+        ldx.64 r23, r52, r16
+        ldc  r16, 9520
+        ldx.64 r24, r52, r16
+        copy r20, r22, r24
+        ret
+
+; ---- SHOW TABLES: each table's name and rows -----------------------------------------------------------------------
+sq_show: ldc r1, 0x53454C424154            ; "TABLES"
+        call needw
+        call sqend
+        li   r1, 0
+        call sqlend
+        call bigrep
+        li   r45, 0
+        ldd  r1, s_shtab
+        li   r2, 18
+        call out_lit
+        li   r9, 0
+sqsh_l: ld.32 r16, r46, 8
+        lt   r16, r9, r16
+        jz   r16, sefin
+        li   r16, 2
+        shl  r16, r9, r16
+        addi r16, r16, 64
+        addi r9, r9, 1
+        ldx.32 r1, r46, r16
+        jz   r1, sqsh_l
+        call slab
+        mov  r47, r0
+        ld.32 r16, r47, 12
+        jz   r16, sqsh_l
+        li   r1, 59
+        call out_b
+        mov  r1, r47
+        li   r2, 16
+        ld.32 r3, r47, 12
+        call seout
+        li   r1, 44
+        call out_b
+        ld.32 r1, r47, 4
+        call oint
+        jmp  sqsh_l
+
+; ---- the transaction's words ---------------------------------------------------------------------------------------
+; COMMIT and ROLLBACK run as the older commands do (tx.tasm); S+536 1 makes their answer SQL's (sqokt).
+sq_begin: call sqtxw
+        li   r1, 1
+        host 4115                          ; BEGIN
+        jnz  r0, sqdone0
+        ldd  r1, m_txin
+        tail sqer0
+sq_comm: call sqtxw
+        ldd  r40, s_vcom
+        li   r41, 6
+        jmp  sqtx_o
+sq_roll: call sqtxw
+        ldd  r40, s_vrol
+        li   r41, 8
+sqtx_o: jz   r48, sqtx_n
+        li   r16, 1
+        st.64 r52, r16, 536
+        li   r42, 0
+        tail m_verb
+sqtx_n: ldd  r1, m_txno
+        tail sqer0
+
+; sqtxw: [TRANSACTION | WORK] and the end.
+sqtxw:  ldc  r1, 0x544341534E4152D4        ; "TRANSACTION"
+        call acw
+        jnz  r0, sqtw_e
+        ldc  r1, 0x4B524F57                ; "WORK"
+        call acw
+sqtw_e: tail sqend
+
+; sqokt: ok_int, as COMMIT's and ROLLBACK's last call: "+OK 0 0" when SQL asked. The mark goes: the next one may not be
+; SQL's.
+sqokt:  ldd  r17, s_sq
+        ld.64 r16, r17, 536
+        li   r18, 0
+        st.64 r17, r18, 536
+        jnz  r16, sqdone0
+        tail ok_int
+
+.data s_shtab
+.ascii "+OK [name:2,rows:0"
+.data s_vcom
+.ascii "COMMIT"
+.data s_vrol
+.ascii "ROLLBACK"
+.data m_intx
+.ascii "this is not done inside a transaction"
+.data m_held
+.ascii "another connection's transaction is open on this database: try again after it"
+.data m_onlyadd
+.ascii "ALTER TABLE takes ADD [COLUMN] alone"
+.data m_addkey
+.ascii "a column added later is not PRIMARY KEY or UNIQUE: add it, then CREATE UNIQUE INDEX"
+.data m_addvec
+.ascii "a VECTOR column is added to an empty table only: a vector is never NULL"
+.data m_addnn
+.ascii "NOT NULL needs a DEFAULT here: the table has rows"
+.data m_txin
+.ascii "a transaction is open already"
+.data m_txno
+.ascii "no transaction is open"

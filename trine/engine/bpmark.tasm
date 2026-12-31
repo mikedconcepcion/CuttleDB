@@ -1,0 +1,228 @@
+; ---- bprune's marks and scores (bprune.tasm has the rule and the probe) -------------------------------
+; Reached from bprune with: r9 the directory, r6 its counts' offset, r30 the list's mask, r12 s_bpr (each term's
+; +16: essential; +512 p), r11 k1 + 1, r24 the table of w, r0 13, r1 8191, r2 2, r23 0, r29 4, r31 3.
+; The marks. r10 is the term from here (1 again at the end); r5 the rows listed in the chunk at hand. (PR_SEEN: a
+; query the rule is applied to answers nothing, so check/text4.py can count them.)
+bp_d:   li   r10, 0
+        li   r5, 0
+        li   r33, -1                       ; the chunk of dl (r21) and of the scores (r28): none yet
+        ldc  r4, 32768                     ; a chunk's list, after its scores
+        ldc  r36, 0x80000000               ; -0.0
+        ldd  r28, s_bwt
+        mov  r21, r28
+bp_dt:  lt   r17, r10, r13
+        jz   r17, bp_dz
+        li   r18, 5
+        shl  r18, r10, r18
+        addi r18, r18, 16
+        ldx.64 r19, r12, r18
+        li   r18, 4
+        shl  r18, r10, r18
+        addi r10, r10, 1
+        jz   r19, bp_dt                    ; not essential
+        ldd  r17, s_bterm
+        ldx.64 r20, r17, r18
+bp_de:  jz   r20, bp_dt
+        li   r17, 16                       ; hbref, inline
+        shr  r18, r20, r17
+        shl  r16, r18, r17
+        add  r16, r16, r50
+        ldc  r17, 65535
+        and  r35, r20, r17
+        addi r17, r35, 4
+        ldx.16 r34, r16, r17
+        ldx.32 r20, r16, r35
+        addi r35, r35, 8
+        shl  r34, r34, r31
+        add  r34, r34, r35
+        jmp  bp_dp
+bp_dk:  lt   r18, r33, r23                 ; another chunk: the count of the one left kept, as bsrch's loop
+        jnz  r18, bp_dl
+        shl  r18, r33, r31
+        add  r18, r18, r6
+        stx.64 r9, r5, r18
+bp_dl:  mov  r33, r17
+        shl  r18, r17, r31
+        ldx.64 r28, r9, r18                ; its scores
+        add  r18, r18, r6
+        ldx.64 r5, r9, r18
+        add  r18, r17, r17                 ; bdlc, inline
+        ldc  r19, 2144
+        add  r18, r18, r19
+        ldx.16 r18, r8, r18
+        li   r19, 16
+        shl  r21, r18, r19
+        add  r21, r21, r50
+bp_dp:  lt   r17, r35, r34
+        jz   r17, bp_de
+        ldx.32 r3, r16, r35                ; the row
+        shr  r17, r3, r0
+        ne   r18, r17, r33
+        jnz  r18, bp_dk
+        addi r35, r35, 8
+        and  r27, r3, r1                   ; the row's place in its chunk
+        shl  r22, r27, r2
+        ldx.32 r17, r21, r22               ; dl
+        lt   r18, r17, r23
+        jnz  r18, bp_dp                    ; tombstoned: never marked (no term would score it)
+        ldx.32 r17, r28, r22
+        jnz  r17, bp_dp                    ; marked already
+        stx.32 r28, r36, r22
+        and  r19, r5, r30                  ; listed at the count, masked, as a first touch is
+        add  r19, r19, r19
+        add  r19, r19, r4
+        stx.16 r28, r27, r19
+        addi r5, r5, 1
+        jmp  bp_dp
+bp_dz:  lt   r16, r33, r23
+        jnz  r16, bp_e
+        shl  r16, r33, r31
+        add  r16, r16, r6
+        stx.64 r9, r5, r16                 ; the last chunk's count
+; The scores: every term in the query's order; only marked rows.
+bp_e:   li   r10, 0
+        li   r33, -1
+        ldd  r28, s_bwt
+        mov  r21, r28
+bp_et:  lt   r17, r10, r13
+        jz   r17, bp_ez
+        ldd  r17, s_bterm
+        li   r18, 4
+        shl  r18, r10, r18
+        addi r10, r10, 1
+        ldx.64 r20, r17, r18
+        addi r18, r18, 8
+        ldx.64 r36, r17, r18               ; idf
+bp_ee:  jz   r20, bp_et
+        li   r17, 16                       ; hbref, inline
+        shr  r18, r20, r17
+        shl  r16, r18, r17
+        add  r16, r16, r50
+        ldc  r17, 65535
+        and  r35, r20, r17
+        addi r17, r35, 4
+        ldx.16 r34, r16, r17
+        ldx.32 r20, r16, r35
+        addi r35, r35, 8
+        shl  r34, r34, r31
+        add  r34, r34, r35
+        jz   r20, bp_ep
+        li   r17, 16                       ; the block after it read from now
+        shr  r18, r20, r17
+        shl  r18, r18, r17
+        add  r18, r18, r50
+        ldc  r17, 65535
+        and  r17, r20, r17
+        ldx.32 r17, r18, r17
+        jmp  bp_ep
+bp_ek:  mov  r33, r17                      ; another chunk
+        shl  r18, r17, r31
+        ldx.64 r28, r9, r18                ; its scores
+        add  r18, r17, r17                 ; bdlc, inline
+        ldc  r19, 2144
+        add  r18, r18, r19
+        ldx.16 r18, r8, r18
+        li   r19, 16
+        shl  r21, r18, r19
+        add  r21, r21, r50
+bp_ep:  lt   r17, r35, r34
+        jz   r17, bp_ee
+        ldx.32 r3, r16, r35                ; the row
+        shr  r17, r3, r0
+        ne   r18, r17, r33
+        jnz  r18, bp_ek
+        addi r35, r35, 8
+        and  r22, r3, r1
+        shl  r22, r22, r2
+        ldx.32 r5, r28, r22                ; its score: zero bits when the row is not marked
+        jz   r5, bp_ep
+        addi r17, r35, -4
+        ldx.32 r37, r16, r17               ; tf
+        ldx.32 r17, r21, r22               ; dl: 0 or more, the row is marked
+        jz   r24, bp_ec                    ; no table
+        shr  r18, r17, r29
+        or   r18, r18, r37
+        shr  r18, r18, r29
+        jnz  r18, bp_ec                    ; tf 16 or more, or dl 256 or more
+        shl  r19, r37, r29
+        shl  r19, r19, r29
+        or   r19, r19, r17
+        shl  r19, r19, r31                 ; w's entry: (tf << 8 | dl) x 8
+        ldx.64 r18, r24, r19
+        jnz  r18, bp_ew
+        i2f  r27, r37
+        fmul r18, r27, r11
+        i2f  r32, r17
+        fmul r32, r25, r32
+        fadd r32, r26, r32
+        fadd r32, r27, r32
+        fdiv r18, r18, r32
+        stx.64 r24, r18, r19               ; filled and listed, as bsrch's loop does
+        ldc  r27, 32792
+        ldx.64 r32, r24, r27
+        addi r32, r32, 1
+        stx.64 r24, r32, r27
+        add  r32, r32, r32
+        ldc  r27, 32798
+        add  r32, r32, r27
+        stx.16 r24, r19, r32
+        jmp  bp_ew
+bp_ec:  i2f  r27, r37
+        fmul r18, r27, r11                 ; tf (k1 + 1)
+        i2f  r32, r17
+        fmul r32, r25, r32                 ; B dl
+        fadd r32, r26, r32                 ; A + B dl
+        fadd r32, r27, r32                 ; tf + (A + B dl)
+        fdiv r18, r18, r32                 ; w
+bp_ew:  fmul r18, r36, r18                 ; idf w
+        s2f  r17, r5
+        fadd r17, r17, r18
+        f2s  r17, r17
+        stx.32 r28, r17, r22               ; scores[row] = binary32(scores[row] + it): one rounding
+        jmp  bp_ep
+bp_ez:  ldd  r17, s_bterm                  ; bsrch's own loop is left no posting
+        li   r10, 0
+        li   r18, 0
+bp_z1:  lt   r16, r10, r13
+        jz   r16, bp_z2
+        li   r16, 4
+        shl  r16, r10, r16
+        stx.64 r17, r18, r16
+        addi r10, r10, 1
+        jmp  bp_z1
+bp_z2:  li   r10, 1                        ; the exact range, as it came
+        mov  r0, r9                        ; as bprune's bp_n (a jump back to it would be a loop to the compiler)
+        mov  r28, r11
+        ret
+
+; bp_add: badd (r1 the row, r2 its cell, r8 the root), from the INSERT's call (bverb.tasm). A slot that is active
+; already has postings: its terms would list the row twice, so the root's +92 is set first, and bprune leaves this
+; index alone. Uses r16-r18, then badd's.
+bp_add: ld.32 r16, r8, 24
+        lt   r17, r1, r16
+        jz   r17, bp_ad                    ; past dl_high: a new slot
+        li   r16, 13
+        shr  r17, r1, r16                  ; bdlc, inline
+        add  r17, r17, r17
+        ldc  r16, 2144
+        add  r17, r17, r16
+        ldx.16 r17, r8, r17
+        li   r16, 16
+        shl  r17, r17, r16
+        add  r17, r17, r50
+        ldc  r16, 8191
+        and  r16, r1, r16
+        li   r18, 2
+        shl  r16, r16, r18
+        ldx.32 r16, r17, r16
+        li   r18, 0
+        lt   r18, r16, r18
+        jnz  r18, bp_ad                    ; a tombstone: bpurge left no posting of it
+        li   r16, 1
+        st.32 r8, r16, 92
+bp_ad:  call badd
+        ret
+
+
+.data s_bpr
+.zero 2048

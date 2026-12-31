@@ -1,0 +1,222 @@
+; ---- MIN, MAX and FCOUNT on worker VMs ----------------------------------------------------------------
+; The three verbs scanned on the line's own thread; GROUPBY's workers (gpar.tasm, host/gbatch.c) take them here with
+; no change to the host: GBATCH cuts a column's chunks into parts and carries a part's 20-byte table, and what the
+; table means is the engine's. A run of this file asks for one slot and an op the group-by does not have:
+; 16 MIN, 17 MAX (a part's table holds, at +8, the best totalOrder key of its chunks), 18 FCOUNT (at +8 the count
+; of its cells in the range; the run's fifth number is the threshold).
+; Why the answer is the line's own: the least of the parts' least keys is the column's least key (MAX alike), a
+; count is the sum of the parts' counts, and the parts cover every chunk once (GNEXT). A transaction, one thread, a
+; pool that is busy, a table under two chunks: GBATCH answers 0 and the line scans alone, as before this file.
+; Three targets in older files reach it, each an instruction of the length it had: agg.tasm's mf_k (call sc_fk),
+; select.tasm's v_fcount (call sc_fc), hbatch.tasm's v_hsrw (jz r0, v_scw). Nothing before this file moves.
+; SC_ROWS, the rows from which the workers are asked: 50,000 (the engine asks from the least size that
+; pays with two threads; the host, which knows the threads, answers 0 for a column under three chunks a thread).
+
+; sc_fk: mf_k's call in the place of fkey (r1 a chunk's least or greatest bits; r0 its key). At the column's first
+; chunk (r27 0) with SC_ROWS rows or more (r28, the rows left) the workers are asked; when every part came back, r0
+; is the best key of the whole column and r29 the rows left, so mf_r leaves none and mf_ch ends. Else fkey of r1,
+; and the line scans on alone. Uses r1-r7, r16-r23 (MIN's lanes are not live on this path).
+sc_fk:  jnz  r27, sc_fa
+        ldc  r16, 50000
+        lt   r17, r28, r16
+        jnz  r17, sc_fa
+        mov  r20, r1
+        li   r1, 24
+        alloc.arena r21, r1                ; a part's table as the host hands it over (20 bytes)
+        jz   r21, sc_fb
+        li   r4, 16
+        sub  r4, r4, r54                   ; r54 0 MIN, -1 MAX: op 16 or 17
+        li   r5, 0
+        mov  r6, r53
+        call sc_run
+        jz   r0, sc_fb
+        mov  r19, r0                       ; the parts
+        ldc  r23, 0x7FFFFFFFFFFFFFFF       ; the best key so far: MIN starts at the order's end,
+        jz   r54, sc_f0
+        ldc  r23, -9223372036854775808     ; MAX at its start
+sc_f0:  li   r18, 0                        ; the part
+sc_f1:  mov  r1, r21
+        mov  r2, r18
+        host 4139                          ; GTAKE: the part's table
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, sc_fd
+        li   r17, 8
+        ldx.64 r22, r21, r17               ; its key
+        lt   r16, r22, r23
+        jz   r54, sc_f2
+        lt   r16, r23, r22
+sc_f2:  jz   r16, sc_f3
+        mov  r23, r22
+sc_f3:  addi r18, r18, 1
+        lt   r16, r18, r19
+        jnz  r16, sc_f1
+        li   r2, -1
+        host 4139                          ; the line is done with the parts
+        mov  r0, r23
+        mov  r29, r28                      ; no row is left for mf_ch
+        ret
+sc_fd:  li   r2, -1                        ; a part the host does not hold: the line alone
+        host 4139
+sc_fb:  mov  r1, r20
+sc_fa:  tail fkey
+
+; sc_run: GBATCH for the column at base r12 of the table r47, r6 rows, r60 cells a chunk; r4 the op, r5 the run's
+; fifth number. r0 the parts, or 0: the line alone. Uses r1-r3, r6, r7.
+sc_run: add  r7, r6, r60
+        addi r7, r7, -1
+        div  r7, r7, r60                   ; the column's chunks
+        sub  r1, r47, r50
+        mov  r2, r12                       ; (the key column's place: a worker of this file reads the value's only)
+        mov  r3, r12
+        li   r6, 1                         ; one slot: a part's table is its 20 bytes
+        host 4135                          ; GBATCH
+        ret
+
+; sc_fc: v_fcount's call in the place of gtrange (r1 the threshold, r11 too; r30, r31 the range). With SC_ROWS rows
+; or more (r52) the workers are asked; when every part came back, r36 is the count and r52 0: fc_ch then counts no
+; cell (a vsel.f64 of none) and fc_out replies r36. Else as gtrange, and the line counts alone.
+; Uses r1-r7, r16-r23.
+sc_fc:  call gtrange
+        ldc  r16, 50000
+        lt   r17, r52, r16
+        jnz  r17, sc_r
+        li   r1, 24
+        alloc.arena r21, r1
+        jz   r21, sc_r
+        li   r4, 18
+        mov  r5, r11
+        mov  r6, r52
+        call sc_run
+        jz   r0, sc_r
+        mov  r19, r0
+        li   r23, 0
+        li   r18, 0
+sc_c1:  mov  r1, r21
+        mov  r2, r18
+        host 4139                          ; GTAKE
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, sc_cd
+        li   r17, 8
+        ldx.64 r22, r21, r17               ; the part's count
+        add  r23, r23, r22
+        addi r18, r18, 1
+        lt   r16, r18, r19
+        jnz  r16, sc_c1
+        li   r2, -1
+        host 4139
+        mov  r36, r23
+        li   r52, 0                        ; no row is left for fc_ch
+        ret
+sc_cd:  li   r2, -1
+        host 4139
+sc_r:   ret
+
+; v_scw: the host's internal line "\0HSR" on a worker, from v_hsrw when HWORK knows no batch. GWORK gives the run
+; (r1 the handle, r2 the table's header, r4 the column's base, r5 the op, r6 the run's fifth number). An op under
+; 16 is a group-by's: v_gvb (gwhole.tasm), which asks GWORK again. Else each part the host gives (GNEXT: r0 the
+; part, r1 its first chunk, r2 its end) is reduced a chunk an instruction, the last chunk by the rows left, and its
+; key or count handed over (GPUT, one group); a part's table that cannot be had refuses the run (GPUT -1).
+; +OK 0, or -ERR bad when the line is not a worker's. Registers: r9 rows, r8 the part's next row, r10 the op,
+; r11 the column's base, r12 the part's end, r23 the part's key or count, r24 the magnitude mask, r25 the part,
+; r26 0 and r27 0 (vsel's destination: none), r28 the part's table, r29 a chunk's cells, r30, r31 FCOUNT's range,
+; r32 1 for MIN and MAX, r34 1 for MAX, r56 cells a chunk, r57 the directory, r59 the chunk, r61, r62 its span.
+v_scw:  host 4136                          ; GWORK
+        jz   r0, v_gvb
+        li   r16, 16
+        lt   r17, r5, r16
+        jnz  r17, v_gvb
+        mov  r60, r2
+        mov  r11, r4
+        mov  r10, r5
+        mov  r26, r6
+        li   r2, 0
+        call handle
+        jz   r0, bad
+        add  r47, r60, r50
+        ld.32 r9, r47, 4                   ; rows
+        addi r16, r11, 100
+        ldx.32 r56, r47, r16               ; cells a chunk
+        addi r16, r11, 84
+        ldx.32 r57, r47, r16
+        li   r37, 16
+        shl  r57, r57, r37
+        add  r57, r57, r50                 ; the column's directory
+        li   r33, 63
+        ldc  r24, 0x7FFFFFFFFFFFFFFF
+        li   r62, 0                        ; a chunk's offset
+        li   r27, 0
+        li   r16, 18
+        ne   r32, r10, r16
+        li   r16, 17
+        eq   r34, r10, r16
+        jnz  r32, sc_wp
+        mov  r1, r26
+        call gtrange                       ; FCOUNT: r30, r31 the range, as the line's own
+        li   r26, 0
+sc_wp:  host 4137                          ; GNEXT
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, sc_we
+        mov  r25, r0
+        mov  r59, r1
+        mov  r12, r2
+        li   r1, 24
+        alloc.arena r28, r1
+        jz   r28, sc_wf
+        mul  r8, r59, r56                  ; the part's first row
+        li   r23, 0                        ; FCOUNT: the count
+        jz   r32, sc_wc
+        mov  r23, r24                      ; MIN: the order's end
+        jz   r34, sc_wc
+        ldc  r23, -9223372036854775808     ; MAX: its start
+sc_wc:  lt   r17, r59, r12
+        jz   r17, sc_wu
+        lt   r17, r8, r9
+        jz   r17, sc_wu
+        add  r17, r59, r59
+        ldx.16 r18, r57, r17
+        shl  r18, r18, r37
+        add  r61, r18, r50                 ; the chunk
+        sub  r29, r9, r8                   ; its cells: a chunk's, or the rows left
+        lt   r17, r56, r29
+        jz   r17, sc_w0
+        mov  r29, r56
+sc_w0:  add  r8, r8, r29
+        addi r59, r59, 1
+        jnz  r32, sc_wm
+        vsel.f64 r26, r61, r29             ; the count only, as fc_ch
+        add  r23, r23, r29
+        jmp  sc_wc
+sc_wm:  jnz  r34, sc_wx
+        vmin.f64 r1, r61, r29
+        sar  r17, r1, r33                  ; its key, as fkey
+        and  r17, r17, r24
+        xor  r0, r1, r17
+        lt   r16, r0, r23
+        jz   r16, sc_wc
+        mov  r23, r0
+        jmp  sc_wc
+sc_wx:  vmax.f64 r1, r61, r29
+        sar  r17, r1, r33
+        and  r17, r17, r24
+        xor  r0, r1, r17
+        lt   r16, r23, r0
+        jz   r16, sc_wc
+        mov  r23, r0
+        jmp  sc_wc
+sc_wu:  li   r17, 8
+        stx.64 r28, r23, r17
+        mov  r1, r25
+        mov  r2, r28
+        li   r3, 1
+        host 4138                          ; GPUT
+        jmp  sc_wp
+sc_wf:  mov  r1, r25                       ; no table for the part: the run ends, the line scans alone
+        li   r2, 0
+        li   r3, -1
+        host 4138
+sc_we:  li   r1, 0
+        call ok_int
+        jmp  finish

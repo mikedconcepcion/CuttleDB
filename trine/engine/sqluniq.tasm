@@ -1,0 +1,267 @@
+; ---- SQL: PRIMARY KEY and UNIQUE looked at before a row goes in ------------------------------------------
+; sqiuniq: every row of values kept against every index of r47 that has a rule, and against the rows before it. A key
+; with a NULL is never the same as another. r8 the handle, r9 columns.
+; r10 the index's place, r11 the row, r12 the index's root, r13 the keys' bytes, r14 the table of them, r15 its mask.
+sqiuniq: save r10, r15
+        li   r10, 0
+squ_k:  call cxn
+        lt   r16, r10, r0
+        jz   r16, sqj_q
+        mov  r1, r10
+        call cxat
+        mov  r1, r0
+        call slab
+        mov  r12, r0
+        addi r10, r10, 1
+        ldc  r16, 65000
+        ldx.32 r16, r12, r16
+        jz   r16, squ_k
+        ld.64 r16, r52, 512
+        jz   r16, squ_i
+        call squset1
+        jz   r0, squ_k                     ; UPDATE sets none of its columns
+squ_i:  li   r14, 0
+        ld.64 r1, r52, 240
+        li   r16, 1
+        eq   r16, r1, r16
+        jnz  r16, squ_r0
+        li   r15, 4                        ; twice the rows and more, a power of 2
+squ_p:  add  r15, r15, r15
+        lt   r16, r15, r1
+        jnz  r16, squ_p
+        add  r15, r15, r15
+        mov  r1, r15
+        li   r2, 3
+        call anew
+        jz   r0, squ_oom
+        mov  r14, r0
+        call hnew
+        jz   r0, squ_oom
+        mov  r13, r0
+        addi r15, r15, -1
+squ_r0: li   r11, 0
+squ_r:  call sqikey
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, squ_n                    ; a NULL in it
+        mov  r3, r0
+        call squlook
+        addi r11, r11, 1
+        ld.64 r16, r52, 240
+        lt   r16, r11, r16
+        jnz  r16, squ_r
+        jmp  squ_k
+squ_n:  addi r11, r11, 1
+        ld.64 r16, r52, 240
+        lt   r16, r11, r16
+        jnz  r16, squ_r
+        jmp  squ_k
+squ_oom: ldd r1, m_mem
+        tail sqer0
+
+; squlook: the key of r3 bytes at 1,024 of the key buffer: in the index r12, or among the rows before: refused.
+squlook: save r8, r9
+        mov  r8, r3
+        call kbuf
+        mov  r1, r0
+        li   r2, 1024
+        call ixhash
+        mov  r9, r0
+        call kbuf
+        mov  r2, r0
+        mov  r1, r12
+        li   r3, 1024
+        mov  r4, r8
+        mov  r5, r9
+        call ixget
+        jz   r0, squ_no
+        call squsame
+        jnz  r0, squ_dup
+squ_no: jz   r14, sqj_q
+        call kbuf
+        mov  r2, r0
+        mov  r1, r13
+        li   r3, 1024
+        mov  r4, r8
+        call hput                          ; (kept, and compared with those before)
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, squ_oom
+        li   r16, 32
+        shl  r16, r8, r16
+        or   r8, r0, r16                   ; its place | its length << 32
+        addi r8, r8, 1
+squ_t:  and  r9, r9, r15
+        mov  r1, r14
+        mov  r2, r9
+        call a64
+        ldx.64 r2, r0, r1
+        jz   r2, squ_put
+        li   r16, 32
+        shr  r3, r2, r16
+        shr  r4, r8, r16
+        ne   r16, r3, r4
+        jnz  r16, squ_nx
+        mov  r1, r13
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r2, r16
+        addi r2, r2, -1
+        mov  r5, r3
+        call hget
+        mov  r3, r0
+        mov  r4, r1
+        call kbuf
+        mov  r1, r0
+        li   r2, 1024
+        call bcmp
+        jnz  r0, squ_dup
+squ_nx: addi r9, r9, 1
+        jmp  squ_t
+squ_put: stx.64 r0, r8, r1
+        ret
+squ_dup:
+        addi r1, r10, -1
+        call cxat
+        mov  r1, r0
+        call slab
+        li   r16, 24
+        ldx.8 r1, r0, r16
+        and  r1, r1, r38
+        call colbase
+        mov  r2, r0
+        ldd  r1, m_dup
+        tail sqeco
+
+; squsame: the key node r0 of the index r12 has a row without a NULL among the key's columns: r0 1 (a NULL text writes
+; the same key as an empty one). Uses r1-r7, r16, r17.
+squsame: mov r1, r0
+        call nref
+        addi r1, r1, 8
+        ldx.32 r4, r0, r1                  ; the first row's node
+        mov  r5, r4
+sqsa_l: mov  r1, r5
+        call nref
+        ldx.32 r6, r0, r1
+        addi r1, r1, 4
+        ldx.32 r5, r0, r1
+        ld.64 r16, r52, 512
+        jz   r16, sqsa_o
+        call sqmarkd                       ; a row UPDATE changes: its new key is among those before
+        jnz  r0, sqsa_n
+sqsa_o: li   r7, 0
+sqsa_c: addi r16, r7, 24
+        ldx.8 r1, r12, r16
+        and  r1, r1, r38
+        call colbase
+        mov  r3, r0
+        mov  r1, r0
+        mov  r2, r6
+        call cellr
+        ldx.64 r1, r0, r1
+        addi r16, r3, 68
+        ldx.32 r16, r47, r16
+        li   r17, 2
+        eq   r16, r16, r17
+        jnz  r16, sqsa_t
+        feq  r16, r1, r1
+        jz   r16, sqsa_n
+        jmp  sqsa_x
+sqsa_t: ldc  r16, 0x10000
+        eq   r16, r1, r16
+        jnz  r16, sqsa_n
+sqsa_x: addi r7, r7, 1
+        ld.32 r16, r12, 20
+        lt   r16, r7, r16
+        jnz  r16, sqsa_c
+        li   r0, 1
+        ret
+sqsa_n: ne   r16, r5, r4
+        jnz  r16, sqsa_l
+        li   r0, 0
+        ret
+
+; squset1: r0 1 when UPDATE sets a column of the index r12. Uses r16-r20.
+squset1: ld.32 r19, r12, 20
+        li   r20, 24
+squ_s1: ldx.8 r16, r12, r20
+        and  r16, r16, r38
+        li   r17, 3
+        shl  r16, r16, r17
+        ldc  r17, 9728
+        add  r16, r16, r17
+        ldx.64 r16, r52, r16
+        li   r17, 0
+        le   r0, r17, r16
+        jnz  r0, sqj_q
+        addi r20, r20, 1
+        addi r19, r19, -1
+        jnz  r19, squ_s1
+        ret
+
+; sqikey: the r11-th row's key for the index r12 at 1,024 of the key buffer, as ckey writes a stored row's: r0 its
+; length, -1 when a value of it is NULL.
+sqikey: save r8, r15
+        call kbuf
+        mov  r8, r0
+        li   r9, 1024                      ; where the next byte goes
+        li   r10, 0                        ; the key's column
+        ld.32 r13, r12, 20
+sqk_l:  jz   r10, sqk_c
+        li   r16, 31
+        stx.8 r8, r16, r9
+        addi r9, r9, 1
+sqk_c:  addi r16, r10, 24
+        ldx.8 r2, r12, r16
+        and  r2, r2, r38
+        mov  r1, r11
+        ld.64 r16, r52, 504                ; sqiget, or UPDATE's squget
+        callx r16
+        jz   r0, sqk_nl
+        li   r16, 2
+        eq   r16, r0, r16
+        jnz  r16, sqk_t
+        call cnum
+        mov  r3, r0
+        mov  r1, r51
+        li   r2, 0
+        jmp  sqk_p
+sqk_t:  li   r16, 1                        ; a text joined with others: without the byte that joins
+        eq   r16, r13, r16
+        jnz  r16, sqk_p
+        li   r17, 0
+        li   r19, 31
+sqk_b:  lt   r16, r17, r3
+        jz   r16, sqk_p
+        add  r18, r2, r17
+        ldx.8 r18, r1, r18
+        addi r17, r17, 1
+        ne   r18, r18, r19
+        jnz  r18, sqk_b
+        jmp  sqk_lg
+sqk_p:  add  r16, r9, r3
+        li   r17, 2047
+        lt   r17, r17, r16
+        jnz  r17, sqk_lg
+        jz   r3, sqk_e
+        mov  r20, r8
+        mov  r21, r9
+        mov  r22, r1
+        mov  r23, r2
+        copy r20, r22, r3
+        add  r9, r9, r3
+sqk_e:  addi r10, r10, 1
+        lt   r16, r10, r13
+        jnz  r16, sqk_l
+        addi r0, r9, -1024
+        ret
+sqk_nl: li   r0, -1
+        ret
+sqk_lg: ldd  r1, m_klong
+        tail sqer0
+
+.data m_mem
+.ascii "out of memory for this statement"
+.data m_dup
+.ascii "a value that is there already"
+.data m_klong
+.ascii "a key is longer than 1,023 bytes (or holds the byte 0x1f)"

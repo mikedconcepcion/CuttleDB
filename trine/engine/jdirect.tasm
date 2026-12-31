@@ -1,0 +1,290 @@
+; ---- JOIN's equi path on whole-number keys: a table for the right side -----------------------------------
+; For OP 2 on two number columns, when every key of the right column is a whole number of magnitude 2^53 or less and
+; they span 4 x rows + 16,384 values or fewer: a table of u32 slots, one a value, holds the key's first right row
+; + 1; each right row keeps its next row with the same key (the map's lists: r58). No hash, no key kept or compared.
+; The replies are the map's, byte for byte. Nothing is taken from the engine's memory before the right column has
+; passed (the least and the greatest by vmin.f64/vmax.f64 a chunk, then every key's own test), so a column that does
+; not pass goes to the map as if this had not run. The table never takes more than the map would.
+; The loops call nothing and hold their references in r16, r21 and r28, which Trine's plan caches: so
+; the directory of the table's chunks, that of the lists' and the batch's noted pairs are one object, W:
+;   +0 the table's chunks (8 bytes each)   J +56: the lists' chunks start here   J +64 (r60): the pairs, 4,096 of
+;   two u32 (the left row; the right row + 1, 0 for none)
+; Registers past the map's: r55 W, r56 the least key, r57 the slots, r58 the lists, r59 1 once a key has two right
+; rows, r60 the pairs' place in W, r8 a column's cells a chunk, r9 its directory, r10 the left row, r11-r13 jpairs'.
+
+jd_try: jz   r53, jd_no
+        addi r16, r11, 100
+        ldx.32 r8, r47, r16
+        addi r16, r11, 84
+        ldx.32 r9, r47, r16
+        li   r37, 16
+        shl  r9, r9, r37
+        add  r9, r9, r50                   ; the right column's directory
+        ldc  r36, 0x7FFFFFFFFFFFFFFF
+        mov  r22, r36                      ; the least's totalOrder key so far: the order's end
+        ldc  r23, -9223372036854775808     ; the greatest's
+        li   r27, 0                        ; the chunk
+        mov  r24, r53                      ; rows left
+        li   r31, 0                        ; the span's offset (r30, r31: the pair)
+jd_mm:  jz   r24, jd_rng
+        add  r16, r27, r27
+        ldx.16 r17, r9, r16
+        shl  r17, r17, r37
+        add  r30, r17, r50
+        mov  r29, r8
+        lt   r16, r24, r29
+        jz   r16, jd_m1
+        mov  r29, r24
+jd_m1:  vmin.f64 r1, r30, r29
+        li   r16, 63
+        sar  r17, r1, r16
+        and  r17, r17, r36
+        xor  r1, r1, r17                   ; bits to key: x ^ (INT64_MAX where x is negative), its own inverse
+        lt   r16, r1, r22
+        jz   r16, jd_m2
+        mov  r22, r1
+jd_m2:  vmax.f64 r1, r30, r29
+        li   r16, 63
+        sar  r17, r1, r16
+        and  r17, r17, r36
+        xor  r1, r1, r17
+        lt   r16, r23, r1
+        jz   r16, jd_m3
+        mov  r23, r1
+jd_m3:  sub  r24, r24, r29
+        addi r27, r27, 1
+        jmp  jd_mm
+jd_rng: li   r16, 63
+        sar  r17, r22, r16
+        and  r17, r17, r36
+        xor  r22, r22, r17                 ; the least's bits
+        sar  r17, r23, r16
+        and  r17, r17, r36
+        xor  r23, r23, r17                 ; the greatest's
+        ldc  r18, 0x4340000000000000       ; 2^53: past it, or a NaN or an infinity at either end, the map
+        and  r17, r22, r36
+        lt   r16, r18, r17
+        jnz  r16, jd_no
+        and  r17, r23, r36
+        lt   r16, r18, r17
+        jnz  r16, jd_no
+        f2i  r19, r22                      ; both ends whole numbers (a -0 is not: its bits do not come back)
+        i2f  r17, r19
+        ne   r16, r17, r22
+        jnz  r16, jd_no
+        f2i  r20, r23
+        i2f  r17, r20
+        ne   r16, r17, r23
+        jnz  r16, jd_no
+        sub  r20, r20, r19
+        addi r20, r20, 1                   ; the slots
+        li   r16, 2
+        shl  r17, r53, r16
+        ldc  r16, 16384
+        add  r17, r17, r16
+        lt   r16, r17, r20                 ; more than 4 x rows + 16,384: the map
+        jnz  r16, jd_no
+
+        li   r27, 0                        ; every key a whole number (the ends are finite, so f2i takes them all)
+        mov  r24, r53
+jd_wc:  jz   r24, jd_mem
+        add  r16, r27, r27
+        ldx.16 r17, r9, r16
+        shl  r17, r17, r37
+        add  r16, r17, r50
+        mov  r29, r8
+        lt   r17, r24, r29
+        jz   r17, jd_w1
+        mov  r29, r24
+jd_w1:  sub  r24, r24, r29
+        li   r17, 3
+        shl  r29, r29, r17
+        li   r25, 0
+jd_wl:  ldx.64 r18, r16, r25
+        f2i  r21, r18
+        i2f  r22, r21
+        ne   r17, r22, r18
+        jnz  r17, jd_no
+        addi r25, r25, 8
+        lt   r17, r25, r29
+        jnz  r17, jd_wl
+        addi r27, r27, 1
+        jmp  jd_wc
+jd_no:  jmp  zb_hash
+jd_oom: jmp  wq_oom
+
+jd_mem: ldc  r16, 8191
+        li   r18, 13
+        add  r21, r20, r16
+        shr  r21, r21, r18                 ; the table's chunks
+        add  r22, r53, r16
+        shr  r22, r22, r18                 ; the lists'
+        add  r17, r21, r22
+        ldc  r16, 4095                     ; W holds both directories and the pairs in 65,528 bytes
+        lt   r16, r16, r17
+        jnz  r16, jd_no
+        mov  r56, r19
+        mov  r57, r20
+        li   r16, 3
+        shl  r21, r21, r16
+        shl  r17, r17, r16
+        st.64 r15, r21, 56
+        st.64 r15, r17, 64
+        mov  r1, r57
+        li   r2, 2
+        call anew
+        jz   r0, jd_oom
+        mov  r10, r0
+        mov  r1, r53
+        li   r2, 2
+        call anew
+        jz   r0, jd_oom
+        mov  r58, r0
+        ld.64 r60, r15, 64
+        ldc  r16, 32768
+        add  r1, r60, r16
+        call galloc
+        jz   r0, jd_oom
+        mov  r55, r0
+        ld.64 r18, r15, 56
+        li   r17, 0
+jd_c1:  lt   r16, r17, r18
+        jz   r16, jd_c2
+        ldx.64 r19, r10, r17
+        stx.64 r55, r19, r17
+        addi r17, r17, 8
+        jmp  jd_c1
+jd_c2:  li   r20, 0
+jd_c3:  lt   r16, r17, r60
+        jz   r16, jd_bld
+        ldx.64 r19, r58, r20
+        stx.64 r55, r19, r17
+        addi r17, r17, 8
+        addi r20, r20, 8
+        jmp  jd_c3
+
+; The build: the right rows last to first, each at the head of its key's list, so every list is ascending.
+jd_bld: li   r59, 0
+        mov  r21, r55
+        mov  r26, r56
+        ld.64 r32, r15, 56
+        li   r33, 2
+        li   r34, 13
+        li   r35, 3
+        ldc  r36, 8191
+        li   r37, 16
+        li   r31, 0
+        mov  r29, r53                      ; the row + 1
+jd_bc:  jz   r29, jd_bd
+        addi r17, r29, -1
+        div  r27, r17, r8
+        mod  r25, r17, r8
+        add  r18, r27, r27
+        ldx.16 r18, r9, r18
+        shl  r18, r18, r37
+        add  r16, r18, r50                 ; the row's chunk
+        sub  r30, r17, r25                 ; the chunk's first row: the segment's end
+        shl  r25, r25, r35
+jd_bl:  ldx.64 r18, r16, r25
+        f2i  r19, r18
+        sub  r19, r19, r26
+        shr  r17, r19, r34
+        shl  r17, r17, r35
+        ldx.64 r28, r21, r17               ; the slot's chunk
+        and  r17, r19, r36
+        shl  r17, r17, r33
+        ldx.32 r20, r28, r17
+        stx.32 r28, r29, r17
+        jz   r20, jd_bn
+        addi r22, r29, -1                  ; a key seen: this row heads its list, the old head next
+        shr  r23, r22, r34
+        shl  r23, r23, r35
+        add  r23, r23, r32
+        ldx.64 r24, r21, r23
+        and  r23, r22, r36
+        shl  r23, r23, r33
+        stx.32 r24, r20, r23
+        li   r31, 1
+jd_bn:  addi r25, r25, -8
+        addi r29, r29, -1
+        lt   r17, r30, r29
+        jnz  r17, jd_bl
+        jmp  jd_bc
+jd_bd:  mov  r59, r31
+
+; The probe: the left rows in order, 4,096 at most at a time (one chunk's at most); each batch's pairs noted in W,
+; then written (jpairs.tasm).
+        call zleft
+        addi r16, r11, 100
+        ldx.32 r8, r47, r16
+        addi r16, r11, 84
+        ldx.32 r9, r47, r16
+        li   r17, 16
+        shl  r9, r9, r17
+        add  r9, r9, r50                   ; the left column's directory
+        li   r10, 0
+jd_pb:  lt   r17, r10, r52
+        jz   r17, jd_fin
+        div  r27, r10, r8
+        mod  r25, r10, r8
+        add  r18, r27, r27
+        ldx.16 r18, r9, r18
+        li   r17, 16
+        shl  r18, r18, r17
+        add  r16, r18, r50                 ; the left chunk
+        sub  r29, r8, r25
+        ldc  r17, 4096
+        lt   r18, r17, r29
+        jz   r18, jd_p1
+        mov  r29, r17
+jd_p1:  add  r29, r29, r10
+        lt   r18, r52, r29
+        jz   r18, jd_p2
+        mov  r29, r52                      ; the batch's end
+jd_p2:  li   r35, 3
+        shl  r25, r25, r35
+        mov  r30, r10
+        mov  r21, r55
+        mov  r26, r56
+        mov  r31, r57
+        mov  r32, r60
+        mov  r24, r14
+        li   r33, 2
+        li   r34, 13
+        ldc  r36, 8191
+        ldc  r37, 0x7FFFFFFFFFFFFFFF
+        ldc  r23, 0x4340000000000000
+jd_pl:  ldx.64 r18, r16, r25
+        and  r17, r18, r37
+        lt   r17, r23, r17                 ; past 2^53, a NaN, an infinity: no right key is one
+        jnz  r17, jd_pn
+        f2i  r19, r18
+        i2f  r20, r19
+        eq   r17, r20, r18
+        jnz  r17, jd_pk
+        and  r17, r18, r37                 ; not a whole number: a fraction joins nothing, a -0 joins 0 (r19 is 0)
+        jnz  r17, jd_pn
+jd_pk:  sub  r19, r19, r26
+        ltu  r17, r19, r31
+        jz   r17, jd_pn
+        shr  r17, r19, r34
+        shl  r17, r17, r35
+        ldx.64 r28, r21, r17
+        and  r17, r19, r36
+        shl  r17, r17, r33
+        ldx.32 r20, r28, r17
+        jnz  r20, jd_ps
+jd_pn:  li   r20, 0
+        jz   r24, jd_px
+jd_ps:  stx.32 r21, r30, r32               ; noted: the left row, the right row + 1 (0: none)
+        addi r32, r32, 4
+        stx.32 r21, r20, r32
+        addi r32, r32, 4
+jd_px:  addi r25, r25, 8
+        addi r30, r30, 1
+        lt   r17, r30, r29
+        jnz  r17, jd_pl
+        mov  r10, r29
+        mov  r12, r32                      ; the pairs' end
+        jmp  jd_wr
+jd_fin: jmp  zu_go

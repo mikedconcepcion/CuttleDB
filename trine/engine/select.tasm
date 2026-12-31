@@ -1,0 +1,257 @@
+; ---- predicates, FCOUNT, SELGT -----------------------------------------------------------
+; 0.9 compares a column's doubles with (double)thr, thr a 32-bit integer, as IEEE does: a NaN never matches, -0
+; equals +0. Here the doubles' bits become ordered integer keys with -0 folded onto +0, so the compares are integer
+; ones the JIT compiles; a NaN's key lies past +inf's (or below -inf's), and the bounds keep it out.
+
+; pkey: r0 the ordered key of the double with bits r1, -0 folded onto +0. Uses r16-r18.
+pkey:   li   r16, 63
+        sar  r17, r1, r16
+        ldc  r18, 0x7FFFFFFFFFFFFFFF
+        and  r18, r18, r17
+        xor  r0, r1, r18
+        sub  r0, r0, r17
+        ret
+
+; pmatch: r0 1 if the double with bits r1 is > (r53 0), < (1) or == (2) the threshold whose key is r54. pkey,
+; inlined. Uses r16-r19.
+pmatch: li   r16, 63
+        sar  r17, r1, r16
+        ldc  r18, 0x7FFFFFFFFFFFFFFF
+        and  r18, r18, r17
+        xor  r0, r1, r18
+        sub  r0, r0, r17
+        jnz  r53, pm_lt
+        lt   r18, r54, r0                  ; >: above the threshold, at most +inf
+        ldc  r16, 0x7FF0000000000000
+        le   r19, r0, r16
+        and  r0, r18, r19
+        ret
+pm_lt:  li   r16, 1
+        ne   r17, r53, r16
+        jnz  r17, pm_eq
+        lt   r18, r0, r54                  ; <: below the threshold, at least -inf
+        ldc  r16, 0x8010000000000000
+        le   r19, r16, r0
+        and  r0, r18, r19
+        ret
+pm_eq:  eq   r0, r0, r54
+        ret
+
+; gtrange: r30, r31 the totalOrder keys (Trine's, -0 below +0: vsel's) of the doubles x > the double r1, IEEE's >:
+; [key(t) + 1, key(+inf)]; t is never -0 or a NaN. A NaN's key lies past +inf's or below -inf's: never inside.
+; Uses r16-r18.
+gtrange: mov r16, r1
+        li   r17, 63
+        sar  r18, r16, r17
+        ldc  r17, 0x7FFFFFFFFFFFFFFF
+        and  r18, r18, r17
+        xor  r16, r16, r18
+        addi r30, r16, 1
+        ldc  r31, 0x7FF0000000000000
+        ret
+
+; thrkey: r54 the key of the double r1, the threshold. Uses r16-r18.
+thrkey: mov  r1, r1
+        call pkey
+        mov  r54, r0
+        ret
+
+; cscan: start nexte's cursor (r55-r60) at row 0 of the column at base r1.
+cscan:  addi r16, r1, 84
+        ldx.32 r17, r47, r16
+        li   r16, 16
+        shl  r17, r17, r16
+        add  r59, r17, r50                 ; the directory
+        addi r16, r1, 100
+        ldx.32 r60, r47, r16               ; cells a chunk
+        li   r58, -1
+        li   r57, 0
+        ret
+
+; flush: 0.9's flush of its send buffer: the bytes so far go to the host (FLUSH) and send_n is 0 again; r0 1 to go
+; on, 0 when the host wants no more (the in-process call stops at 65,536 bytes, as 0.9's out_buf does).
+flush:  mov  r1, r45
+        host 4106
+        li   r45, 0
+        ret
+
+; pred4: parse "<hid> <tid> <col> <thr>" at p into r8-r11, then the table (r47, lent read-only) and the column
+; (r12 its base, r13 its type, r52 the rows); to `bad` when any of it fails, as 0.9's checks do.
+pred4:  call pnum
+        jnz  r1, p4_bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, p4_bad
+        mov  r9, r0
+        call sksp
+        call pnum
+        jnz  r1, p4_bad
+        mov  r10, r0
+        call sksp
+        call tnum
+        jnz  r1, p4_bad
+        mov  r11, r0
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 0
+        call table
+        jz   r0, p4_bad
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, p4_bad
+        ld.32 r16, r47, 0
+        lt   r17, r10, r16
+        jz   r17, p4_bad
+        mov  r1, r10
+        call colbase
+        mov  r12, r0
+        addi r16, r12, 68
+        ldx.32 r13, r47, r16
+        ld.32 r52, r47, 4
+        li   r0, 1
+        ret
+p4_bad: li   r0, 0
+        ret
+
+; ---- FCOUNT <hid> <tid> <col> <thr>: the rows whose cell is > thr, IEEE's > (a NaN never), by Trine's vsel.f64
+; a chunk at a time, the count only: `> (double)thr` is the totalOrder keys [key(t) + 1, key(+inf)].
+v_fcount: ldd r1, s_fcount
+        li   r2, 7
+        call lmatch
+        jz   r0, bad
+        li   r42, 7
+        call pred4
+        jz   r0, bad
+        li   r36, 0
+        jz   r52, fc_out                   ; no rows: 0, whatever the column
+        li   r16, 2
+        eq   r17, r13, r16
+        li   r16, 3
+        eq   r18, r13, r16
+        or   r17, r17, r18
+        jnz  r17, bad                      ; a string or vector column with rows: 0.9 crashes
+        mov  r1, r12
+        call cscan                         ; r59 the directory, r60 cells a chunk (8,191: vsel's most)
+        mov  r1, r11
+        call sc_fc                         ; r30, r31: the range (gtrange), or the count by workers (scan.tasm)
+        li   r26, 0                        ; vsel's destination: none, the count only
+        li   r62, 0                        ; a chunk's offset
+        li   r21, 0                        ; the chunk
+        mov  r22, r52                      ; the rows left
+        li   r37, 16
+fc_ch:  mov  r29, r60
+        lt   r16, r22, r29
+        jz   r16, fc_n
+        mov  r29, r22
+fc_n:   sub  r22, r22, r29
+        add  r16, r21, r21
+        ldx.16 r17, r59, r16
+        shl  r17, r17, r37
+        add  r61, r17, r50                 ; the chunk
+        vsel.f64 r26, r61, r29
+        add  r36, r36, r29
+        addi r21, r21, 1
+        jnz  r22, fc_ch
+fc_out: mov  r1, r36
+        call ok_int
+        jmp  finish
+
+; ---- SELGT <hid> <tid> <col> <thr>: "+OK [" then each row whose cell is > thr as GET writes it, joined by ';',
+; then "]\r\n" if it fits; 0.9's send buffer is flushed whenever fewer than 64 bytes are left after a row.
+; Each chunk's matching rows come from one vsel.f64 (FCOUNT's range) as indices, and only they are
+; visited. Registers: r52 rows, r54 and r53 the range, r55 the chunk, r11 its first row, r57 its rows, r58 its
+; matches still to write, r56 the next one's byte in the indices, r61 the chunk, r8 first, r9 the indices.
+v_selgt: ldd r1, s_selgt
+        li   r2, 6
+        call lmatch
+        jz   r0, bad
+        li   r42, 6
+        call pred4
+        jz   r0, bad
+        li   r16, 2
+        eq   r17, r13, r16
+        jnz  r17, bad                      ; a string column: -ERR bad
+        li   r16, 3
+        eq   r18, r13, r16
+        li   r16, 0
+        lt   r19, r16, r52
+        and  r18, r18, r19
+        jnz  r18, bad                      ; a vector column with rows: 0.9 crashes
+        call bigrep
+        ldd  r1, s_okbr
+        li   r2, 5
+        call out_lit
+        li   r16, 3
+        eq   r17, r13, r16
+        jnz  r17, sg_end                   ; a vector column without rows
+        mov  r1, r11
+        call sc_sg                         ; gtrange: the range, kept in r54 and r53; or the rows by workers
+        mov  r54, r30
+        mov  r53, r31
+        mov  r1, r12
+        call cscan                         ; r59 the directory, r60 cells a chunk
+        ldc  r16, 32764
+        alloc.arena r9, r16                ; a chunk's indices, 4 bytes each, up to 8,191
+        li   r55, 0                        ; the chunk
+        li   r11, 0                        ; its first row
+        li   r8, 1
+sg_ch:  lt   r16, r11, r52
+        jz   r16, sg_end
+        sub  r57, r52, r11                 ; the chunk's rows: cells a chunk, or what is left
+        lt   r16, r60, r57
+        jz   r16, sg_rc
+        mov  r57, r60
+sg_rc:  add  r16, r55, r55
+        ldx.16 r17, r59, r16
+        li   r16, 16
+        shl  r17, r17, r16
+        add  r61, r17, r50                 ; the chunk
+        li   r62, 0
+        li   r10, 0
+        mov  r16, r57
+        mov  r17, r54
+        mov  r18, r53
+        vsel.f64 r9, r61, r16
+        mov  r58, r16                      ; the chunk's matches
+        li   r56, 0
+sg_lp:  jz   r58, sg_nc
+        addi r58, r58, -1
+        jnz  r8, sg_f
+        addi r16, r45, 1
+        ldc  r17, 65536
+        lt   r18, r16, r17
+        jz   r18, sg_f
+        li   r1, 59                        ; ';'
+        call out_b
+sg_f:   li   r8, 0
+        ldx.32 r16, r9, r56
+        add  r1, r11, r16
+        call emitrow2
+        addi r56, r56, 4
+        addi r16, r45, 64
+        ldc  r17, 65536
+        lt   r18, r17, r16
+        jz   r18, sg_lp
+        call flush
+        jz   r0, sg_stop
+        jmp  sg_lp
+sg_nc:  add  r11, r11, r57
+        addi r55, r55, 1
+        jmp  sg_ch
+sg_end: addi r16, r45, 3
+        ldc  r17, 65536
+        lt   r18, r16, r17
+        jz   r18, finish
+        li   r1, 93                        ; ']'
+        call out_b
+        li   r1, 13
+        call out_b
+        li   r1, 10
+        call out_b
+        jmp  finish
+sg_stop: li  r45, 0
+        jmp  finish
+
+.data s_okbr
+.ascii "+OK ["

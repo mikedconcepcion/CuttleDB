@@ -1,0 +1,161 @@
+; ---- LOAD: a text that many rows have is kept once --------------------------------
+; UPDATES gives all its rows one place in the heap; a snapshot has the text once a row (0.9.0's format), and LOAD makes
+; a copy for each: a database of a few megabytes could come back as more than the 2 GiB it may have. So in a file larger
+; than a quarter of that (the host says it at FOPEN; r31 is then 32 in ls_lp, else 65,528) a text longer than 32 bytes
+; is looked for among 32,768 cells, by its hash: the last text that came to that place, compared byte for byte. The
+; cells stand in eight objects that LOAD's state names (+ 368, each made when it is first needed). The ways back are
+; `tail`: a jump back into older code is a loop to Trine's planner (check/plan_slots.py).
+
+; ls_long, from save.tasm's ls_lp: a text of r62 > 32 bytes, its length read. Registers as there: r24 the state, r26
+; the buffer, r27 the cursor, r28 the bytes in the buffer, r19 to r23 the constants. r30 and r31 the text's place
+; among the cells (lg_at).
+ls_long: ltu r16, r20, r62
+        jnz  r16, lg_bad                   ; longer than a slab: no line could have made it
+        sub  r17, r28, r27
+        lt   r16, r17, r62
+        jnz  r16, lg_far                   ; the bytes run past the window
+        mov  r1, r26
+        mov  r2, r27
+        call lg_at
+        mov  r3, r26
+        mov  r4, r27
+        call lg_eq
+        jz   r0, lg_new
+        add  r27, r27, r62
+        st.64 r24, r27, 352
+        mov  r17, r0
+        tail ls_op                         ; the cell found (r17); the constants are read again there
+lg_new: ldc  r20, 65528                    ; ls_lp's own way, and the cell remembered
+        ldc  r21, 0xFFFFFFFF
+        li   r22, 4
+        li   r23, 16
+        li   r19, 32
+        ld.32 r25, r46, 12
+        jz   r25, lg_far
+        ld.32 r17, r46, 16
+        add  r16, r17, r62
+        le   r18, r16, r20
+        jz   r18, lg_far                   ; the heap needs a slab
+        st.32 r46, r16, 16
+        shl  r18, r17, r23
+        or   r18, r18, r25
+        shl  r16, r62, r19
+        or   r18, r18, r16
+        shl  r0, r25, r23
+        add  r0, r0, r50
+        mov  r1, r17
+        copy r0, r26, r62
+        add  r27, r27, r62
+        mov  r17, r18
+        call lg_put
+        mov  r18, r17                      ; ls_put stores r18: the cell without the hash's bits
+        li   r19, 32
+        li   r31, 32
+        tail ls_put
+
+; lg_far: first to the heap, then looked for; one that is found gives its room back. r20 is 65,528.
+lg_far: st.64 r24, r27, 352
+        ld.32 r28, r46, 12                 ; the heap's slab, and the bytes used in it
+        ld.32 r29, r46, 16
+        jz   r28, lg_f1
+        add  r16, r29, r62
+        le   r17, r16, r20
+        jnz  r17, lg_f2
+lg_f1:  li   r1, 1
+        host 4100
+        jz   r0, lg_bad
+lg_f2:  mov  r1, r62
+        call heap                          ; r0 the slab's object, r1 the offset, r2 the cell
+        mov  r25, r2
+        mov  r26, r0
+        mov  r27, r1
+        mov  r2, r1
+        mov  r1, r0
+        mov  r3, r62
+        call br
+        jz   r0, lg_bad
+        mov  r1, r26
+        mov  r2, r27
+        call lg_at
+        mov  r3, r26
+        mov  r4, r27
+        call lg_eq
+        jnz  r0, lg_un
+        mov  r17, r25
+        call lg_put
+        tail ls_op
+lg_un:  mov  r25, r0
+        ld.32 r1, r46, 12
+        st.32 r46, r28, 12
+        st.32 r46, r29, 16
+        eq   r17, r1, r28
+        jnz  r17, lg_u2
+        call hpfree                        ; the slab taken for it
+lg_u2:  mov  r17, r25
+        tail ls_op
+
+lg_bad: tail ld_bad
+
+; lg_at: the place among the cells for the r62 bytes of the object r1 from r2: r30 the object, r31 the offset, and in
+; its top 16 bits the rest of the hash, which a cell keeps there too. r24 is LOAD's state. Uses r0, r3, r16-r23.
+lg_at:  mov  r3, r62
+        call ixhash
+        li   r17, 15
+        shr  r31, r0, r17
+        li   r17, 48
+        shl  r31, r31, r17
+        ldc  r16, 4095
+        and  r18, r0, r16
+        li   r17, 3
+        shl  r18, r18, r17
+        or   r31, r31, r18
+        li   r16, 12
+        shr  r0, r0, r16
+        li   r16, 7
+        and  r0, r0, r16
+        shl  r0, r0, r17
+        addi r0, r0, 368
+        ldx.64 r30, r24, r0
+        jnz  r30, la_r
+        ldc  r16, 32768
+        alloc.arena r30, r16               ; zeros
+        stx.64 r24, r30, r0
+la_r:   ret
+
+; lg_put: the cell r17 to the place lg_at gave. Uses r16, r18, r19.
+lg_put: li   r16, 48
+        shr  r18, r31, r16
+        shl  r18, r18, r16
+        or   r18, r18, r17
+        ldc  r16, 32767
+        and  r19, r31, r16
+        stx.64 r30, r18, r19
+        ret
+
+; lg_eq: the cell at the place lg_at gave if its text is the r62 bytes of the object r3 from r4, else 0. A text is read
+; only when its length and the hash's other bits are the same. Uses r0-r5, r16-r23.
+lg_eq:  ldc  r16, 32767
+        and  r17, r31, r16
+        ldx.64 r23, r30, r17
+        li   r16, 48
+        shr  r18, r31, r16
+        shr  r19, r23, r16
+        ne   r17, r18, r19
+        jnz  r17, lg_no
+        li   r16, 16
+        shl  r23, r23, r16
+        shr  r23, r23, r16                 ; the cell itself; 0: none yet
+        jz   r23, lg_no
+        mov  r1, r23
+        call cbytes
+        ne   r16, r2, r62
+        jnz  r16, lg_no
+        mov  r5, r62
+        mov  r2, r1
+        mov  r1, r0
+        call bcmp
+        jz   r0, lg_no
+        mov  r0, r23
+        ret
+lg_no:  li   r0, 0
+        ret

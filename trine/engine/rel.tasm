@@ -1,0 +1,258 @@
+; ---- GROUPBY and JOIN: their memory and shared helpers (0.9.0's verbs) ------
+; Both verbs work in the engine's own memory (.mem 32 MiB), never the handle's: arena objects, gone when the line
+; ends. r62 counts the bytes they took this line, and galloc refuses past 32 MiB less 512 KiB; the verb then replies
+; "-ERR oom". Nothing is written to the handle, so a refusal changes nothing.
+; A chunked array: a directory object of chunk references (8 bytes each, at most 8,191), each chunk 32,768 bytes:
+; 32,768 bytes (u8), 8,192 (u32) or 4,096 (u64) elements. A byte heap: a state object (+0 its directory, +8 the
+; chunks, +16 the bytes used in the last), chunks of 65,528 bytes; a place is chunk << 16 | offset.
+
+; galloc: r0 a zeroed object of r1 bytes (1..65,528) of the engine's own memory, counted in r62; 0 past the budget.
+; Uses r16, r17.
+galloc: addi r16, r1, 15
+        li   r17, -8
+        and  r16, r16, r17                 ; the header and the payload rounded to 8, as Trine's arena takes them
+        add  r16, r62, r16
+        ldc  r17, 33030144                 ; 32 MiB less 512 KiB
+        lt   r17, r17, r16
+        jnz  r17, ya_no
+        mov  r62, r16
+        alloc.arena r0, r1
+        ret
+ya_no:  li   r0, 0
+        ret
+
+; anew: r0 the directory of a new chunked array of r1 elements of 2^r2 bytes (r2 0, 2 or 3), every chunk made now;
+; 0 when the memory runs out. Uses r8-r11 (saved), r16, r17.
+anew:   save r8, r11
+        li   r16, 15
+        sub  r8, r16, r2                   ; log2 of the elements a chunk
+        li   r16, 1
+        shl  r16, r16, r8
+        addi r16, r16, -1
+        add  r9, r1, r16
+        shr  r9, r9, r8                    ; the chunks
+        jnz  r9, yn_n
+        li   r9, 1
+yn_n:   ldc  r16, 8191
+        lt   r17, r16, r9
+        jnz  r17, yn_no
+        li   r16, 3
+        shl  r1, r9, r16
+        call galloc
+        jz   r0, yn_no
+        mov  r10, r0
+        li   r11, 0
+yn_lp:  lt   r16, r11, r9
+        jz   r16, yn_ok
+        ldc  r1, 32768
+        call galloc
+        jz   r0, yn_no
+        li   r16, 3
+        shl  r16, r11, r16
+        stx.64 r10, r0, r16
+        addi r11, r11, 1
+        jmp  yn_lp
+yn_ok:  mov  r0, r10
+        ret
+yn_no:  li   r0, 0
+        ret
+
+; a8, a32, a64: element r2 of the chunked array whose directory is r1: r0 its chunk, r1 its byte offset. Use r16, r17.
+a8:     li   r16, 15
+        shr  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r0, r1, r17
+        ldc  r16, 32767
+        and  r1, r2, r16
+        ret
+a32:    li   r16, 13
+        shr  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r0, r1, r17
+        ldc  r16, 8191
+        and  r1, r2, r16
+        li   r16, 2
+        shl  r1, r1, r16
+        ret
+a64:    li   r16, 12
+        shr  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r0, r1, r17
+        ldc  r16, 4095
+        and  r1, r2, r16
+        li   r16, 3
+        shl  r1, r1, r16
+        ret
+
+; hnew: r0 a new byte heap's state object, or 0 when the memory runs out. Uses r8 (saved), r16, r17.
+hnew:   save r8, r8
+        li   r1, 24
+        call galloc
+        jz   r0, yb_e
+        mov  r8, r0
+        ldc  r1, 65528
+        call galloc
+        jz   r0, yb_e
+        st.64 r8, r0, 0
+        mov  r0, r8
+yb_e:   ret
+
+; hput: the r4 bytes (0..65,528) of object r2 from r3 copied to the end of the byte heap r1; r0 their place, or -1
+; when the memory runs out. Uses r8-r12 (saved), r16-r24.
+hput:   save r8, r12
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        ld.64 r12, r8, 8                   ; the chunks
+        jz   r12, yh_nc
+        ld.64 r16, r8, 16
+        add  r17, r16, r11
+        ldc  r18, 65528
+        le   r19, r17, r18
+        jnz  r19, yh_go
+yh_nc:  ldc  r16, 8191
+        le   r17, r16, r12
+        jnz  r17, yh_no
+        ldc  r1, 65528
+        call galloc
+        jz   r0, yh_no
+        ld.64 r16, r8, 0
+        li   r17, 3
+        shl  r17, r12, r17
+        stx.64 r16, r0, r17
+        addi r12, r12, 1
+        st.64 r8, r12, 8
+        li   r16, 0
+        st.64 r8, r16, 16
+yh_go:  ld.64 r21, r8, 16                  ; the offset
+        ld.64 r17, r8, 0
+        addi r18, r12, -1
+        li   r19, 3
+        shl  r19, r18, r19
+        ldx.64 r20, r17, r19               ; the last chunk
+        add  r16, r21, r11
+        st.64 r8, r16, 16
+        li   r16, 16
+        shl  r0, r18, r16
+        or   r0, r0, r21
+        jz   r11, yh_e
+        mov  r22, r9
+        mov  r23, r10
+        copy r20, r22, r11
+yh_e:   ret
+yh_no:  li   r0, -1
+        ret
+
+; hget: place r2 of the byte heap r1: r0 its chunk, r1 its offset. Uses r16-r18.
+hget:   li   r16, 16
+        shr  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ld.64 r18, r1, 0
+        ldx.64 r0, r18, r17
+        ldc  r16, 65535
+        and  r1, r2, r16
+        ret
+
+; scmp: r0 < 0, 0 or > 0 as C's strcmp of the r3 bytes of object r1 from r2 and the r6 bytes of object r4 from r5
+; (strings hold no NUL): bytes unsigned, eight at a time while both have them; a string that is the other's start
+; is the smaller. Uses r16-r22.
+scmp:   mov  r17, r3
+        lt   r16, r6, r3
+        jz   r16, yc_m
+        mov  r17, r6                       ; the shorter length
+yc_m:   li   r18, 0
+yc_w:   addi r19, r18, 8
+        lt   r20, r17, r19
+        jnz  r20, yc_t
+        add  r20, r2, r18
+        ldx.64 r21, r1, r20
+        add  r20, r5, r18
+        ldx.64 r22, r4, r20
+        ne   r20, r21, r22
+        jnz  r20, yc_t                     ; they differ in these eight: the byte loop finds where
+        mov  r18, r19
+        jmp  yc_w
+yc_t:   lt   r20, r18, r17
+        jz   r20, yc_len
+        add  r20, r2, r18
+        ldx.8 r21, r1, r20
+        and  r21, r21, r38
+        add  r20, r5, r18
+        ldx.8 r22, r4, r20
+        and  r22, r22, r38
+        ne   r20, r21, r22
+        jnz  r20, yc_d
+        addi r18, r18, 1
+        jmp  yc_t
+yc_d:   sub  r0, r21, r22
+        ret
+yc_len: sub  r0, r3, r6
+        ret
+
+; ncanon: r0 a number's key for grouping and equi-joins, from the bits r1 of its double: two doubles get the same
+; key exactly when 0.9.0's cidx_cell_str gives them the same text. An integral value (d == (double)(int64_t)d,
+; -2^63 included) keys as (double)(int64_t)d, so -0 joins +0; every NaN is one key (the host's %.17g prints them all
+; "nan"); any other double keys as itself (17 digits tell every double apart, and its text never looks like an
+; integer's). An integral double in int64's range is exactly its own (double)(int64_t), so the key is the bits
+; themselves but for -0 (+0) and the NaNs: integer ops only, as Trine's JIT runs no float op natively. Uses r16-r18.
+ncanon: ldc  r16, 0x7FFFFFFFFFFFFFFF
+        and  r17, r1, r16                  ; |d|
+        jz   r17, yk_zero
+        ldc  r16, 0x7FF0000000000000
+        lt   r18, r16, r17                 ; above inf: a NaN
+        jnz  r18, yk_nan
+        mov  r0, r1
+        ret
+yk_zero: li  r0, 0
+        ret
+yk_nan: ldc  r0, 0x7FF8000000000000
+        ret
+
+; nmix: r0 a 31-bit hash of the key r1: the high half folded into the low first, as a double's bits that vary are
+; its high ones (a small integer's low 40 bits are zero, and the product's bits 33 up would then barely vary). Uses r16.
+nmix:   li   r16, 32
+        shr  r0, r1, r16
+        xor  r0, r0, r1
+        ldc  r16, 0x9E3779B97F4A7C15
+        mul  r0, r0, r16
+        li   r16, 33
+        shr  r0, r0, r16
+        ret
+
+; out_tx2: append the r3 bytes of object r1 from r2 the way 0.9.0's safe_appendf does at the 64 KiB cap (out_txt's
+; rule, for text longer than r51 holds). Uses r8-r11 (saved), r16, r17.
+out_tx2: save r8, r11
+        mov  r8, r1
+        mov  r9, r2
+        ldc  r10, 65536
+        sub  r10, r10, r45                 ; remaining
+        li   r16, 0
+        le   r17, r10, r16
+        jnz  r17, yo_full
+        le   r17, r10, r3
+        jz   r17, yo_all
+        addi r10, r10, -1                  ; they do not fit: all but the last byte of the room, then a NUL
+        add  r11, r9, r10
+yo_cl:  lt   r17, r9, r11
+        jz   r17, yo_nul
+        ldx.8 r1, r8, r9
+        call out_b
+        addi r9, r9, 1
+        jmp  yo_cl
+yo_nul: li   r1, 0
+        call out_b
+yo_full: ldc r45, 65536
+        ret
+yo_all: add  r11, r9, r3
+yo_lp:  lt   r17, r9, r11
+        jz   r17, yo_e
+        ldx.8 r1, r8, r9
+        call out_b
+        addi r9, r9, 1
+        jmp  yo_lp
+yo_e:   ret

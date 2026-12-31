@@ -1,0 +1,95 @@
+; ---- GET's row of a table of numbers, written from cells loaded together ---------------------------
+; Where this file is joined (engine/build.py: before get.tasm) was chosen by check/layout.py's panel: the same
+; instructions run up to 17% slower or faster by where the compiled code lands, and of four
+; places tried this one left every other verb within 3% of its time.
+; rheld: row r1 of the table r47, for GET, when the table has 16 columns at most and every one is an INT
+; or a FLOAT: r0 1 and the row written as emitrow writes it (%lld of the double, joined by ','); else r0 0 and
+; nothing written (a string, a vector, a datetime, a type of no name, a column with no chunk: emitrow's).
+; A row's cells are in as many chunks as it has columns, and a load that waits for memory holds back the next when
+; a column's formatting lies between them. So: the types looked at first (a table with a string leaves after a few
+; instructions); the row's chunk and place found once (8-byte cells are 8,191 a chunk) and each column's chunk
+; reference put in s_row; then the cells loaded in a loop of six instructions, so that their waits overlap; then
+; the row written from s_row. Uses r8-r11 (saved), r0-r5, r16-r29.
+rheld:  ld.32 r24, r47, 0
+        li   r0, 0
+        jz   r24, rh_q
+        li   r16, 16
+        lt   r17, r16, r24
+        jnz  r17, rh_q
+        li   r5, 196                       ; the first column's type (128 + 68)
+        li   r23, 2
+rh_y:   ldx.32 r19, r47, r5
+        ltu  r19, r19, r23                 ; INT or FLOAT
+        jz   r19, rh_q
+        addi r5, r5, 384
+        addi r24, r24, -1
+        jnz  r24, rh_y
+        save r8, r11
+        mov  r10, r1
+        ld.32 r9, r47, 0
+        ldd  r28, s_row
+        mov  r16, r47                      ; the table's header through a cached register: a load is one
+                                           ; machine instruction
+        ldc  r17, 8191
+        div  r2, r10, r17
+        mul  r3, r2, r17
+        sub  r3, r10, r3                   ; the row's place in its chunk
+        add  r2, r2, r2                    ; its chunk's entry in a directory
+        li   r27, 3
+        shl  r3, r3, r27
+        shl  r29, r9, r27                  ; the slots' end
+        li   r5, 128                       ; a column's base
+        li   r25, 0                        ; its slot
+        li   r26, 16
+rh_c:   addi r19, r5, 100
+        ldx.32 r19, r16, r19
+        ne   r19, r19, r17                 ; 8-byte cells
+        jnz  r19, rh_no
+        addi r19, r5, 84
+        ldx.32 r19, r16, r19
+        jz   r19, rh_no
+        shl  r19, r19, r26
+        add  r18, r19, r50                 ; the column's directory (not in a cached register: writing one
+        ldx.16 r19, r18, r2                ; inside a loop is a guard each time round)
+        jz   r19, rh_no
+        shl  r19, r19, r26
+        add  r19, r19, r50                 ; the row's chunk
+        stx.64 r28, r19, r25
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r18, r25, r29
+        jnz  r18, rh_c
+        li   r25, 0
+rh_t:   ldx.64 r19, r28, r25               ; the cells, one after another: nothing between them to wait for
+        ldx.64 r20, r19, r3
+        stx.64 r28, r20, r25
+        addi r25, r25, 8
+        lt   r18, r25, r29
+        jnz  r18, rh_t
+        li   r11, 0
+rh_l:   jz   r11, rh_v
+        li   r1, 44                        ; ',' as out_b appends it and the cast as cast does it, both in place
+        stx.8 r43, r1, r45                 ; (a call and its return are two indirect jumps each). The row is 340
+        addi r45, r45, 1                   ; bytes at most after GET's "+OK ": always in chunk 0
+rh_v:   ldd  r16, s_row
+        li   r17, 3
+        shl  r17, r11, r17
+        ldx.64 r1, r16, r17
+        ldc  r16, -4332462841530417152     ; -2^63
+        fle  r17, r16, r1
+        jz   r17, rh_mn
+        ldc  r16, 4890909195324358656      ; 2^63
+        flt  r17, r1, r16
+        jz   r17, rh_mn
+        f2i  r1, r1
+rh_o:   call oint
+        addi r11, r11, 1
+        lt   r16, r11, r9
+        jnz  r16, rh_l
+        li   r0, 1
+        ret
+rh_mn:  ldc  r1, -9223372036854775808      ; a NaN, or outside int64: INT64_MIN, as x86's conversion gives
+        jmp  rh_o
+rh_no:  li   r0, 0
+        ret
+rh_q:   ret

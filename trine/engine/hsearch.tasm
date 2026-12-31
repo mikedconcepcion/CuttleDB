@@ -1,0 +1,713 @@
+; ---- HNSW's lists, scores, heaps and searches ---------------------------------
+; The registers and the scratch are hnsw.tasm's. Scores are entries (hnsw.tasm): integer compares of their keys,
+; a key 0 (NaN) never less, never greater.
+
+; hcount: r0 node r1's count at level r2 (an int8; 0 when the level has no block). Uses r0, r1, r16-r19.
+hcount: jnz  r2, hc_up
+        call hrec
+        addi r16, r1, 2
+        ldx.8 r0, r0, r16
+        ret
+hc_up:  call hrec
+        addi r16, r1, 8
+        ldx.32 r1, r0, r16
+        jz   r1, hc_z
+        call hbref
+        ldx.32 r18, r0, r1                 ; L
+        lt   r16, r18, r2
+        jnz  r16, hc_z                     ; a level past the block (only a crafted file has one)
+        ld.64 r19, r58, 32
+        mul  r18, r18, r19
+        addi r18, r18, 1
+        li   r16, 2
+        shl  r18, r18, r16
+        addi r18, r18, 3
+        add  r18, r18, r1
+        add  r18, r18, r2                  ; +4 + 4 (L M + 1) + (level - 1)
+        ldx.8 r0, r0, r18
+        ret
+hc_z:   li   r0, 0
+        ret
+
+; hlist: node r1's list at level r2 copied to LB as 0.9.0's flat arrays read it: entries past its level-0 list come
+; from the next nodes' and then the spare, past a level's from the next level's and then the block's spare (past
+; that, -1); r0 the count (a negative int8 reads none). Uses r0-r7, r16-r34.
+hlist:  mov  r24, r1
+        mov  r25, r2
+        ld.64 r26, r58, 208
+        jnz  r25, hl_up
+        call hrec
+        mov  r4, r0
+        mov  r5, r1
+        addi r16, r5, 2
+        ldx.8 r27, r4, r16
+        li   r16, 0
+        lt   r17, r27, r16
+        jz   r17, hl_c0
+        li   r27, 0
+hl_c0:  ld.64 r18, r58, 40
+        mov  r19, r27
+        lt   r16, r18, r19
+        jz   r16, hl_m
+        mov  r19, r18
+hl_m:   mov  r30, r26
+        li   r31, 0
+        mov  r32, r4
+        addi r33, r5, 12
+        li   r16, 2
+        shl  r34, r19, r16
+        copy r30, r32, r34
+        mov  r20, r19
+hl_x:   lt   r16, r20, r27                 ; past the list: element n M_max0 + j of the flat array
+        jz   r16, hl_ret
+        ld.64 r18, r58, 40
+        mul  r21, r24, r18
+        add  r21, r21, r20
+        div  r22, r21, r18
+        mod  r23, r21, r18
+        ld.64 r16, r58, 56
+        lt   r17, r22, r16
+        jz   r17, hl_sp
+        mov  r1, r22
+        call hrec
+        li   r16, 2
+        shl  r16, r23, r16
+        addi r16, r16, 12
+        add  r16, r16, r1
+        ldx.32 r17, r0, r16
+        jmp  hl_put
+hl_sp:  mul  r16, r16, r18
+        li   r17, -1
+        ne   r16, r21, r16
+        jnz  r16, hl_put
+        ld.32 r17, r59, 56                 ; the spare
+hl_put: li   r16, 2
+        shl  r16, r20, r16
+        stx.32 r26, r17, r16
+        addi r20, r20, 1
+        jmp  hl_x
+hl_ret: mov  r0, r27
+        ret
+hl_up:  call hrec
+        addi r16, r1, 8
+        ldx.32 r1, r0, r16
+        jz   r1, hl_z
+        call hbref
+        mov  r4, r0
+        mov  r5, r1
+        ldx.32 r18, r4, r5                 ; L
+        lt   r16, r18, r25
+        jnz  r16, hl_z
+        ld.64 r19, r58, 32                 ; M
+        mul  r20, r18, r19
+        addi r20, r20, 1                   ; ints
+        li   r16, 2
+        shl  r21, r20, r16
+        addi r21, r21, 3
+        add  r21, r21, r5
+        add  r21, r21, r25
+        ldx.8 r27, r4, r21                 ; the count
+        li   r16, 0
+        lt   r17, r27, r16
+        jz   r17, hl_u1
+        li   r27, 0
+hl_u1:  addi r22, r25, -1
+        mul  r22, r22, r19                 ; the level's first int
+        sub  r23, r20, r22                 ; ints readable from it
+        li   r16, 0
+        lt   r17, r23, r16
+        jz   r17, hl_u2
+        li   r23, 0
+hl_u2:  mov  r28, r27
+        lt   r16, r23, r28
+        jz   r16, hl_u3
+        mov  r28, r23
+hl_u3:  mov  r30, r26
+        li   r31, 0
+        mov  r32, r4
+        li   r16, 2
+        shl  r33, r22, r16
+        addi r33, r33, 4
+        add  r33, r33, r5
+        shl  r34, r28, r16
+        copy r30, r32, r34
+hl_u4:  lt   r16, r28, r27
+        jz   r16, hl_ret
+        li   r17, -1
+        li   r16, 2
+        shl  r16, r28, r16
+        stx.32 r26, r17, r16
+        addi r28, r28, 1
+        jmp  hl_u4
+hl_z:   li   r0, 0
+        ret
+
+; happ: 0.9.0's edge_append: r3 written at node r1's list at level r2, at its count (flat, as hlist reads it), the
+; count one more (an int8). Uses r0-r7, r16-r27.
+happ:   mov  r24, r1
+        mov  r25, r2
+        mov  r26, r3
+        jnz  r25, ha_up
+        call hrec
+        mov  r20, r0
+        mov  r21, r1
+        addi r16, r21, 2
+        ldx.8 r27, r20, r16
+        addi r17, r27, 1
+        stx.8 r20, r17, r16
+        li   r16, 0
+        lt   r17, r27, r16
+        jnz  r17, ha_ret
+        ld.64 r18, r58, 40
+        lt   r17, r27, r18
+        jz   r17, ha_fl
+        li   r16, 2
+        shl  r16, r27, r16
+        addi r16, r16, 12
+        add  r16, r16, r21
+        stx.32 r20, r26, r16
+        ret
+ha_fl:  mul  r21, r24, r18
+        add  r21, r21, r27
+        div  r22, r21, r18
+        mod  r23, r21, r18
+        ld.64 r16, r58, 56
+        lt   r17, r22, r16
+        jz   r17, ha_sp
+        mov  r1, r22
+        call hrec
+        li   r16, 2
+        shl  r16, r23, r16
+        addi r16, r16, 12
+        add  r16, r16, r1
+        stx.32 r0, r26, r16
+        ret
+ha_sp:  mul  r16, r16, r18
+        eq   r17, r21, r16
+        jz   r17, ha_ret
+        st.32 r59, r26, 56
+ha_ret: ret
+ha_up:  call hrec
+        addi r16, r1, 8
+        ldx.32 r1, r0, r16
+        jz   r1, ha_ret
+        call hbref
+        mov  r20, r0
+        mov  r21, r1
+        ldx.32 r18, r20, r21
+        lt   r16, r18, r25
+        jnz  r16, ha_ret
+        ld.64 r19, r58, 32
+        mul  r22, r18, r19                 ; L M: the spare's index
+        addi r23, r22, 1
+        li   r16, 2
+        shl  r16, r23, r16
+        addi r16, r16, 3
+        add  r16, r16, r21
+        add  r16, r16, r25
+        ldx.8 r27, r20, r16
+        addi r17, r27, 1
+        stx.8 r20, r17, r16
+        li   r16, 0
+        lt   r17, r27, r16
+        jnz  r17, ha_ret
+        addi r17, r25, -1
+        mul  r17, r17, r19
+        add  r17, r17, r27
+        lt   r16, r22, r17
+        jnz  r16, ha_ret
+        li   r16, 2
+        shl  r16, r17, r16
+        addi r16, r16, 4
+        add  r16, r16, r21
+        stx.32 r20, r26, r16
+        ret
+
+; hrepl: 0.9.0's edge_replace: node r1's list at level r2 becomes the first r4 (at most the level's M_max0 or M)
+; u32 of object r3. Uses r0-r7, r16-r34.
+hrepl:  mov  r24, r1
+        mov  r25, r2
+        mov  r26, r3
+        mov  r27, r4
+        ld.64 r18, r58, 40
+        jz   r25, hr_c
+        ld.64 r18, r58, 32
+hr_c:   lt   r16, r18, r27
+        jz   r16, hr_k
+        mov  r27, r18
+hr_k:   jnz  r25, hr_up
+        call hrec
+        addi r16, r1, 2
+        stx.8 r0, r27, r16
+        mov  r30, r0
+        addi r31, r1, 12
+        mov  r32, r26
+        li   r33, 0
+        li   r16, 2
+        shl  r34, r27, r16
+        copy r30, r32, r34
+        ret
+hr_up:  call hrec
+        addi r16, r1, 8
+        ldx.32 r1, r0, r16
+        jz   r1, hr_ret
+        call hbref
+        mov  r20, r0
+        mov  r21, r1
+        ldx.32 r18, r20, r21
+        lt   r16, r18, r25
+        jnz  r16, hr_ret
+        ld.64 r19, r58, 32
+        mul  r22, r18, r19
+        addi r22, r22, 1
+        li   r16, 2
+        shl  r16, r22, r16
+        addi r16, r16, 3
+        add  r16, r16, r21
+        add  r16, r16, r25
+        stx.8 r20, r27, r16
+        addi r17, r25, -1
+        mul  r17, r17, r19
+        li   r16, 2
+        shl  r17, r17, r16
+        addi r17, r17, 4
+        add  r31, r17, r21
+        mov  r30, r20
+        mov  r32, r26
+        li   r33, 0
+        shl  r34, r27, r16
+        copy r30, r32, r34
+hr_ret: ret
+
+; hrowto: row r1's vector (dim binary32) copied to object r2 from 0. Uses r16-r22, r30-r34.
+hrowto: ld.64 r16, r58, 0
+        div  r17, r1, r16
+        mod  r18, r1, r16
+        ld.64 r19, r58, 16
+        add  r20, r17, r17
+        ldx.16 r20, r19, r20
+        li   r21, 16
+        shl  r20, r20, r21
+        add  r30, r20, r50
+        ld.64 r21, r58, 8
+        li   r22, 2
+        shl  r34, r21, r22
+        mul  r31, r18, r34
+        mov  r32, r2
+        li   r33, 0
+        copy r32, r30, r34
+        ret
+
+; hnorm: r0 0.9.0's vec_norm of the dim binary32 at object r1 (its own dot product in S32X16's order, one
+; vdot.f32x16; the square root rounded to binary32 when above 0, else 0), as binary32 bits.
+; Uses r0, r16-r18.
+hnorm:  ld.64 r16, r58, 8                  ; dim
+        mov  r17, r1
+        li   r18, 0
+        vdot.f32x16 r16, r17, r17
+        li   r18, 0
+        flt  r17, r18, r16                 ; s > 0 (a NaN: false)
+        li   r0, 0
+        jz   r17, hn_r
+        fsqrt r0, r16
+        f2s  r0, r0
+hn_r:   ret
+
+; hscore: the r1 rows listed at IDS (their norms at NB) scored against the dim binary32 of object r2 (norm bits r3)
+; as 0.9.0's cosine_sim_pre: one vdot.f32x16 a row (S32X16's order) into DST, then dot / (qn x nb)
+; in binary32 (+0 when either norm is <= 0); each an entry in KEYS. Uses r0-r7, r16-r37.
+hscore: jz   r1, hsc_r
+        mov  r24, r1
+        mov  r25, r2
+        mov  r26, r3
+        ld.64 r27, r58, 0
+        ld.64 r28, r58, 16
+        ld.64 r29, r58, 112
+        ld.64 r30, r58, 120
+        ld.64 r1, r58, 8                   ; dim
+        li   r16, 2
+        shl  r3, r1, r16                   ; a row's bytes
+        mov  r6, r25                       ; y: the vector, from offset 0
+        li   r7, 0
+        li   r20, 0
+hsc_g:  lt   r16, r20, r24                 ; each row: its chunk and place, then its dot product into slot i
+        jz   r16, hsc_v
+        li   r16, 2
+        shl  r17, r20, r16
+        ldx.32 r18, r29, r17
+        div  r19, r18, r27
+        mul  r21, r19, r27                 ; the remainder by one division
+        sub  r21, r18, r21
+        add  r16, r19, r19
+        ldx.16 r4, r28, r16
+        li   r16, 16
+        shl  r4, r4, r16
+        add  r4, r4, r50                   ; x: the chunk,
+        mul  r5, r21, r3                   ; the row's offset in it
+        mov  r2, r1
+        vdot.f32x16 r2, r4, r6
+        li   r16, 3
+        shl  r17, r20, r16
+        stx.64 r30, r2, r17
+        addi r20, r20, 1
+        jmp  hsc_g
+hsc_v:  s2f  r32, r26
+        li   r16, 0
+        fle  r23, r32, r16                 ; qn <= 0 (a NaN: false)
+        ld.64 r33, r58, 232
+        ld.64 r34, r58, 136
+        ldc  r35, 0x7FFFFFFF
+        ldc  r36, 0x80000000
+        li   r37, 32
+        li   r20, 0
+hsc_f:  lt   r16, r20, r24
+        jz   r16, hsc_r
+        li   r16, 2
+        shl  r17, r20, r16
+        ldx.32 r18, r29, r17               ; the row
+        ldx.32 r19, r33, r17               ; its norm
+        li   r21, 0                        ; +0 when either norm is <= 0
+        jnz  r23, hsc_k
+        s2f  r19, r19
+        li   r16, 0
+        fle  r16, r19, r16
+        jnz  r16, hsc_k
+        fmul r19, r32, r19
+        f2s  r19, r19
+        s2f  r19, r19
+        li   r16, 3
+        shl  r17, r20, r16
+        ldx.64 r22, r30, r17
+        fdiv r22, r22, r19
+        f2s  r21, r22
+hsc_k:  and  r16, r21, r35
+        ldc  r17, 0x7F800000
+        ltu  r17, r17, r16
+        li   r22, 0                        ; a NaN: key 0
+        jnz  r17, hsc_w
+        and  r16, r21, r36
+        jz   r16, hsc_p
+        eq   r17, r21, r36
+        jnz  r17, hsc_nz
+        ldc  r16, 0xFFFFFFFF
+        xor  r22, r21, r16                 ; negative: every bit flipped
+        shl  r22, r22, r37
+        jmp  hsc_w
+hsc_nz: shl  r22, r36, r37                 ; -0: keyed as +0, flagged
+        or   r22, r22, r36
+        jmp  hsc_w
+hsc_p:  or   r22, r21, r36                 ; positive: the sign flipped
+        shl  r22, r22, r37
+hsc_w:  or   r22, r22, r18
+        li   r16, 3
+        shl  r17, r20, r16
+        stx.64 r34, r22, r17
+        addi r20, r20, 1
+        jmp  hsc_f
+hsc_r:  ret
+
+; hel: element r2 of the chunked array whose directory is r1 (1,024 chunks of 4,096 u64; a chunk made at its first
+; use): r0 its chunk, r1 its offset. When the engine's memory is out (or past the last chunk), the junk chunk and the
+; scratch's +104 set. Uses r0-r2, r16-r20.
+hel:    li   r16, 12
+        shr  r17, r2, r16
+        li   r16, 1024
+        lt   r16, r17, r16
+        jz   r16, he_j
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r0, r1, r17
+        jnz  r0, he_o
+        mov  r18, r1
+        mov  r19, r2
+        mov  r20, r17
+        ldc  r1, 32768
+        call galloc
+        mov  r1, r18
+        mov  r2, r19
+        jz   r0, he_j
+        stx.64 r1, r0, r20
+he_o:   ldc  r16, 4095
+        and  r1, r2, r16
+        li   r16, 3
+        shl  r1, r1, r16
+        ret
+he_j:   li   r16, 1
+        st.64 r58, r16, 104
+        ld.64 r0, r58, 200
+        jmp  he_o
+
+; hvis: r0 1 if node r1 (0 <= r1 < capacity) was visited in this search (its mark r61), else 0 and marked now.
+; The engine's memory out: 1 (not looked at). Uses r0, r1, r16-r22.
+hvis:   li   r16, 13
+        shr  r17, r1, r16
+        li   r16, 1024
+        lt   r16, r17, r16
+        jz   r16, hv_j
+        li   r16, 3
+        shl  r17, r17, r16
+        ld.64 r18, r58, 184
+        ldx.64 r19, r18, r17
+        jnz  r19, hv_c
+        mov  r20, r1
+        mov  r21, r17
+        mov  r22, r18
+        ldc  r1, 32768
+        call galloc
+        mov  r1, r20
+        jz   r0, hv_j
+        stx.64 r22, r0, r21
+        mov  r19, r0
+hv_c:   ldc  r16, 8191
+        and  r17, r1, r16
+        li   r16, 2
+        shl  r17, r17, r16
+        ldx.32 r0, r19, r17
+        eq   r0, r0, r61
+        jnz  r0, hv_r
+        stx.32 r19, r61, r17
+hv_r:   ret
+hv_j:   li   r16, 1
+        st.64 r58, r16, 104
+        li   r0, 1
+        ret
+
+; hcpush, hrpush: entry r1 onto the candidates' max-heap (+152) or the results' min-heap (+168): appended, then
+; sifted up while its parent is strictly less (greater). Uses r0-r2, r16-r31.
+hcpush: li   r29, 152
+        li   r30, 1
+        jmp  hpush
+hrpush: li   r29, 168
+        li   r30, 0
+hpush:  mov  r24, r1
+        addi r16, r29, 8
+        ldx.64 r25, r58, r16
+        addi r17, r25, 1
+        stx.64 r58, r17, r16
+        ldx.64 r1, r58, r29
+        mov  r2, r25
+        call hel
+        stx.64 r0, r24, r1
+        li   r31, 32
+        shr  r28, r24, r31                 ; its key
+        ldc  r16, 4096
+        lt   r16, r25, r16
+        jz   r16, hpu                      ; past chunk 0: each step through hel
+hpf:    jz   r25, hpf_x                    ; in chunk 0 (r0): the hole moved up, the entry put in at the end
+        addi r26, r25, -1
+        li   r16, 1
+        shr  r26, r26, r16
+        li   r16, 3
+        shl  r17, r26, r16
+        ldx.64 r27, r0, r17
+        shr  r18, r27, r31
+        jz   r18, hpf_x
+        jz   r28, hpf_x
+        jz   r30, hpf_n
+        ltu  r19, r18, r28
+        jmp  hpf_t
+hpf_n:  ltu  r19, r28, r18
+hpf_t:  jz   r19, hpf_x
+        shl  r20, r25, r16
+        stx.64 r0, r27, r20
+        mov  r25, r26
+        jmp  hpf
+hpf_x:  li   r16, 3
+        shl  r17, r25, r16
+        stx.64 r0, r24, r17
+        ret
+hpu:    jz   r25, hpu_r
+        addi r26, r25, -1
+        li   r16, 1
+        shr  r26, r26, r16
+        ldx.64 r1, r58, r29
+        mov  r2, r26
+        call hel
+        ldx.64 r27, r0, r1
+        shr  r17, r27, r31
+        jz   r17, hpu_r
+        jz   r28, hpu_r
+        jz   r30, hpu_n
+        ltu  r18, r17, r28                 ; max: the parent less
+        jmp  hpu_t
+hpu_n:  ltu  r18, r28, r17                 ; min: the parent greater
+hpu_t:  jz   r18, hpu_r
+        stx.64 r0, r24, r1
+        ldx.64 r1, r58, r29
+        mov  r2, r25
+        call hel
+        stx.64 r0, r27, r1
+        mov  r25, r26
+        jmp  hpu
+hpu_r:  ret
+
+; hcpop, hrpop: r0 the root of the candidates' (results') heap, the last moved there and sifted down: the left child
+; when strictly greater (less), then the right when strictly greater (less) than that. Uses r0-r2, r16-r35.
+hcpop:  li   r29, 152
+        li   r30, 1
+        jmp  hpop
+hrpop:  li   r29, 168
+        li   r30, 0
+hpop:   ldx.64 r1, r58, r29
+        li   r2, 0
+        call hel
+        ldx.64 r24, r0, r1
+        addi r16, r29, 8
+        ldx.64 r25, r58, r16
+        addi r25, r25, -1
+        stx.64 r58, r25, r16
+        jz   r25, hpo_r
+        ldc  r16, 4096
+        lt   r16, r25, r16
+        jz   r16, hpo_c                    ; past chunk 0: each step through hel
+        li   r16, 3                        ; in chunk 0 (r0): the hole moved down, the last put in at the end
+        shl  r17, r25, r16
+        ldx.64 r26, r0, r17                ; the last
+        li   r31, 32
+        shr  r34, r26, r31
+        li   r27, 0
+hdf:    add  r28, r27, r27
+        addi r28, r28, 1
+        mov  r32, r27
+        mov  r35, r34
+        mov  r33, r26
+        lt   r16, r28, r25
+        jz   r16, hdf_s
+        li   r16, 3
+        shl  r17, r28, r16
+        ldx.64 r17, r0, r17
+        shr  r18, r17, r31
+        jz   r18, hdf_r
+        jz   r35, hdf_r
+        jz   r30, hdf_l
+        ltu  r19, r35, r18
+        jmp  hdf_lt
+hdf_l:  ltu  r19, r18, r35
+hdf_lt: jz   r19, hdf_r
+        mov  r32, r28
+        mov  r35, r18
+        mov  r33, r17
+hdf_r:  addi r28, r28, 1
+        lt   r16, r28, r25
+        jz   r16, hdf_s
+        li   r16, 3
+        shl  r17, r28, r16
+        ldx.64 r17, r0, r17
+        shr  r18, r17, r31
+        jz   r18, hdf_s
+        jz   r35, hdf_s
+        jz   r30, hdf_rl
+        ltu  r19, r35, r18
+        jmp  hdf_rt
+hdf_rl: ltu  r19, r18, r35
+hdf_rt: jz   r19, hdf_s
+        mov  r32, r28
+        mov  r33, r17
+hdf_s:  li   r16, 3
+        shl  r17, r27, r16
+        eq   r18, r32, r27
+        jnz  r18, hdf_x
+        stx.64 r0, r33, r17
+        mov  r27, r32
+        jmp  hdf
+hdf_x:  stx.64 r0, r26, r17
+        mov  r0, r24
+        ret
+hpo_c:  ldx.64 r1, r58, r29
+        mov  r2, r25
+        call hel
+        ldx.64 r26, r0, r1                 ; the last
+        ldx.64 r1, r58, r29
+        li   r2, 0
+        call hel
+        stx.64 r0, r26, r1
+        li   r31, 32
+        shr  r34, r26, r31                 ; its key
+        li   r27, 0
+hpd:    add  r28, r27, r27
+        addi r28, r28, 1                   ; l
+        mov  r32, r27                      ; best
+        mov  r35, r34                      ; best's key
+        mov  r33, r26                      ; best's entry
+        lt   r16, r28, r25
+        jz   r16, hpd_s
+        ldx.64 r1, r58, r29
+        mov  r2, r28
+        call hel
+        ldx.64 r17, r0, r1
+        shr  r18, r17, r31
+        jz   r18, hpd_r
+        jz   r35, hpd_r
+        jz   r30, hpd_l
+        ltu  r19, r35, r18
+        jmp  hpd_lt
+hpd_l:  ltu  r19, r18, r35
+hpd_lt: jz   r19, hpd_r
+        mov  r32, r28
+        mov  r35, r18
+        mov  r33, r17
+hpd_r:  addi r28, r28, 1                   ; r
+        lt   r16, r28, r25
+        jz   r16, hpd_s
+        ldx.64 r1, r58, r29
+        mov  r2, r28
+        call hel
+        ldx.64 r17, r0, r1
+        shr  r18, r17, r31
+        jz   r18, hpd_s
+        jz   r35, hpd_s
+        jz   r30, hpd_rl
+        ltu  r19, r35, r18
+        jmp  hpd_rt
+hpd_rl: ltu  r19, r18, r35
+hpd_rt: jz   r19, hpd_s
+        mov  r32, r28
+        mov  r33, r17
+hpd_s:  eq   r16, r32, r27
+        jnz  r16, hpo_r
+        ldx.64 r1, r58, r29
+        mov  r2, r27
+        call hel
+        stx.64 r0, r33, r1
+        ldx.64 r1, r58, r29
+        mov  r2, r32
+        call hel
+        stx.64 r0, r26, r1
+        mov  r27, r32
+        jmp  hpd
+hpo_r:  mov  r0, r24
+        ret
+
+; hlive: node r1 kept for scoring: in range, live, at level r2 or above (r3 1: that check made), its row there;
+; then IDS and NB at slot r4 get it. r0 1 if kept. Uses r0, r1, r16-r19.
+hlive:  li   r0, 0
+        li   r16, 0
+        lt   r17, r1, r16
+        jnz  r17, hlv_r
+        ld.64 r16, r58, 56
+        lt   r17, r1, r16
+        jz   r17, hlv_r
+        ld.64 r16, r58, 24
+        lt   r17, r1, r16
+        jz   r17, hlv_r                    ; past the rows: 0.9.0's row is NULL
+        mov  r19, r1
+        call hrec
+        mov  r18, r0
+        li   r0, 0
+        addi r16, r1, 1
+        ldx.8 r16, r18, r16
+        jnz  r16, hlv_r                    ; tombstoned
+        jz   r3, hlv_k
+        ldx.8 r16, r18, r1
+        lt   r17, r16, r2
+        jnz  r17, hlv_r                    ; its level below this one
+hlv_k:  addi r16, r1, 4
+        ldx.32 r17, r18, r16
+        li   r16, 2
+        shl  r16, r4, r16
+        ld.64 r18, r58, 112
+        stx.32 r18, r19, r16
+        ld.64 r18, r58, 232
+        stx.32 r18, r17, r16
+        li   r0, 1
+hlv_r:  ret

@@ -1,0 +1,701 @@
+; ---- SQL <hid> <statement>: the text and its words ------------------------------------------------------
+; Registers while a statement is read: r40 the statement's text (its own copy, the wire's escapes undone), r41 its end,
+; r42 the cursor, r52 the statement's state (s_sq), r53 the nodes (sqlpar.tasm), r54 the bytes of them used, and the
+; word at hand: r55 its kind, r56 its start, r57 its length, r58 its value.
+;   0 the end   1 a word: its first 8 bytes in capitals, packed (bit 7 of the first set when it is longer)
+;   2 a "name"  3 a number: its bits (S+136 1 when it is whole)   4 a 'text'   5 a value (? or $1): which one
+;   6 a sign: its byte, or 256 <=  257 >=  258 <>  259 ||  260 <->  261 <=>  262 <#>
+; The state (S = s_sq): +0 1 when the statement changes something   +104 the values' count   +112 the handle
+;   +120 the values (24 bytes each: +0 0 NULL, 1 a number, 2 a text; +8 the bits, or the start; +16 whole, or the
+;   length)   +128 the next ? 's number   +136 above   +144 where decoded texts go in r40's object   +152 its size
+;   +208 where the word at hand begins as written (a quote included)
+; Every error ends the line at once (sqer): nothing has been changed when one is found.
+
+sq_verb: ldc r16, 65534                    ; the wire keeps no more of a line: this one may have been cut
+        lt   r17, r41, r16
+        jz   r17, sq_long
+        li   r42, 4
+        call pnum
+        jnz  r1, sq_bad
+        ldd  r52, s_sq
+        st.64 r52, r0, 112
+        li   r16, 0
+        st.64 r52, r16, 400
+        call sksp
+        ldc  r62, 851968                   ; what a statement takes past galloc's count at most: its text, the
+        call sqtext                        ; values, the nodes twice, 8 objects of texts, a sort's (832 KiB)
+        call tok
+        tail sqstmt                        ; sqlddl.tasm
+sq_long: ldd r1, s_toolong
+        li   r2, 20
+        call out_lit
+        tail finish
+sq_bad: tail bad
+
+; sqtext: the statement from r42 to the first 0x1f copied with its escapes undone (\\ \n \r \s), and the values after
+; it: r40, r41 the copy, r42 0. Uses r0-r7, r16-r24.
+sqtext: sub  r16, r41, r42
+        add  r16, r16, r16                 ; the same again for the texts tok decodes
+        addi r16, r16, 16
+        ldc  r17, 65528
+        lt   r18, r17, r16
+        jz   r18, st_sz
+        mov  r16, r17
+st_sz:  st.64 r52, r16, 152
+        li   r17, 4096
+        lt   r18, r17, r16
+        jnz  r18, st_al
+        ldd  r25, s_ins
+        jmp  st_go
+st_al:  alloc.arena r25, r16
+st_go:  li   r4, 0                         ; bytes written
+        li   r6, 0                         ; the values' object
+        li   r7, 0                         ; its bytes used
+        li   r3, -1                        ; the statement's end
+        li   r22, 92                       ; '\'
+        li   r23, 31                       ; 0x1f
+st_lp:  lt   r16, r42, r41
+        jz   r16, st_end
+        ldx.8 r17, r40, r42
+        addi r42, r42, 1
+        eq   r16, r17, r22
+        jnz  r16, st_esc
+        eq   r16, r17, r23
+        jnz  r16, st_val
+st_put: stx.8 r25, r17, r4
+        addi r4, r4, 1
+        jmp  st_lp
+st_esc: lt   r16, r42, r41
+        jz   r16, st_put
+        ldx.8 r17, r40, r42
+        addi r42, r42, 1
+        li   r18, 110                      ; 'n'
+        ne   r16, r17, r18
+        jnz  r16, st_e1
+        li   r17, 10
+        jmp  st_put
+st_e1:  li   r18, 114                      ; 'r'
+        ne   r16, r17, r18
+        jnz  r16, st_e2
+        li   r17, 13
+        jmp  st_put
+st_e2:  li   r18, 115                      ; 's'
+        ne   r16, r17, r18
+        jnz  r16, st_put
+        li   r17, 31
+        jmp  st_put
+st_val: li   r16, 0                        ; a value begins: the one before it ends here
+        lt   r16, r3, r16
+        jz   r16, st_v1
+        mov  r3, r4
+        sub  r16, r41, r42                 ; room for all there can be: each is two bytes at least
+        li   r17, 12
+        mul  r16, r16, r17
+        addi r16, r16, 48
+        ldc  r17, 65520
+        lt   r18, r17, r16
+        jz   r18, st_vs
+        mov  r16, r17
+st_vs:  alloc.arena r6, r16
+        jmp  st_v2
+st_v1:  addi r16, r7, -8
+        stx.64 r6, r4, r16                 ; its end, for now
+st_v2:  rlen r16, r6
+        addi r17, r7, 24
+        lt   r18, r16, r17
+        jnz  r18, st_many
+        lt   r16, r42, r41
+        jz   r16, st_vbad
+        ldx.8 r17, r40, r42                ; the kind
+        addi r42, r42, 1
+        stx.64 r6, r17, r7
+        addi r16, r7, 8
+        stx.64 r6, r4, r16
+        addi r7, r7, 24
+        jmp  st_lp
+st_end: li   r16, 0
+        lt   r16, r3, r16
+        jz   r16, st_ev
+        mov  r3, r4
+        jmp  st_set
+st_ev:  addi r16, r7, -8
+        stx.64 r6, r4, r16
+st_set: mov  r40, r25
+        mov  r41, r3
+        li   r42, 0
+        st.64 r52, r6, 120
+        li   r16, 24
+        div  r16, r7, r16
+        st.64 r52, r16, 104
+        st.64 r52, r4, 144
+        li   r16, 0
+        st.64 r52, r16, 128
+        jz   r7, st_q
+        tail sqvals
+st_q:   ret
+st_many: ldd r1, m_many
+        jmp  st_err
+st_vbad: ldd r1, m_vbad
+st_err: li   r55, 0
+        tail sqer0
+
+; sqvals: each value's kind and text made ready: n NULL, i or f a number, s a text. Uses r0-r7, r16-r31.
+sqvals: save r8, r11
+        mov  r8, r6
+        mov  r9, r7
+        li   r10, 0
+sw_l:   lt   r16, r10, r9
+        jz   r16, sw_q
+        ldx.64 r17, r8, r10
+        addi r16, r10, 8
+        ldx.64 r1, r8, r16
+        addi r11, r10, 16
+        ldx.64 r3, r8, r11                 ; its end
+        li   r18, 115                      ; 's'
+        eq   r16, r17, r18
+        jnz  r16, sw_s
+        li   r18, 110                      ; 'n'
+        eq   r16, r17, r18
+        jnz  r16, sw_n
+        li   r18, 105                      ; 'i'
+        eq   r19, r17, r18
+        li   r18, 102                      ; 'f'
+        eq   r16, r17, r18
+        or   r16, r16, r19
+        jz   r16, sw_bad
+        stx.64 r8, r19, r11                ; whole
+        lt   r16, r1, r3
+        jz   r16, sw_bad
+        call nread
+        jnz  r1, sw_bad
+        addi r16, r10, 8
+        stx.64 r8, r0, r16
+        li   r17, 1
+        jmp  sw_k
+sw_s:   sub  r16, r3, r1
+        stx.64 r8, r16, r11
+        li   r17, 2
+        jmp  sw_k
+sw_n:   li   r17, 0
+sw_k:   stx.64 r8, r17, r10
+        addi r10, r10, 24
+        jmp  sw_l
+sw_q:   ret
+sw_bad: ldd  r1, m_vbad
+        li   r55, 0
+        tail sqer0
+
+; tok: the next word. Uses r0-r7, r16-r31 (nread's, for a long number); a short word r16-r24 alone.
+tok:    li   r19, 32
+tk_ws:  lt   r16, r42, r41
+        jz   r16, tk_end
+        ldx.8 r17, r40, r42
+        and  r17, r17, r38
+        lt   r16, r19, r17
+        jnz  r16, tk_go
+        addi r42, r42, 1
+        jmp  tk_ws
+tk_end: li   r55, 0
+        st.64 r52, r41, 208
+        mov  r56, r41
+        li   r57, 0
+        li   r58, 0
+        ret
+tk_go:  mov  r56, r42
+        st.64 r52, r42, 208                ; where it begins as written
+        ldd  r21, s_cls
+        ldx.8 r18, r21, r17
+        jz   r18, tk_sign
+        li   r16, 1
+        ne   r16, r18, r16
+        jnz  r16, tk_num
+        li   r55, 1                        ; a word
+        li   r58, 0
+        li   r20, 0                        ; the shift
+        li   r22, 64
+        li   r23, 26
+tk_w:   addi r16, r17, -97                 ; 'a'..'z' to capitals
+        ltu  r16, r16, r23
+        li   r24, 5
+        shl  r16, r16, r24
+        sub  r17, r17, r16
+        lt   r16, r20, r22
+        jz   r16, tk_w1
+        shl  r17, r17, r20
+        or   r58, r58, r17
+        addi r20, r20, 8
+tk_w1:  addi r42, r42, 1
+        lt   r16, r42, r41
+        jz   r16, tk_we
+        ldx.8 r17, r40, r42
+        and  r17, r17, r38
+        ldx.8 r18, r21, r17
+        jnz  r18, tk_w
+        li   r16, 36                       ; '$'
+        eq   r16, r17, r16
+        jnz  r16, tk_w
+tk_we:  sub  r57, r42, r56
+        li   r16, 8
+        lt   r16, r16, r57
+        jz   r16, tk_wq
+        li   r16, 128
+        or   r58, r58, r16
+tk_wq:  ret
+
+; a number: digits, a point, an exponent
+tk_num: li   r55, 3
+        li   r20, 0                        ; the digits as a whole number
+        li   r22, 10
+        li   r23, 1                        ; whole
+tk_n1:  addi r16, r17, -48
+        ltu  r18, r16, r22
+        jz   r18, tk_n2
+        mul  r20, r20, r22
+        add  r20, r20, r16
+tk_n1b: addi r42, r42, 1
+        lt   r16, r42, r41
+        jz   r16, tk_ne
+        ldx.8 r17, r40, r42
+        and  r17, r17, r38
+        jmp  tk_n1
+tk_n2:  li   r18, 46                       ; '.'
+        eq   r18, r17, r18
+        jnz  r18, tk_nf
+        li   r18, 32
+        or   r18, r17, r18
+        li   r16, 101                      ; 'e', 'E'
+        ne   r18, r18, r16
+        jnz  r18, tk_n3
+        addi r18, r42, 1                   ; an exponent: its sign belongs to it
+        li   r23, 0
+        lt   r16, r18, r41
+        jz   r16, tk_n1b
+        ldx.8 r16, r40, r18
+        li   r17, 43                       ; '+'
+        eq   r17, r16, r17
+        li   r24, 45                       ; '-'
+        eq   r16, r16, r24
+        or   r17, r17, r16
+        add  r42, r42, r17
+        jmp  tk_n1b
+tk_nf:  li   r23, 0
+        jmp  tk_n1b
+tk_n3:  ldx.8 r18, r21, r17                ; 12abc is no number
+        jnz  r18, tk_bad
+tk_ne:  sub  r57, r42, r56
+        st.64 r52, r23, 136
+        jz   r23, tk_nl
+        li   r16, 16
+        lt   r16, r57, r16
+        jz   r16, tk_nl
+        i2f  r58, r20
+        ret
+tk_nl:  mov  r1, r56
+        mov  r3, r42
+        call nread
+        jnz  r1, tk_bad
+        mov  r58, r0
+        ldc  r16, 0x4340000000000000       ; 2^53 and more: a number, but not a whole one that is exact
+        lt   r16, r0, r16
+        jnz  r16, tk_nq
+        li   r16, 0
+        st.64 r52, r16, 136
+tk_nq:  ret
+tk_bad: addi r57, r42, 1                   ; to the byte it stopped at, if there is one
+        lt   r16, r41, r57
+        jz   r16, tk_b1
+        mov  r57, r41
+tk_b1:  sub  r57, r57, r56
+        ldd  r1, m_syn
+        tail sqer
+
+tk_sign: li  r16, 39                       ; "'"
+        eq   r16, r17, r16
+        jnz  r16, tk_str
+        li   r16, 34                       ; '"'
+        eq   r16, r17, r16
+        jnz  r16, tk_nam
+        li   r16, 96                       ; '`'
+        eq   r16, r17, r16
+        jnz  r16, tk_nam
+        li   r16, 63                       ; '?'
+        eq   r16, r17, r16
+        jnz  r16, tk_par
+        li   r16, 36                       ; '$'
+        eq   r16, r17, r16
+        jnz  r16, tk_par
+        li   r20, 0                        ; the byte after it, and the one after that
+        li   r22, 0
+        addi r18, r42, 1
+        lt   r16, r18, r41
+        jz   r16, tk_s0
+        ldx.8 r20, r40, r18
+        addi r18, r42, 2
+        lt   r16, r18, r41
+        jz   r16, tk_s0
+        ldx.8 r22, r40, r18
+tk_s0:  li   r16, 45                       ; '-': a comment, or itself
+        ne   r18, r17, r16
+        jnz  r18, tk_s1
+        ne   r18, r20, r16
+        jnz  r18, tk_one
+tk_cl:  addi r42, r42, 1                   ; to the line's end
+        lt   r16, r42, r41
+        jz   r16, tk_end
+        ldx.8 r17, r40, r42
+        li   r16, 10
+        ne   r16, r17, r16
+        jnz  r16, tk_cl
+        tail tok
+tk_s1:  li   r16, 46                       ; '.': .5 is a number
+        ne   r18, r17, r16
+        jnz  r18, tk_s2
+        addi r16, r20, -48
+        li   r18, 10
+        ltu  r16, r16, r18
+        jz   r16, tk_one
+        jmp  tk_num
+tk_s2:  li   r16, 47                       ; '/'
+        ne   r18, r17, r16
+        jnz  r18, tk_s3
+        li   r16, 42                       ; '*'
+        ne   r18, r20, r16
+        jnz  r18, tk_one
+        addi r42, r42, 2
+tk_cs:  addi r18, r42, 1                   ; to the '*' and '/'
+        lt   r16, r18, r41
+        jz   r16, tk_copn
+        ldx.8 r17, r40, r42
+        ldx.8 r20, r40, r18
+        mov  r42, r18
+        li   r16, 42
+        ne   r16, r17, r16
+        jnz  r16, tk_cs
+        li   r16, 47
+        ne   r16, r20, r16
+        jnz  r16, tk_cs
+        addi r42, r42, 1
+        tail tok
+tk_s3:  li   r16, 60                       ; '<'
+        eq   r16, r17, r16
+        jnz  r16, tk_lt
+        li   r16, 62                       ; '>'
+        eq   r16, r17, r16
+        jnz  r16, tk_gt
+        li   r16, 33                       ; '!'
+        eq   r16, r17, r16
+        jnz  r16, tk_ne2
+        li   r16, 124                      ; '|'
+        eq   r16, r17, r16
+        jnz  r16, tk_bar
+        li   r16, 61                       ; '=': == is =
+        ne   r18, r17, r16
+        jnz  r18, tk_one
+        eq   r18, r20, r16
+        jz   r18, tk_one
+        li   r57, 2
+        jmp  tk_set
+tk_one: li   r57, 1
+tk_set: li   r55, 6
+        mov  r58, r17
+        add  r42, r42, r57
+        ret
+tk_lt:  li   r16, 61
+        ne   r18, r20, r16
+        jnz  r18, tk_l1
+        li   r17, 261                      ; <=>
+        li   r57, 3
+        li   r16, 62
+        eq   r18, r22, r16
+        jnz  r18, tk_set
+        li   r17, 256                      ; <=
+        li   r57, 2
+        jmp  tk_set
+tk_l1:  li   r16, 62
+        ne   r18, r20, r16
+        jnz  r18, tk_l2
+        li   r17, 258                      ; <>
+        li   r57, 2
+        jmp  tk_set
+tk_l2:  li   r16, 62
+        ne   r18, r22, r16
+        jnz  r18, tk_one
+        li   r57, 3
+        li   r16, 45
+        eq   r18, r20, r16
+        jnz  r18, tk_l3
+        li   r16, 35                       ; '#'
+        ne   r18, r20, r16
+        jnz  r18, tk_one
+        li   r17, 262                      ; <#>
+        jmp  tk_set
+tk_l3:  li   r17, 260                      ; <->
+        jmp  tk_set
+tk_gt:  li   r16, 61
+        ne   r18, r20, r16
+        jnz  r18, tk_one
+        li   r17, 257                      ; >=
+        li   r57, 2
+        jmp  tk_set
+tk_ne2: li   r16, 61
+        ne   r18, r20, r16
+        jnz  r18, tk_one
+        li   r17, 258                      ; !=
+        li   r57, 2
+        jmp  tk_set
+tk_bar: ne   r18, r20, r17
+        jnz  r18, tk_one
+        li   r17, 259                      ; ||
+        li   r57, 2
+        jmp  tk_set
+
+; a value's place: ? the next one, ?3 or $3 the third
+tk_par: li   r55, 5
+        addi r42, r42, 1
+        li   r20, 0
+        li   r22, 0                        ; digits
+        li   r23, 10
+tk_p1:  lt   r16, r42, r41
+        jz   r16, tk_p2
+        ldx.8 r17, r40, r42
+        addi r17, r17, -48
+        ltu  r16, r17, r23
+        jz   r16, tk_p2
+        mul  r20, r20, r23
+        add  r20, r20, r17
+        addi r22, r22, 1
+        addi r42, r42, 1
+        li   r16, 9
+        lt   r16, r16, r22
+        jz   r16, tk_p1
+tk_p2:  sub  r57, r42, r56
+        jnz  r22, tk_p3
+        ldx.8 r17, r40, r56                ; '$' alone is nothing
+        li   r16, 36
+        eq   r16, r17, r16
+        jnz  r16, tk_bad
+        ld.64 r20, r52, 128
+        addi r20, r20, 1
+tk_p3:  st.64 r52, r20, 128
+        addi r58, r20, -1
+        ld.64 r16, r52, 104
+        ltu  r16, r58, r16
+        jnz  r16, tk_pq
+        ldd  r1, m_noval
+        tail sqer
+tk_pq:  ret
+
+; a "name" or `name`: what is between the quotes
+tk_nam: li   r55, 2
+        addi r56, r42, 1
+        mov  r20, r17
+tk_a1:  addi r42, r42, 1
+        lt   r16, r42, r41
+        jz   r16, tk_open
+        ldx.8 r17, r40, r42
+        ne   r16, r17, r20
+        jnz  r16, tk_a1
+        sub  r57, r42, r56
+        li   r58, 0
+        addi r42, r42, 1
+        jz   r57, tk_bad
+        ret
+
+; a 'text': '' inside it is one quote; then the text is written again without the doubled ones, at S+144
+tk_str: li   r55, 4
+        addi r56, r42, 1
+        li   r22, 39
+        li   r23, 0                        ; doubled quotes
+tk_t1:  addi r42, r42, 1
+        lt   r16, r42, r41
+        jz   r16, tk_open
+        ldx.8 r17, r40, r42
+        ne   r16, r17, r22
+        jnz  r16, tk_t1
+        addi r18, r42, 1
+        lt   r16, r18, r41
+        jz   r16, tk_t2
+        ldx.8 r17, r40, r18
+        ne   r16, r17, r22
+        jnz  r16, tk_t2
+        mov  r42, r18
+        addi r23, r23, 1
+        jmp  tk_t1
+tk_t2:  sub  r57, r42, r56
+        addi r42, r42, 1
+        jz   r23, tk_tq
+        ld.64 r20, r52, 144
+        sub  r18, r57, r23                 ; its length without them
+        add  r17, r20, r18
+        ld.64 r16, r52, 152
+        lt   r16, r16, r17
+        jnz  r16, tk_tl
+        st.64 r52, r17, 144
+        mov  r24, r56
+        mov  r56, r20
+        mov  r57, r18
+        add  r18, r18, r20                 ; the end
+tk_t3:  lt   r16, r20, r18
+        jz   r16, tk_tq
+        ldx.8 r17, r40, r24
+        stx.8 r40, r17, r20
+        addi r20, r20, 1
+        addi r24, r24, 1
+        eq   r16, r17, r22
+        add  r24, r24, r16
+        jmp  tk_t3
+tk_tq:  ret
+tk_tl:  ldd  r1, m_quotes
+        jmp  tk_er
+tk_open: ldd r1, m_open
+        jmp  tk_er
+tk_copn: ldd r1, m_copen
+tk_er:  li   r55, 0
+        tail sqer0
+
+; isw: r0 1 when the word at hand is the word r1. acw: the same, and then the next one is read. acs: the same for the
+; sign r1. needw, needs: acw and acs, or an error.
+isw:    eq   r0, r58, r1
+        li   r16, 1
+        eq   r16, r55, r16
+        and  r0, r0, r16
+        ret
+acw:    eq   r0, r58, r1
+        li   r16, 1
+        eq   r16, r55, r16
+        and  r0, r0, r16
+        jz   r0, ac_q
+ac_t:   call tok
+        li   r0, 1
+ac_q:   ret
+acs:    eq   r0, r58, r1
+        li   r16, 6
+        eq   r16, r55, r16
+        and  r0, r0, r16
+        jnz  r0, ac_t
+        ret
+needw:  call acw
+        jz   r0, ac_syn
+        ret
+needs:  call acs
+        jz   r0, ac_syn
+        ret
+ac_syn: ldd  r1, m_syn
+        tail sqer
+
+; name: the word at hand is a name (r1 its start, r2 its length), and the next one is read.
+name:   li   r16, 1
+        eq   r17, r55, r16
+        li   r16, 2
+        eq   r16, r55, r16
+        or   r17, r17, r16
+        jz   r17, nm_no
+        save r8, r9
+        mov  r8, r56
+        mov  r9, r57
+        call tok
+        mov  r1, r8
+        mov  r2, r9
+        ret
+nm_no:  ldd  r1, m_name
+        tail sqer
+
+; sqer: the reply "-ERR sql: <the text of the object r1>, near "<the word at hand>"", and the line ends. sqer0: without
+; the word. sqern: the word is the name at r2, r3 bytes.
+sqern:  mov  r56, r2
+        mov  r57, r3
+        li   r55, 1
+sqer:   mov  r8, r1
+        ld.64 r9, r52, 400
+        jz   r9, se_0
+        call seflush                       ; a part of the answer is out: it ends with \E and the reason, not with ']'
+        call bigrep
+        ldd  r1, m_broke
+        li   r2, 7
+        jmp  se_1
+se_0:   call bigrep
+        ldd  r1, m_err
+        li   r2, 10
+se_1:   call out_lit
+        mov  r1, r8
+        rlen r2, r1
+        call out_lit
+        jz   r55, se_end
+        li   r16, 0
+        lt   r16, r55, r16
+        jnz  r16, se_crlf
+        ldd  r1, m_near
+        li   r2, 8
+        call out_lit
+        li   r16, 40
+        lt   r17, r16, r57
+        jz   r17, se_n
+        mov  r57, r16
+se_n:   li   r9, 0
+se_l:   lt   r16, r9, r57
+        jz   r16, se_q
+        add  r16, r56, r9
+        ldx.8 r1, r40, r16
+        and  r1, r1, r38
+        li   r16, 32
+        lt   r16, r1, r16
+        jz   r16, se_p
+        li   r1, 32
+se_p:   call out_b
+        addi r9, r9, 1
+        jmp  se_l
+se_q:   li   r1, 34
+        call out_b
+        jmp  se_crlf
+sqer0:  li   r55, -1
+        jmp  sqer
+se_end: ldd  r1, m_end
+        li   r2, 12
+        call out_lit
+se_crlf: ldd r1, s_crlf
+        li   r2, 2
+        call out_lit
+        tail finish
+
+.data m_err
+.ascii "-ERR sql: "
+.data m_broke
+.byte 92, 69
+.ascii "sql: "
+.data m_near
+.ascii ", near \""
+.data m_end
+.ascii ", at the end"
+.data m_syn
+.ascii "syntax error"
+.data m_name
+.ascii "a name was expected"
+.data m_open
+.ascii "a quote is not closed"
+.data m_copen
+.ascii "a comment is not closed"
+.data m_quotes
+.ascii "too much quoted text: send it as a value"
+.data m_many
+.ascii "too many values"
+.data m_vbad
+.ascii "a value that cannot be read"
+.data m_noval
+.ascii "no value was sent for this"
+; a byte's class: 1 a letter, '_' or part of a longer character, 2 a digit, 0 any other
+.data s_cls
+.zero 48
+.byte 2, 2, 2, 2, 2, 2, 2, 2, 2, 2
+.zero 7
+.byte 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+.zero 4
+.byte 1, 0
+.byte 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+.zero 5
+.i64 0x0101010101010101, 0x0101010101010101, 0x0101010101010101, 0x0101010101010101
+.i64 0x0101010101010101, 0x0101010101010101, 0x0101010101010101, 0x0101010101010101
+.i64 0x0101010101010101, 0x0101010101010101, 0x0101010101010101, 0x0101010101010101
+.i64 0x0101010101010101, 0x0101010101010101, 0x0101010101010101, 0x0101010101010101
+; the statement's state: 16 KiB, written before it is read
+.data s_sq
+.zero 20480

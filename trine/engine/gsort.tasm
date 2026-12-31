@@ -1,0 +1,357 @@
+; ---- GROUPBY's ORDER: the sort ------------------------------------
+; 0.9.0 sorts its group array with the C library's qsort on the sort keys alone, so ties (and everything, with a NaN
+; among the keys) came out as that library's steps left them. Since 1.1.0 the comparison (qcmp) is a whole order,
+; and the method no longer shows. The method is still a model of msvcrt's qsort on the list of groups
+; (S +248, u32 group numbers): a range of 8 or fewer is shortsorted (the largest to the end, again and again); a
+; longer one takes the median of three, the VC partition with the pivot followed when swapped, skips the run equal
+; to it (now only itself), puts the larger side on the stack and goes on with the smaller. gsel picks the first n
+; for ORDER with LIMIT n.
+; Registers: r8 lo, r9 hi, r10 mid, r11 loguy, r12 higuy, r13 the stack's depth, r14 the stack; shortsort r24 its
+; hi, r25 the largest, r26 the place; qcmp keeps r24-r37 and r8-r15.
+
+; gsort: the list's first r1 groups sorted. Uses r8-r14 (saved), r0-r6, r16-r26.
+gsort:  save r8, r14
+        li   r16, 2
+        lt   r17, r1, r16
+        jnz  r17, ys_end
+        li   r8, 0
+        addi r9, r1, -1
+        li   r13, 0
+        li   r16, 1024
+        alloc.arena r14, r16
+ys_rec: sub  r16, r9, r8
+        addi r16, r16, 1                   ; size
+        li   r17, 8
+        lt   r18, r17, r16
+        jnz  r18, ys_part
+        mov  r24, r9
+ys_s1:  lt   r16, r8, r24
+        jz   r16, ys_pop
+        mov  r25, r8
+        addi r26, r8, 1
+ys_s2:  lt   r16, r24, r26
+        jnz  r16, ys_s3
+        mov  r1, r26
+        mov  r2, r25
+        call qcmp
+        li   r16, 0
+        lt   r17, r16, r0
+        jz   r17, ys_s4
+        mov  r25, r26
+ys_s4:  addi r26, r26, 1
+        jmp  ys_s2
+ys_s3:  mov  r1, r25
+        mov  r2, r24
+        call qswap
+        addi r24, r24, -1
+        jmp  ys_s1
+ys_part: li  r17, 1
+        shr  r16, r16, r17
+        add  r10, r8, r16                  ; mid = lo + size / 2
+        mov  r1, r8
+        mov  r2, r10
+        call qcmp
+        li   r16, 0
+        lt   r17, r16, r0
+        jz   r17, ys_m1
+        mov  r1, r8
+        mov  r2, r10
+        call qswap
+ys_m1:  mov  r1, r8
+        mov  r2, r9
+        call qcmp
+        li   r16, 0
+        lt   r17, r16, r0
+        jz   r17, ys_m2
+        mov  r1, r8
+        mov  r2, r9
+        call qswap
+ys_m2:  mov  r1, r10
+        mov  r2, r9
+        call qcmp
+        li   r16, 0
+        lt   r17, r16, r0
+        jz   r17, ys_m3
+        mov  r1, r10
+        mov  r2, r9
+        call qswap
+ys_m3:  mov  r11, r8
+        mov  r12, r9
+ys_pl:  lt   r16, r11, r10                 ; mid > loguy: up to mid, while <= the pivot
+        jz   r16, ys_p2
+ys_l1:  addi r11, r11, 1
+        lt   r16, r11, r10
+        jz   r16, ys_p2
+        mov  r1, r11
+        mov  r2, r10
+        call qcmp
+        li   r16, 0
+        le   r17, r0, r16
+        jnz  r17, ys_l1
+ys_p2:  lt   r16, r11, r10                 ; mid <= loguy: up to hi, while <= the pivot
+        jnz  r16, ys_h
+ys_l2:  addi r11, r11, 1
+        lt   r16, r9, r11
+        jnz  r16, ys_h
+        mov  r1, r11
+        mov  r2, r10
+        call qcmp
+        li   r16, 0
+        le   r17, r0, r16
+        jnz  r17, ys_l2
+ys_h:   addi r12, r12, -1                  ; down to mid, while > the pivot
+        lt   r16, r10, r12
+        jz   r16, ys_h2
+        mov  r1, r12
+        mov  r2, r10
+        call qcmp
+        li   r16, 0
+        lt   r17, r16, r0
+        jnz  r17, ys_h
+ys_h2:  lt   r16, r12, r11
+        jnz  r16, ys_brk
+        mov  r1, r11
+        mov  r2, r12
+        call qswap
+        ne   r16, r10, r12                 ; the pivot moved: follow it
+        jnz  r16, ys_pl
+        mov  r10, r11
+        jmp  ys_pl
+ys_brk: addi r12, r12, 1
+        lt   r16, r10, r12                 ; mid < higuy: skip the run equal to the pivot, down to mid
+        jz   r16, ys_e2
+ys_e1:  addi r12, r12, -1
+        lt   r16, r10, r12
+        jz   r16, ys_e2
+        mov  r1, r12
+        mov  r2, r10
+        call qcmp
+        jz   r0, ys_e1
+ys_e2:  lt   r16, r10, r12                 ; mid >= higuy: then down to lo
+        jnz  r16, ys_cmp
+ys_e3:  addi r12, r12, -1
+        lt   r16, r8, r12
+        jz   r16, ys_cmp
+        mov  r1, r12
+        mov  r2, r10
+        call qcmp
+        jz   r0, ys_e3
+ys_cmp: sub  r16, r12, r8
+        sub  r17, r9, r11
+        lt   r18, r16, r17
+        jnz  r18, ys_el
+        lt   r16, r8, r12                  ; the lower side is the larger: stacked, the upper next
+        jz   r16, ys_t1
+        li   r16, 4
+        shl  r16, r13, r16
+        stx.64 r14, r8, r16
+        addi r16, r16, 8
+        stx.64 r14, r12, r16
+        addi r13, r13, 1
+ys_t1:  lt   r16, r11, r9
+        jz   r16, ys_pop
+        mov  r8, r11
+        jmp  ys_rec
+ys_el:  lt   r16, r11, r9                  ; the upper side is the larger: stacked, the lower next
+        jz   r16, ys_t2
+        li   r16, 4
+        shl  r16, r13, r16
+        stx.64 r14, r11, r16
+        addi r16, r16, 8
+        stx.64 r14, r9, r16
+        addi r13, r13, 1
+ys_t2:  lt   r16, r8, r12
+        jz   r16, ys_pop
+        mov  r9, r12
+        jmp  ys_rec
+ys_pop: jz   r13, ys_end
+        addi r13, r13, -1
+        li   r16, 4
+        shl  r16, r13, r16
+        ldx.64 r8, r14, r16
+        addi r16, r16, 8
+        ldx.64 r9, r14, r16
+        jmp  ys_rec
+ys_end: ret
+
+; ys_ins: for a test, an insertion sort in place of the qsort (it must pass).
+ys_ins: li   r8, 1
+ys_io:  lt   r16, r8, r14
+        jz   r16, ys_end
+        mov  r9, r8
+ys_ii:  jz   r9, ys_in
+        addi r1, r9, -1
+        mov  r2, r9
+        call qcmp
+        li   r16, 0
+        lt   r17, r16, r0
+        jz   r17, ys_in
+        addi r1, r9, -1
+        mov  r2, r9
+        call qswap
+        addi r9, r9, -1
+        jmp  ys_ii
+ys_in:  addi r8, r8, 1
+        jmp  ys_io
+
+; qcmp: the sign of the comparison of the groups at places r1 and r2 of the list, in the reply's order:
+; by the sort key (+16: a double, a NaN after every number; or the display text, strcmp), then by the
+; group's number, which is its first-seen place; negated when descending (S +288), so descending is ascending
+; reversed exactly. Two different groups never compare equal, so any sorting method gives one reply.
+; Uses r0-r6, r16-r23; S +360 and +368 keep the two groups across scmp.
+qcmp:   call qc0
+        ld.64 r16, r15, 288
+        jz   r16, yq_r
+        neg  r0, r0
+yq_r:   ret
+qc0:    mov  r23, r2
+        call iadr
+        ldx.32 r21, r0, r1                 ; the group at r1
+        mov  r1, r23
+        call iadr
+        ldx.32 r22, r0, r1                 ; the group at r2
+        mov  r1, r21
+        call grec
+        mov  r3, r0
+        mov  r4, r1
+        mov  r1, r22
+        call grec
+        ld.64 r16, r15, 280
+        jnz  r16, yq_s
+        addi r16, r4, 16
+        ldx.64 r19, r3, r16
+        addi r16, r1, 16
+        ldx.64 r20, r0, r16
+        flt  r16, r19, r20
+        jnz  r16, yq_lt
+        flt  r16, r20, r19
+        jnz  r16, yq_gt
+        feq  r16, r19, r19                 ; neither is less: equal numbers, or a NaN among them
+        feq  r17, r20, r20
+        sub  r0, r17, r16                  ; the one that is a NaN comes after the one that is not
+        jnz  r0, yq_e
+yq_seq:
+        lt   r16, r21, r22                 ; then the first-seen place
+        jnz  r16, yq_lt
+        lt   r0, r22, r21
+yq_e:   ret
+yq_z:   li   r0, 0
+        ret
+yq_lt:  li   r0, -1
+        ret
+yq_gt:  li   r0, 1
+        ret
+yq_s:   st.64 r15, r21, 360
+        st.64 r15, r22, 368
+        addi r16, r1, 16                   ; the display texts
+        ldx.32 r2, r0, r16
+        addi r16, r1, 20
+        ldx.32 r6, r0, r16
+        addi r16, r4, 16
+        ldx.32 r21, r3, r16
+        addi r16, r4, 20
+        ldx.32 r22, r3, r16
+        ld.64 r1, r15, 264
+        call hget
+        mov  r4, r0
+        mov  r5, r1
+        ld.64 r1, r15, 264
+        mov  r2, r21
+        call hget
+        mov  r2, r1
+        mov  r1, r0
+        mov  r3, r22
+        call scmp
+        jnz  r0, yq_e
+        ld.64 r21, r15, 360
+        ld.64 r22, r15, 368
+        jmp  yq_seq
+
+; gsel: the list's first r1 groups rearranged so that its first r2 places hold the r2 groups that come first in the
+; reply's order, in any order among themselves: a heap over those places whose top is the last of them;
+; each later group that comes before the top takes its place. r2 log r2 comparisons to start, then one a group
+; that does not enter. Uses r0-r6, r16-r23 (qcmp, qswap) and r24-r30, which qcmp keeps.
+gsel:   li   r16, 1
+        lt   r17, r2, r16
+        jnz  r17, yl_e
+        mov  r24, r2
+        mov  r25, r1
+        shr  r27, r24, r16                 ; the places with a child, the last first
+yl_h:   jz   r27, yl_s
+        addi r27, r27, -1
+        mov  r26, r27
+        call ysift
+        jmp  yl_h
+yl_s:   mov  r28, r24
+yl_j:   lt   r16, r28, r25
+        jz   r16, yl_e
+        mov  r1, r28
+        li   r2, 0
+        call qcmp
+        li   r16, 0
+        lt   r17, r0, r16
+        jz   r17, yl_n
+        mov  r1, r28
+        li   r2, 0
+        call qswap
+        li   r26, 0
+        call ysift
+yl_n:   addi r28, r28, 1
+        jmp  yl_j
+yl_e:   ret
+
+; ysift: place r26 of the heap's first r24 places moved down until neither child comes after it.
+ysift:  add  r29, r26, r26
+        addi r29, r29, 1
+        lt   r16, r29, r24
+        jz   r16, yf_e
+        addi r30, r29, 1
+        lt   r16, r30, r24
+        jz   r16, yf_1
+        mov  r1, r29
+        mov  r2, r30
+        call qcmp
+        li   r16, 0
+        lt   r17, r0, r16
+        jz   r17, yf_1
+        mov  r29, r30                      ; the child that comes later
+yf_1:   mov  r1, r26
+        mov  r2, r29
+        call qcmp
+        li   r16, 0
+        lt   r17, r0, r16
+        jz   r17, yf_e
+        mov  r1, r26
+        mov  r2, r29
+        call qswap
+        mov  r26, r29
+        jmp  ysift
+yf_e:   ret
+
+; qswap: the groups at places r1 and r2 of the list change places. Uses r0-r6, r16-r19.
+qswap:  eq   r16, r1, r2
+        jnz  r16, yw_e
+        mov  r19, r2
+        call iadr
+        mov  r3, r0
+        mov  r4, r1
+        mov  r1, r19
+        call iadr
+        ldx.32 r5, r3, r4
+        ldx.32 r6, r0, r1
+        stx.32 r3, r6, r4
+        stx.32 r0, r5, r1
+yw_e:   ret
+
+; iadr: place r1 of the list: r0 its chunk, r1 its offset. Uses r16-r18.
+iadr:   ld.64 r16, r15, 248
+        li   r17, 13
+        shr  r18, r1, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r0, r16, r18
+        ldc  r17, 8191
+        and  r1, r1, r17
+        li   r17, 2
+        shl  r1, r1, r17
+        ret

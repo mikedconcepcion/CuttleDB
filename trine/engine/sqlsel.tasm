@@ -1,0 +1,329 @@
+; ---- SQL: SELECT ---------------------------------------------------------------------------------------
+; The columns asked for: S+200 how many, 32 bytes each from S+9,472: +0 its expression (-1: *, -2: name.*), +8 its
+; name in the answer (start | length << 32), +16 its type, +24 1 without a name of its own, 2 with an aggregate in it,
+; 4 a table's column, which goes by the table's name for it (+8: its base | the table's record << 32). While * and
+; name.* stand there, +24 is the table's name.
+
+; sqend: the statement ends here (a ';' may stand before the end).
+sqend:  li   r1, 59
+        call acs
+        jnz  r55, ac_syn
+        ret
+
+; selist: the columns asked for, to the word after them.
+selist: save r8, r10
+        li   r8, 0
+sl_l:   li   r10, 0
+        li   r16, 4096
+        lt   r16, r8, r16
+        jz   r16, em_full
+        ldc  r16, 9472
+        add  r9, r8, r16
+        li   r1, 42                        ; '*'
+        call acs
+        jz   r0, sl_e
+        li   r16, -1
+        stx.64 r52, r16, r9
+        jmp  sl_n
+sl_e:   call sldot
+        jnz  r0, sl_n
+        addi r16, r9, 24
+        ld.64 r17, r52, 208
+        stx.64 r52, r17, r16               ; where its text begins, for now
+        ld.64 r10, r52, 96
+        call expr
+        stx.64 r52, r0, r9
+        ld.64 r16, r52, 96
+        ne   r10, r10, r16                 ; an aggregate in it
+        addi r16, r9, 24
+        ldx.64 r1, r52, r16
+        ld.64 r2, r52, 208                 ; and ends: before the next word, without the spaces
+sl_t:   addi r16, r2, -1
+        ldx.8 r17, r40, r16
+        li   r18, 33
+        lt   r17, r17, r18
+        jz   r17, sl_t1
+        mov  r2, r16
+        jmp  sl_t
+sl_t1:  sub  r2, r2, r1
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r2, r2, r1
+        addi r16, r9, 8
+        stx.64 r52, r2, r16
+        ldc  r1, 0x5341                    ; "AS"
+        call acw
+        jnz  r0, sl_as
+        li   r16, 2
+        eq   r16, r55, r16
+        jnz  r16, sl_as
+        li   r16, 1
+        ne   r16, r55, r16
+        jnz  r16, sl_n
+        call reserved
+        jnz  r0, sl_n
+sl_as:  call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r2, r2, r1
+        addi r16, r9, 8
+        stx.64 r52, r2, r16
+        li   r16, 0                        ; named: it keeps that name
+        jmp  sl_f
+sl_n:   li   r16, 1
+sl_f:   add  r17, r10, r10
+        or   r16, r16, r17
+        addi r17, r9, 24
+        ldx.64 r18, r52, r9
+        li   r19, -2
+        eq   r18, r18, r19
+        jnz  r18, sl_c
+        stx.64 r52, r16, r17
+sl_c:   addi r8, r8, 32
+        li   r1, 44
+        call acs
+        jnz  r0, sl_l
+        li   r16, 32
+        div  r8, r8, r16
+        st.64 r52, r8, 200
+        ret
+
+; sldot: name.* at hand: r0 1, and it is read into the column at r9.
+sldot:  li   r0, 0
+        addi r16, r55, -1
+        li   r17, 2
+        ltu  r16, r16, r17
+        jz   r16, sd_q
+        addi r16, r42, 1
+        lt   r16, r16, r41
+        jz   r16, sd_q
+        ldx.8 r16, r40, r42
+        li   r17, 46
+        ne   r16, r16, r17
+        jnz  r16, sd_q
+        addi r16, r42, 1
+        ldx.8 r16, r40, r16
+        li   r17, 42
+        ne   r16, r16, r17
+        jnz  r16, sd_q
+        li   r16, 32
+        shl  r2, r57, r16
+        or   r2, r2, r56
+        addi r16, r9, 24
+        stx.64 r52, r2, r16
+        li   r16, -2
+        stx.64 r52, r16, r9
+        call tok
+        call tok
+        call tok
+        li   r0, 1
+sd_q:   ret
+
+; selres: every column's names found and its type settled. A column of a table goes by the column's own name.
+selres: save r8, r10
+        ld.64 r8, r52, 200
+        ldc  r9, 9472
+sr_l:   jz   r8, sr_q
+        ldx.64 r10, r52, r9
+        mov  r1, r10
+        call rs
+        addi r16, r9, 16
+        stx.64 r52, r0, r16
+        addi r16, r9, 24
+        ldx.64 r17, r52, r16
+        li   r18, 1
+        ne   r17, r17, r18
+        jnz  r17, sr_n
+        ldx.32 r16, r53, r10               ; one node, a column
+        addi r17, r10, 32
+        ldx.32 r17, r53, r17
+        li   r18, @oc_end
+        ne   r17, r17, r18
+        jnz  r17, sr_n
+        li   r18, @oc_coln
+        lt   r17, r16, r18
+        jnz  r17, sr_n
+        li   r18, @oc_colv
+        lt   r17, r18, r16
+        jnz  r17, sr_n
+        addi r16, r10, 8
+        ldx.64 r1, r53, r16
+        addi r16, r10, 16
+        ldx.64 r2, r53, r16
+        li   r16, 32
+        shl  r1, r1, r16
+        or   r1, r1, r2
+        addi r16, r9, 8
+        stx.64 r52, r1, r16
+        li   r17, 5
+        addi r16, r9, 24
+        stx.64 r52, r17, r16
+sr_n:   addi r8, r8, -1
+        addi r9, r9, 32
+        jmp  sr_l
+sr_q:   ret
+
+; sehead: "+OK [" and the columns' names and types. serow: a row. sefin: the end of the answer.
+sehead: save r8, r9
+        ldd  r1, m_ok
+        li   r2, 5
+        call out_lit
+        ld.64 r8, r52, 200
+        ldc  r9, 9472
+sh_l:   addi r16, r9, 8
+        ldx.64 r2, r52, r16
+        li   r16, 32
+        shr  r3, r2, r16
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r2, r16
+        mov  r1, r40
+        addi r16, r9, 24
+        ldx.64 r16, r52, r16
+        li   r17, 4
+        and  r16, r16, r17
+        jz   r16, sh_n
+        ldx.64 r1, r52, r3                 ; the table's slab
+        addi r16, r2, 64
+        ldx.32 r3, r1, r16
+sh_n:   call seout
+        li   r1, 58
+        call out_b
+        addi r16, r9, 16
+        ldx.64 r1, r52, r16
+        addi r1, r1, 48
+        call out_b
+        addi r9, r9, 32
+        addi r8, r8, -1
+        jz   r8, sh_q
+        li   r1, 44
+        call out_b
+        jmp  sh_l
+sh_q:   ret
+
+serow:  save r8, r10
+        ld.64 r8, r52, 200
+        ldc  r9, 9472
+        li   r10, 59                       ; ';' before a row, ',' between its values
+se_c:   mov  r1, r10
+        call out_b
+        li   r10, 44
+        ldx.64 r1, r52, r9
+        call ev
+        addi r16, r9, 16
+        ldx.64 r4, r52, r16
+        call seval
+        addi r9, r9, 32
+        addi r8, r8, -1
+        jnz  r8, se_c
+        ret
+
+sefin:  li   r1, 93
+        call out_b
+        jmp  se_crlf
+
+; seval: the value r0, r1, r2, r3 (as ev gives it) of type r4 into the answer; NULL is \N.
+seval:  save r8, r11
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r0
+        ldc  r16, 32000                    ; room for any number
+        lt   r16, r16, r45
+        jz   r16, sx_go
+        call seflush
+sx_go:  jz   r11, sx_null
+        li   r16, 2
+        eq   r17, r11, r16
+        jnz  r17, sx_t
+        lt   r17, r16, r11
+        jnz  r17, sx_v
+        mov  r1, r8
+        li   r16, 4
+        eq   r17, r4, r16
+        jnz  r17, sx_d
+        tail celout
+sx_d:   call cast
+        mov  r1, r0
+        call isofmt
+        tail out_txt
+sx_null: li  r1, 92
+        call out_b
+        li   r1, 78
+        call out_b
+        ret
+sx_t:   mov  r1, r8
+        mov  r2, r9
+        mov  r3, r10
+        tail seout
+sx_v:   li   r11, 0                        ; a vector: its numbers with '|' between, nine digits: they read back
+sx_vl:  li   r16, 2
+        shl  r16, r11, r16
+        add  r16, r16, r9
+        ldx.32 r1, r8, r16
+        s2f  r1, r1
+        li   r2, 9
+        mov  r3, r51
+        li   r4, 0
+        call fp_fmtg
+        call out_txt
+        ldc  r16, 32000
+        lt   r16, r16, r45
+        jz   r16, sx_v1
+        call seflush
+sx_v1:  addi r11, r11, 1
+        lt   r16, r11, r10
+        jz   r16, sx_q
+        li   r1, 124
+        call out_b
+        jmp  sx_vl
+sx_q:   ret
+
+; seflush: what is written goes out; the line ends when nobody wants more.
+seflush: save r3, r7
+        li   r16, 1                        ; no error can follow this
+        st.64 r52, r16, 400
+        call flush
+        jz   r0, sf_no
+        ret
+sf_no:  tail finish
+
+; seout: the r3 bytes of object r1 from r2 with the wire's escapes (s_esc, getrun.tasm).
+seout:  save r8, r10
+        mov  r8, r1
+        mov  r9, r2
+        add  r10, r2, r3
+so_l:   lt   r16, r9, r10
+        jz   r16, so_q
+        ldc  r16, 32000                    ; as many as surely fit: two bytes for one at the most
+        sub  r17, r16, r45
+        li   r16, 1
+        sar  r17, r17, r16
+        lt   r16, r17, r16
+        jz   r16, so_go
+        call seflush
+        jmp  so_l
+so_go:  add  r17, r17, r9
+        lt   r16, r10, r17
+        jz   r16, so_g1
+        mov  r17, r10
+so_g1:  ldd  r18, s_esc
+so_b:   ldx.8 r1, r8, r9
+        and  r1, r1, r38
+        ldx.8 r19, r18, r1
+        jz   r19, so_p
+        li   r20, 92
+        stx.8 r43, r20, r45
+        addi r45, r45, 1
+        mov  r1, r19
+so_p:   stx.8 r43, r1, r45
+        addi r45, r45, 1
+        addi r9, r9, 1
+        lt   r16, r9, r17
+        jnz  r16, so_b
+        jmp  so_l
+so_q:   ret
+
+.data m_ok
+.ascii "+OK ["
+.data m_notab
+.ascii "* needs a table"

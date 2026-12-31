@@ -1,0 +1,596 @@
+; ---- UPDATE UPDATES UPDR UPDRS DELW ------------------------------------------------------
+; The writers run on the table lent writable. The predicate verbs scan the predicate column once: UPDATE and
+; UPDATES upward, changing each matching row as they pass it (0.9 finds the rows first, then changes them in row
+; order: the same); DELW downward, deleting as it goes (0.9 deletes its list in descending order, and a deleted
+; row's place takes the last row, which the scan has already passed: the same). Each changed row logs U, each
+; deleted row D. Registers: r8 hid, r9 tid, r10 the set column, r11 the value, r12 the set column's base, r13 the
+; predicate column, r14 a cell, r15 the predicate column's base, r52 rows, r53 op, r54 the threshold's key,
+; r61 the row, r62 the count.
+
+; upred: parse "<pcol> <op> <thr>" at p (the predicate's tail) into r13, r53, r1 (thr); r0 0 on an error.
+upred:  call pnum
+        jnz  r1, up_e
+        mov  r13, r0
+        call sksp
+        call pnum
+        jnz  r1, up_e
+        mov  r53, r0
+        call sksp
+        call tnum
+        jnz  r1, up_e
+        mov  r1, r0
+        li   r0, 1
+        ret
+up_e:   li   r0, 0
+        ret
+
+; pcheck: the predicate column r13 and op r53 on the table r47: r15 its base and r0 1, or r0 0 when 0.9 says bad
+; (out of range, op not 0..2, a string or vector column).
+pcheck: li   r0, 0
+        li   r16, 0
+        lt   r17, r13, r16
+        jnz  r17, pc_end
+        ld.32 r16, r47, 0
+        lt   r17, r13, r16
+        jz   r17, pc_end
+        li   r16, 0
+        lt   r17, r53, r16
+        jnz  r17, pc_end
+        li   r16, 2
+        lt   r17, r16, r53
+        jnz  r17, pc_end
+        mov  r1, r13
+        call colbase
+        mov  r15, r0
+        li   r0, 0
+        addi r16, r15, 68
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        eq   r18, r17, r16
+        li   r16, 3
+        eq   r19, r17, r16
+        or   r18, r18, r19
+        jnz  r18, pc_end
+        li   r0, 1
+pc_end: ret
+
+; numset: row r1 of the numeric column r10 at base r12 becomes the double r14, as 0.9's update verbs do it:
+; sum -= old; cell = new; sum += new. Then the feed gets U. Inside a transaction the old value is an undo entry
+; first (UNDO_UPD_NUM: handle r8, table r9, column r10). When the table has composites,
+; cxset writes the cell and re-keys the row in those over the column (0.9 left them stale; the caller has taken
+; the slabs). Uses r0-r7, r16-r30.
+numset: mov  r5, r1
+        mov  r2, r1
+        mov  r1, r12
+        call cellr
+        ldx.64 r6, r0, r1
+        ldc  r16, 28800
+        ldx.32 r16, r47, r16
+        jnz  r16, ns_k
+        stx.64 r0, r14, r1
+ns_w:   jz   r48, ns_s
+        li   r1, 3
+        li   r2, 1                         ; UNDO_UPD_NUM
+        mov  r3, r8
+        mov  r4, r9
+        mov  r7, r10
+        host 4115
+ns_s:   addi r16, r12, 88
+        ldx.64 r17, r47, r16
+        mov  r1, r17
+        mov  r2, r6
+        call xsub
+        mov  r1, r0
+        mov  r2, r14
+        call bn_uxa
+        mov  r17, r0
+        stx.64 r47, r17, r16
+        mov  r1, r5
+        li   r2, 3
+        call logev
+        ret
+ns_k:   call cxset
+        jmp  ns_w
+
+; cxset: row r5 of the numeric column r10 (base r12) becomes the double r14, the row first out of each composite
+; over the column (in list order, under its key now), then back in each under its new key (0.9.0's
+; cuttledb_set_str_cell_h, for a number). r5 and r6 kept.
+cxset:  save r8, r15
+        mov  r8, r12
+        mov  r9, r10
+        mov  r11, r5
+        mov  r13, r6
+        li   r12, 0                        ; 0: out, 1: in
+cs_ps:  li   r10, 0
+cs_lp:  call cxn
+        lt   r16, r10, r0
+        jz   r16, cs_pn
+        mov  r1, r10
+        call cxat
+        mov  r15, r0
+        mov  r1, r0
+        mov  r2, r9
+        call cover
+        jz   r0, cs_nx
+        mov  r1, r15
+        mov  r2, r11
+        mov  r3, r11
+        jnz  r12, cs_in
+        call crem
+        jmp  cs_nx
+cs_in:  call cadd
+cs_nx:  addi r10, r10, 1
+        jmp  cs_lp
+cs_pn:  jnz  r12, cs_e
+        mov  r1, r8
+        mov  r2, r11
+        call cellr
+        stx.64 r0, r14, r1
+        li   r12, 1
+        jmp  cs_ps
+cs_e:   mov  r5, r11
+        mov  r6, r13
+        ret
+
+; cxtake: the slabs the composites over column r10 need to re-key r1 rows taken, when the table has composites
+;; r0 1 to go on, or 0 with take's reply written.
+cxtake: ldc  r16, 28800
+        ldx.32 r16, r47, r16
+        jz   r16, ct_ok
+        mov  r2, r10
+        jmp  ixtake
+ct_ok:  li   r0, 1
+        ret
+
+; strset: row r1 of the string column r10 (base r12) becomes the cell r14, its indexes kept (ixsset); the
+; feed gets U. Inside a transaction the old cell is an undo entry (UNDO_UPD_STR: handle r8, table r9, column r10).
+strset: save r11, r13
+        mov  r11, r1
+        mov  r2, r10
+        mov  r3, r14
+        call ixsset
+        mov  r13, r0
+        jz   r48, ss_e
+        li   r1, 3
+        li   r2, 2                         ; UNDO_UPD_STR
+        mov  r3, r8
+        mov  r4, r9
+        mov  r5, r11
+        mov  r6, r13
+        mov  r7, r10
+        host 4115
+ss_e:   mov  r1, r11
+        li   r2, 3
+        call logev
+        ret
+
+; ---- UPDATE <hid> <tid> <scol> <sval> <pcol> <op> <thr> --------------------------------------------------------
+v_update: ldd r1, s_update
+        li   r2, 7
+        call lmatch
+        jnz  r0, ud_go
+        ldd  r1, s_updates
+        li   r2, 8
+        call lmatch
+        jnz  r0, v_updates
+        jmp  bad
+ud_go:  li   r42, 7
+        call hid2
+        jz   r0, bad
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        call sksp
+        call nval
+        jnz  r1, bad
+        mov  r11, r0
+        call sksp
+        call upred
+        jz   r0, bad
+        mov  r61, r1                       ; thr, for now
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call sqtabw                        ; table; one with rules is refused (sqlidx.tasm)
+        jz   r0, bad
+        call scolck
+        jz   r0, bad
+        call pcheck
+        jz   r0, bad
+        addi r16, r12, 68
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        eq   r18, r17, r16
+        li   r16, 3
+        eq   r19, r17, r16
+        or   r18, r18, r19
+        jnz  r18, bad                      ; the set column must be numeric
+        mov  r1, r61
+        call nthr
+        jz   r48, ud_nt
+        call txpre                         ; 0.9 counts, checks, then sets the handle
+        jz   r0, finish
+ud_nt:  ld.32 r1, r47, 4                   ; the composites' re-keys, for every row at most
+        call cxtake
+        jz   r0, finish
+        mov  r14, r11                      ; the new value
+        ld.32 r52, r47, 4
+        mov  r1, r15
+        call cscan
+        li   r61, 0
+        li   r62, 0
+ud_lp:  lt   r16, r61, r52
+        jz   r16, ud_out
+        call nexte
+        mov  r1, r0
+        call pmatch
+        jz   r0, ud_nx
+        mov  r1, r61
+        call numset
+        addi r62, r62, 1
+ud_nx:  addi r61, r61, 1
+        jmp  ud_lp
+ud_out: jz   r62, ud_o0
+        host 4108                          ; LOGLINE: UPDATE, UPDATES, DELW with a count above 0
+ud_o0:  mov  r1, r62
+        call ok_int
+        jmp  finish
+
+; hid2: parse "<hid> <tid> " at p into r8, r9; r0 0 on an error.
+hid2:   call pnum
+        jnz  r1, h2_e
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, h2_e
+        mov  r9, r0
+        call sksp
+        li   r0, 1
+        ret
+h2_e:   li   r0, 0
+        ret
+
+; scolck: the set column r10 in range of the table r47: r12 its base and r0 1, or r0 0.
+scolck: li   r0, 0
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, sc_e
+        ld.32 r16, r47, 0
+        lt   r17, r10, r16
+        jz   r17, sc_e
+        mov  r1, r10
+        call colbase
+        mov  r12, r0
+        li   r0, 1
+sc_e:   ret
+
+; ---- UPDATES <hid> <tid> <scol> <pcol> <op> <thr> <string> -----------------------------------------------------
+v_updates: li r42, 8
+        call hid2
+        jz   r0, bad
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        call sksp
+        call upred
+        jz   r0, bad
+        mov  r61, r1
+        call atp                           ; one space before the value, if there is one
+        li   r16, 32
+        ne   r17, r0, r16
+        jnz  r17, us_t
+        addi r42, r42, 1
+us_t:   mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call sqtabw                        ; table; one with rules is refused (sqlidx.tasm)
+        jz   r0, bad
+        call scolck
+        jz   r0, bad
+        call pcheck
+        jz   r0, bad
+        addi r16, r12, 68
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        ne   r18, r17, r16
+        jnz  r18, bad                      ; the set column must be a string
+        li   r62, 0
+        jz   r48, us_sv
+        mov  r1, r61                       ; the count strval's check needs, when the rows could pass the cap
+        call thrkey
+        ld.32 r16, r47, 4
+        add  r17, r63, r16
+        li   r18, 4096
+        le   r19, r17, r18
+        jnz  r19, us_sv
+        call pcount
+        mov  r62, r0
+us_sv:  ld.32 r1, r47, 4                   ; index fix-ups for every row at most
+        call strval
+        jz   r0, finish                    ; refused (MAX=, PREFIX=, handle full): the reply is written
+        mov  r1, r61
+        call thrkey
+        ld.32 r52, r47, 4
+        mov  r1, r15
+        call cscan
+        li   r61, 0
+        li   r62, 0
+us_lp:  lt   r16, r61, r52
+        jz   r16, ud_out
+        call nexte
+        mov  r1, r0
+        call pmatch
+        jz   r0, us_nx
+        mov  r1, r61
+        call strset
+        addi r62, r62, 1
+us_nx:  addi r61, r61, 1
+        jmp  us_lp
+
+; strval: the string value at p for the column at base r12, as 0.9's UPDRS/UPDATES take it: decoded to the first
+; unescaped ',', checked against MAX= and PREFIX= (decoded bytes), then (inside a transaction) the handle and the
+; cap checked for r62 more entries and the handle set, then put in the heap once, the slabs taken with
+; what the indexes over the column need for r1 rows: r14 its cell and r0 1; or r0 0 with the error reply
+; written. Uses r56-r60 for the decoded copy.
+strval: mov  r60, r1
+        sub  r16, r41, r42
+        li   r17, 1
+        lt   r18, r16, r17
+        jz   r18, sv_a
+        mov  r16, r17
+sv_a:   alloc.arena r57, r16
+        mov  r1, r57
+        call decode
+        mov  r58, r0
+        mov  r1, r12
+        li   r2, 0
+        mov  r3, r58
+        mov  r4, r57
+        call vcheck
+        jnz  r0, sv_err
+        jz   r48, sv_nt
+        mov  r1, r62
+        call txck
+        jz   r0, sv_no
+        call txhid
+sv_nt:  mov  r1, r60
+        mov  r2, r10
+        call ixneed
+        mov  r1, r0
+        li   r14, 0                        ; the empty string's cell
+        jz   r58, sv_tk
+        addi r1, r1, 1
+sv_tk:  jz   r1, sv_ok
+        call take
+        jz   r0, sv_no
+        jz   r58, sv_ok
+        mov  r1, r58
+        call heap
+        mov  r14, r2
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r57
+        li   r23, 0
+        copy r20, r22, r58
+sv_ok:  li   r0, 1
+        ret
+sv_err: call colerr
+sv_no:  li   r0, 0
+        ret
+
+; colerr: the reply "-ERR col <name> exceeds MAX=<n>" (r0 1) or "-ERR col <name> body must start with an allowed
+; prefix" (r0 2) for the column at base r12.
+colerr: save r8, r8
+        mov  r8, r0
+        li   r45, 0
+        ldd  r1, s_colerr
+        li   r2, 9
+        call out_lit
+        addi r16, r12, 64
+        ldx.32 r2, r47, r16
+        mov  r1, r47
+        mov  r3, r12
+        call out_at
+        li   r16, 1
+        ne   r17, r8, r16
+        jnz  r17, ce_pf
+        ldd  r1, s_exceeds
+        li   r2, 13
+        call out_lit
+        addi r16, r12, 76
+        ldx.32 r1, r47, r16
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit
+        ret
+ce_pf:  ldd  r1, s_prefix
+        li   r2, 41
+        call out_lit
+        ret
+
+; ---- UPDR <hid> <tid> <row> <col> <val>, UPDRS <hid> <tid> <row> <col> <string> -------------------------------
+v_updr: ldd  r1, s_updr
+        li   r2, 5
+        call lmatch
+        jnz  r0, ur_go
+        ldd  r1, s_updrs
+        li   r2, 6
+        call lmatch
+        jnz  r0, v_updrs
+        jmp  bad
+ur_go:  li   r42, 5
+        call hid2
+        jz   r0, bad
+        call rowcol
+        jz   r0, bad
+        call sksp
+        call nval
+        jnz  r1, bad
+        mov  r11, r0
+        call nrck
+        jz   r0, bad
+        addi r16, r12, 68
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        eq   r18, r17, r16
+        li   r16, 3
+        eq   r19, r17, r16
+        or   r18, r18, r19
+        jnz  r18, bad
+        jz   r48, ur_nt
+        li   r1, 1
+        call txck
+        jz   r0, finish
+        call txhid
+ur_nt:  li   r1, 1                         ; the composites' re-key
+        call cxtake
+        jz   r0, finish
+        mov  r14, r11
+        mov  r1, r61
+        call numset
+        host 4108                          ; LOGLINE
+        li   r1, 1
+        call ok_int
+        jmp  finish
+
+v_updrs: li  r42, 6
+        call hid2
+        jz   r0, bad
+        call rowcol
+        jz   r0, bad
+        call atp
+        li   r16, 32
+        ne   r17, r0, r16
+        jnz  r17, urs_t
+        addi r42, r42, 1
+urs_t:  call rcheck
+        jz   r0, bad
+        addi r16, r12, 68
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        ne   r18, r17, r16
+        jnz  r18, bad
+        li   r62, 1                        ; strval's check, one entry
+        li   r1, 1                         ; one row's index fix-ups
+        call strval
+        jz   r0, finish
+        mov  r1, r61
+        call strset
+        host 4108                          ; LOGLINE
+        li   r1, 1
+        call ok_int
+        jmp  finish
+
+; rowcol: parse "<row> <col>" at p into r61, r10; r0 0 on an error.
+rowcol: call pnum
+        jnz  r1, rc_e
+        mov  r61, r0
+        call sksp
+        call pnum
+        jnz  r1, rc_e
+        mov  r10, r0
+        li   r0, 1
+        ret
+rc_e:   li   r0, 0
+        ret
+
+; rcheck: the table (r8, r9) lent writable, the row r61 and the column r10 in range: r12 its base, r0 1; or r0 0.
+rcheck: mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call sqtabw                        ; table; one with rules is refused (sqlidx.tasm)
+        jz   r0, rk_e
+        li   r16, 0
+        lt   r17, r61, r16
+        jnz  r17, rk_e
+        ld.32 r16, r47, 4
+        lt   r17, r61, r16
+        jz   r17, rk_e
+        call scolck
+        ret
+rk_e:   li   r0, 0
+        ret
+
+; ---- DELW <hid> <tid> <pcol> <op> <thr> ------------------------------------------------------------------------
+v_delw:  ldd r1, s_delw
+        li   r2, 5
+        call lmatch
+        jz   r0, bad
+        li   r42, 5
+        call hid2
+        jz   r0, bad
+        call upred
+        jz   r0, bad
+        mov  r61, r1
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call table
+        jz   r0, bad
+        call pcheck
+        jz   r0, bad
+        mov  r1, r61
+        call thrkey
+        jz   r48, dw_nt
+        call txpre
+        jz   r0, finish
+dw_nt:  ld.32 r1, r47, 4                   ; what the indexes' fix-ups may need, for every row at most
+        li   r2, -1
+        call ixtake
+        jz   r0, finish
+        li   r62, 0
+        ld.32 r61, r47, 4                  ; from the last row down
+dw_lp:  jz   r61, ud_out
+        addi r61, r61, -1
+        mov  r1, r15
+        mov  r2, r61
+        call cellr
+        ldx.64 r1, r0, r1
+        call pmatch
+        jz   r0, dw_lp
+        jz   r48, dw_go
+        ld.32 r16, r47, 4                  ; 0.9 saves the row and the one that moves, pushes, deletes
+        addi r16, r16, -1
+        lt   r10, r61, r16
+        mov  r1, r61
+        li   r2, 0
+        call snap
+        jz   r10, dw_un
+        ld.32 r1, r47, 4
+        addi r1, r1, -1
+        li   r2, 1
+        call snap
+dw_un:  li   r1, 3
+        li   r2, 3                         ; UNDO_DEL
+        mov  r3, r8
+        mov  r4, r9
+        mov  r5, r61
+        mov  r6, r10
+        li   r7, 0
+        host 4115
+dw_go:  mov  r1, r61
+        call delrow
+        addi r62, r62, 1
+        jmp  dw_lp
+
+; dw_up: for a test, the same rows deleted in ascending order.
+dw_up:  li   r61, 0
+du_lp:  ld.32 r16, r47, 4
+        lt   r17, r61, r16
+        jz   r17, ud_out
+        mov  r1, r15
+        mov  r2, r61
+        call cellr
+        ldx.64 r1, r0, r1
+        call pmatch
+        jz   r0, du_nx
+        mov  r1, r61
+        call delrow
+        addi r62, r62, 1
+        jmp  du_lp
+du_nx:  addi r61, r61, 1
+        jmp  du_lp

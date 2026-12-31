@@ -1,0 +1,151 @@
+; ---- The graph search asks ahead --------------------------------------------------------------------
+; hscoa: hscore (hsearch.tasm) with each row's vector asked for (ahead, its first 512 bytes) one row before it is
+; scored: the rows of a graph search lie in no order, and a vector not asked for is waited for. Every call of
+; hscore now calls here; hscore stays in the image, unreached.
+; hl_ah: hlist, then each neighbour's record asked for (ahead, 8 bytes: the head hf_fl reads) before the loop that
+; reads them. Called from hf_ex (hinsert.tasm) in the place of hlist; gives what hlist gives and writes r16 to r37
+; only, as a helper may.
+hscoa:  jz   r1, hsa_r
+        mov  r24, r1
+        mov  r25, r2
+        mov  r26, r3
+        ld.64 r27, r58, 0
+        ld.64 r28, r58, 16
+        ld.64 r29, r58, 112
+        ld.64 r30, r58, 120
+        ld.64 r1, r58, 8                   ; dim
+        li   r16, 2
+        shl  r3, r1, r16                   ; a row's bytes
+        mov  r6, r25                       ; y: the vector, from offset 0
+        li   r7, 0
+        li   r20, 0
+        li   r16, 2
+        shl  r17, r20, r16
+        ldx.32 r18, r29, r17
+        div  r19, r18, r27
+        mul  r21, r19, r27
+        sub  r21, r18, r21
+        add  r16, r19, r19
+        ldx.16 r22, r28, r16
+        li   r16, 16
+        shl  r22, r22, r16
+        add  r22, r22, r50
+        mul  r23, r21, r3
+        ldc  r31, 512
+        ahead r22, r23, r31
+hsa_g:  lt   r16, r20, r24                 ; each row: the next row's place asked for, then this row's product
+        jz   r16, hsa_v
+        mov  r4, r22
+        mov  r5, r23
+        addi r31, r20, 1
+        lt   r16, r31, r24
+        jz   r16, hsa_d
+        li   r16, 2
+        shl  r17, r31, r16
+        ldx.32 r18, r29, r17
+        div  r19, r18, r27
+        mul  r21, r19, r27
+        sub  r21, r18, r21
+        add  r16, r19, r19
+        ldx.16 r22, r28, r16
+        li   r16, 16
+        shl  r22, r22, r16
+        add  r22, r22, r50
+        mul  r23, r21, r3
+        ldc  r31, 512
+        ahead r22, r23, r31
+hsa_d:  mov  r2, r1
+        vdot.f32x16 r2, r4, r6
+        li   r16, 3
+        shl  r17, r20, r16
+        stx.64 r30, r2, r17
+        addi r20, r20, 1
+        jmp  hsa_g
+hsa_v:  s2f  r32, r26
+        li   r16, 0
+        fle  r23, r32, r16                 ; qn <= 0 (a NaN: false)
+        ld.64 r33, r58, 232
+        ld.64 r34, r58, 136
+        ldc  r35, 0x7FFFFFFF
+        ldc  r36, 0x80000000
+        li   r37, 32
+        li   r20, 0
+hsa_f:  lt   r16, r20, r24
+        jz   r16, hsa_r
+        li   r16, 2
+        shl  r17, r20, r16
+        ldx.32 r18, r29, r17               ; the row
+        ldx.32 r19, r33, r17               ; its norm
+        li   r21, 0                        ; +0 when either norm is <= 0
+        jnz  r23, hsa_k
+        s2f  r19, r19
+        li   r16, 0
+        fle  r16, r19, r16
+        jnz  r16, hsa_k
+        fmul r19, r32, r19
+        f2s  r19, r19
+        s2f  r19, r19
+        li   r16, 3
+        shl  r17, r20, r16
+        ldx.64 r22, r30, r17
+        fdiv r22, r22, r19
+        f2s  r21, r22
+hsa_k:  and  r16, r21, r35
+        ldc  r17, 0x7F800000
+        ltu  r17, r17, r16
+        li   r22, 0                        ; a NaN: key 0
+        jnz  r17, hsa_w
+        and  r16, r21, r36
+        jz   r16, hsa_p
+        eq   r17, r21, r36
+        jnz  r17, hsa_nz
+        ldc  r16, 0xFFFFFFFF
+        xor  r22, r21, r16                 ; negative: every bit flipped
+        shl  r22, r22, r37
+        jmp  hsa_w
+hsa_nz: shl  r22, r36, r37                 ; -0: keyed as +0, flagged
+        or   r22, r22, r36
+        jmp  hsa_w
+hsa_p:  or   r22, r21, r36                 ; positive: the sign flipped
+        shl  r22, r22, r37
+hsa_w:  or   r22, r22, r18
+        li   r16, 3
+        shl  r17, r20, r16
+        stx.64 r34, r22, r17
+        addi r20, r20, 1
+        jmp  hsa_f
+hsa_r:  ret
+hl_ah:  call hlist
+        ld.64 r23, r58, 208                ; the neighbours
+        ld.64 r24, r58, 56                 ; the capacity
+        ld.64 r26, r58, 24                 ; the rows
+        ld.64 r27, r58, 72                 ; records a slab
+        ld.64 r25, r58, 64                 ; a record's bytes
+        li   r31, 0
+        li   r19, 8
+hl_a1:  lt   r22, r31, r0
+        jz   r22, hl_a9
+        li   r17, 2
+        shl  r17, r31, r17
+        ldx.32 r32, r23, r17
+        addi r31, r31, 1
+        li   r22, 0
+        lt   r17, r32, r22
+        jnz  r17, hl_a1
+        lt   r17, r32, r24
+        jz   r17, hl_a1
+        lt   r17, r32, r26
+        jz   r17, hl_a1
+        div  r17, r32, r27
+        mul  r18, r17, r27
+        sub  r18, r32, r18
+        mul  r18, r18, r25
+        add  r17, r17, r17
+        addi r17, r17, 592
+        ldx.16 r22, r59, r17
+        li   r17, 16
+        shl  r20, r22, r17
+        add  r20, r20, r50
+        ahead r20, r18, r19
+        jmp  hl_a1
+hl_a9:  ret

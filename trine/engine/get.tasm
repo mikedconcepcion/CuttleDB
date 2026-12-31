@@ -1,0 +1,335 @@
+; ---- GET <hid> <tid> <row> ---------------------------------------------------------
+; "+OK " then 0.9's emit_row_columns (emitrow, below), then CRLF if it fits. Registers: r8 hid, r9 tid, r10 the row.
+v_get:  li   r42, 4
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 0
+        call table
+        jz   r0, gt_nf
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, gt_nf
+        ld.32 r16, r47, 4
+        lt   r17, r10, r16
+        jz   r17, gt_nf
+        call bigrep
+        ldd  r1, s_okspace
+        li   r2, 4
+        call out_lit
+        mov  r1, r10
+        call nheld                         ; a table of numbers: written from its held cells
+        jnz  r0, gt_cr
+        mov  r1, r10
+        call emitrow2
+gt_cr:  addi r16, r45, 2
+        ldc  r17, 65536
+        le   r18, r16, r17
+        jz   r18, finish
+        li   r1, 13
+        call out_b
+        li   r1, 10
+        call out_b
+        jmp  finish
+gt_nf:  li   r45, 0
+        ldd  r1, s_notfound
+        li   r2, 16
+        call out_lit
+        jmp  finish
+
+; bigrep: a reply that may be long: two chunks of 32 KiB, send_n 0. They are data items (main.tasm), placed once per
+; VM: arena chunks were zeroed again every line. Only send_n bytes are ever read.
+bigrep: ldd  r43, s_rep0
+        ldd  r44, s_rep1
+        li   r45, 0
+        ret
+
+; emitrow: 0.9's emit_row_columns for row r1 of the table r47, at send_n (r45) of a 64 KiB send buffer: columns
+; joined by ',', strings escaped (\ , ; CR LF), vectors as %g joined by '|' (the host's), datetimes as ISO 8601, the
+; rest as %lld of the double; it stops at 65,536 bytes the ways 0.9's does (a vector that reaches the end ends the
+; row). Uses r8-r15 (saved: r9 columns, r10 the row, r11 the column, r12 its base, r13 its type, r14 a cell, r15 a
+; slab, r8 a string's offset), r6 its length, r7 the byte, r0-r5, r16-r37.
+emitrow: save r8, r15
+        mov  r10, r1
+        ld.32 r9, r47, 0
+        li   r11, 0
+er_col: lt   r16, r11, r9
+        jz   r16, er_end
+        jz   r11, er_c0
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, er_c0
+        li   r1, 44                        ; ','
+        call out_b
+er_c0:  mov  r1, r11
+        call colbase
+        mov  r12, r0
+        addi r16, r12, 68
+        ldx.32 r13, r47, r16
+        li   r16, 2
+        eq   r17, r13, r16
+        jnz  r17, er_str
+        li   r16, 3
+        eq   r17, r13, r16
+        jnz  r17, er_vec
+        mov  r1, r12
+        mov  r2, r10
+        call cellr
+        ldx.64 r1, r0, r1
+        call cast                          ; (int64_t) of the double, as x86 does it
+        li   r16, 4
+        eq   r17, r13, r16
+        jnz  r17, er_dt
+        mov  r1, r0
+        call oint
+        jmp  er_nx
+er_dt:  mov  r1, r0
+        call isofmt
+        jz   r0, er_nx
+        add  r16, r45, r0
+        ldc  r17, 65536
+        lt   r18, r16, r17
+        jz   r18, er_nx
+        mov  r14, r0
+        li   r15, 0
+er_dl:  lt   r16, r15, r14
+        jz   r16, er_nx
+        ldx.8 r1, r51, r15
+        call out_b
+        addi r15, r15, 1
+        jmp  er_dl
+er_str: mov  r1, r12
+        mov  r2, r10
+        call cellr
+        ldx.64 r14, r0, r1
+        li   r16, 32
+        shr  r6, r14, r16                  ; its length
+        jz   r6, er_nx
+        ldc  r17, 65535
+        and  r1, r14, r17                  ; its slab
+        call slab
+        mov  r15, r0
+        li   r16, 16
+        shr  r8, r14, r16
+        ldc  r17, 65535
+        and  r8, r8, r17                   ; its offset
+        li   r7, 0
+er_sl:  lt   r16, r7, r6
+        jz   r16, er_nx
+        addi r16, r45, 2                   ; wire_str_encode stops when fewer than 3 bytes are left
+        ldc  r17, 65536
+        lt   r18, r16, r17
+        jz   r18, er_nx
+        add  r16, r8, r7
+        ldx.8 r1, r15, r16
+        and  r1, r1, r38
+        mov  r14, r1
+        li   r16, 92                       ; '\'
+        eq   r17, r1, r16
+        li   r16, 44                       ; ','
+        eq   r18, r1, r16
+        or   r17, r17, r18
+        li   r16, 59                       ; ';'
+        eq   r18, r1, r16
+        or   r17, r17, r18
+        jnz  r17, er_esc
+        li   r16, 13
+        eq   r17, r1, r16
+        jnz  r17, er_cr
+        li   r16, 10
+        eq   r17, r1, r16
+        jnz  r17, er_lf
+        call out_b
+        jmp  er_sn
+er_cr:  li   r14, 114                      ; 'r'
+        jmp  er_esc
+er_lf:  li   r14, 110                      ; 'n'
+er_esc: li   r1, 92
+        call out_b
+        mov  r1, r14
+        call out_b
+er_sn:  addi r7, r7, 1
+        jmp  er_sl
+er_vec: addi r16, r12, 96
+        ldx.32 r17, r47, r16
+        jz   r17, er_nx                    ; dim <= 0: an empty field
+        mov  r1, r12
+        mov  r2, r10
+        call cellr
+        mov  r2, r1                        ; the offset
+        mov  r1, r0                        ; the chunk's reference
+        addi r16, r12, 72
+        ldx.32 r3, r47, r16
+        mov  r4, r45
+        call n_vecfmt                      ; r0 send_n, r1 1 if the row stopped there (fmt.tasm; was 4104 VECFMT)
+        mov  r45, r0
+        jnz  r1, er_end
+er_nx:  addi r11, r11, 1
+        jmp  er_col
+er_end: ret
+
+; ---- epoch milliseconds to ISO 8601 (0.9's epoch_ms_to_civil and epoch_ms_to_iso8601) --------------------------
+; isofmt: r1 the milliseconds; the text "%04d-%02d-%02dT%02d:%02d:%02d[.%03d]Z" in r51, r0 its length.
+; Uses r24-r37; putn and putc use r16-r22.
+isofmt: li   r16, 1000
+        div  r24, r1, r16                  ; total_s
+        mod  r25, r1, r16                  ; milli
+        li   r16, 0
+        lt   r17, r25, r16
+        jz   r17, if_a
+        addi r25, r25, 1000
+        addi r24, r24, -1
+if_a:   ldc  r16, 86400
+        div  r26, r24, r16                 ; days
+        mod  r27, r24, r16                 ; secs
+        li   r16, 0
+        lt   r17, r27, r16
+        jz   r17, if_b
+        ldc  r16, 86400
+        add  r27, r27, r16
+        addi r26, r26, -1
+if_b:   ldc  r16, 719468
+        add  r26, r26, r16
+        mov  r18, r26
+        li   r16, 0
+        le   r17, r16, r26
+        jnz  r17, if_c
+        ldc  r16, 146096
+        sub  r18, r26, r16
+if_c:   ldc  r16, 146097
+        div  r28, r18, r16                 ; era
+        mul  r19, r28, r16
+        sub  r29, r26, r19                 ; doe
+        ldc  r16, 1460
+        div  r20, r29, r16
+        sub  r30, r29, r20
+        ldc  r16, 36524
+        div  r20, r29, r16
+        add  r30, r30, r20
+        ldc  r16, 146096
+        div  r20, r29, r16
+        sub  r30, r30, r20
+        li   r16, 365
+        div  r30, r30, r16                 ; yoe
+        li   r16, 400
+        mul  r31, r28, r16
+        add  r31, r31, r30                 ; yr
+        li   r16, 365
+        mul  r20, r30, r16
+        li   r16, 4
+        div  r21, r30, r16
+        add  r20, r20, r21
+        li   r16, 100
+        div  r21, r30, r16
+        sub  r20, r20, r21
+        sub  r32, r29, r20                 ; doy
+        li   r16, 5
+        mul  r33, r32, r16
+        addi r33, r33, 2
+        li   r16, 153
+        div  r33, r33, r16                 ; mp
+        li   r16, 153
+        mul  r20, r33, r16
+        addi r20, r20, 2
+        li   r16, 5
+        div  r20, r20, r16
+        sub  r34, r32, r20
+        addi r34, r34, 1                   ; d
+        addi r35, r33, 3                   ; m
+        li   r16, 10
+        lt   r17, r33, r16
+        jnz  r17, if_d
+        addi r35, r33, -9
+if_d:   li   r16, 2
+        le   r17, r35, r16
+        add  r31, r31, r17                 ; y
+        li   r16, 3600
+        div  r28, r27, r16                 ; hh
+        li   r16, 60
+        div  r29, r27, r16
+        mod  r29, r29, r16                 ; mm
+        mod  r30, r27, r16                 ; ss
+        li   r37, 0
+        li   r16, 0
+        le   r17, r16, r31
+        jnz  r17, if_yp
+        li   r1, 45                        ; %04d of a negative year: '-' and at least 3 digits
+        call putc
+        neg  r1, r31
+        li   r2, 3
+        jmp  if_y
+if_yp:  mov  r1, r31
+        li   r2, 4
+if_y:   call putn
+        li   r1, 45
+        call putc
+        mov  r1, r35
+        li   r2, 2
+        call putn
+        li   r1, 45
+        call putc
+        mov  r1, r34
+        li   r2, 2
+        call putn
+        li   r1, 84                        ; 'T'
+        call putc
+        mov  r1, r28
+        li   r2, 2
+        call putn
+        li   r1, 58
+        call putc
+        mov  r1, r29
+        li   r2, 2
+        call putn
+        li   r1, 58
+        call putc
+        mov  r1, r30
+        li   r2, 2
+        call putn
+        jz   r25, if_z
+        li   r1, 46                        ; '.'
+        call putc
+        mov  r1, r25
+        li   r2, 3
+        call putn
+if_z:   li   r1, 90                        ; 'Z'
+        call putc
+        mov  r0, r37
+        ret
+
+; putc: the byte r1 at r51[r37]; r37 moves.
+putc:   stx.8 r51, r1, r37
+        addi r37, r37, 1
+        ret
+
+; putn: the decimal r1 (>= 0) in at least r2 digits, zero-padded, at r51[r37]; r37 moves.
+putn:   mov  r16, r1
+        li   r17, 0
+        li   r18, 10
+pn_cnt: div  r16, r16, r18
+        addi r17, r17, 1
+        jnz  r16, pn_cnt
+        lt   r19, r17, r2
+        jz   r19, pn_w
+        mov  r17, r2
+pn_w:   add  r37, r37, r17
+        mov  r19, r37
+        mov  r16, r1
+pn_lp:  addi r19, r19, -1
+        mod  r20, r16, r18
+        div  r16, r16, r18
+        addi r20, r20, 48
+        stx.8 r51, r20, r19
+        addi r17, r17, -1
+        jnz  r17, pn_lp
+        ret

@@ -1,0 +1,339 @@
+; ---- SQL: INSERT ---------------------------------------------------------------------------------------
+; INSERT INTO name [(columns)] VALUES (...), (...). Each value is worked out as it is read and kept aside; then every
+; rule is looked at for every row; only then is anything stored, so a refused INSERT changes nothing.
+; The values kept: 32 bytes each as on the stack (kind -1: DEFAULT), the first 256 in s_sqi, then 1,024 to an object
+; (S+13,568, 40 of them). State: S+240 rows, +248 values kept a row, +256 values written a row, S+9,472 + 8 k the
+; column base of the k-th written, S+9,728 + 8 c the place of column c's value in its row (-1: its DEFAULT).
+; Registers: r8 the handle, r9 the table's columns, r12 the values kept so far, r47 the table.
+
+sq_ins: ldc  r1, 0x4F544E49                ; "INTO"
+        call needw
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r13, r2, r1
+        li   r9, 0                         ; the columns named
+        li   r1, 40
+        call acs
+        jz   r0, sqi_nl
+sqi_cl: li   r16, 32
+        lt   r16, r9, r16
+        jz   r16, sqo_mn
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r2, r2, r1
+        li   r16, 3
+        shl  r16, r9, r16
+        ldc  r17, 9472
+        add  r16, r16, r17
+        stx.64 r52, r2, r16
+        addi r9, r9, 1
+        li   r1, 44
+        call acs
+        jnz  r0, sqi_cl
+        li   r1, 41
+        call needs
+sqi_nl: li   r1, 1
+        call sqwtab
+        call sqipos
+        ldc  r1, 0x5345554C4156            ; "VALUES"
+        call acw
+        jnz  r0, sqi_v
+        ldc  r1, 0x5443454C4553            ; "SELECT"
+        call isw
+        jz   r0, ac_syn
+        ldd  r1, m_inssel
+        tail sqer0
+sqi_v:  li   r12, 0
+        li   r11, 0                        ; rows
+sqi_r:  li   r1, 40
+        call needs
+        li   r10, 0                        ; the value's place in its row
+sqi_e:  call sqival
+        addi r10, r10, 1
+        li   r1, 44
+        call acs
+        jnz  r0, sqi_e
+        li   r1, 41
+        call needs
+        ld.64 r16, r52, 256
+        ne   r16, r16, r10
+        jnz  r16, sqi_cnt
+        ld.64 r16, r52, 248                ; the INTEGER PRIMARY KEY nobody gave: a NULL, numbered later
+        eq   r16, r16, r10
+        jnz  r16, sqi_r1
+        li   r0, 0
+        li   r1, 0
+        li   r2, 0
+        li   r3, 0
+        call sqikeep
+sqi_r1: addi r11, r11, 1
+        li   r1, 44
+        call acs
+        jnz  r0, sqi_r
+        call sqend
+        st.64 r52, r11, 240
+        tail sqistore
+sqi_cnt: ldd r1, m_count
+        tail sqer0
+
+; sqwtab: the handle lent (r1 as sqlend), the table named r13 found: r8, r47, r0 its number.
+sqwtab: call sqlend
+        mov  r1, r13
+        call sqtab
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqw_no
+        ret
+sqw_no: ldd  r1, m_notable
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r13, r16
+        li   r16, 32
+        shr  r3, r13, r16
+        tail sqern
+
+; sqipos: from the names written (r9 of them, 0: every column in order) the places: S+248, +256, +9,472, +9,728;
+; r9 becomes the table's columns.
+sqipos: save r10, r13
+        mov  r10, r9
+        ld.32 r9, r47, 0
+        li   r11, 0
+sqj_c:  li   r16, 3
+        shl  r17, r11, r16
+        ldc  r16, 9728
+        add  r16, r16, r17
+        li   r18, -1
+        jnz  r10, sqj_c1
+        mov  r1, r11
+        call colbase                       ; (uses r16)
+        li   r16, 3
+        shl  r17, r11, r16
+        ldc  r16, 9472
+        add  r16, r16, r17
+        stx.64 r52, r0, r16
+        addi r16, r16, 256
+        mov  r18, r11
+sqj_c1: stx.64 r52, r18, r16
+        addi r11, r11, 1
+        lt   r16, r11, r9
+        jnz  r16, sqj_c
+        mov  r12, r9
+        jz   r10, sqj_e
+        mov  r12, r10
+        li   r11, 0
+sqj_n:  li   r16, 3
+        shl  r13, r11, r16
+        ldc  r16, 9472
+        add  r13, r13, r16
+        mov  r1, r47
+        ldx.64 r2, r52, r13
+        call colnm
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqj_no
+        stx.64 r52, r0, r13
+        addi r16, r0, -128
+        li   r17, 48
+        div  r16, r16, r17
+        ldc  r17, 9728
+        add  r16, r16, r17
+        ldx.64 r17, r52, r16
+        li   r18, 0
+        lt   r17, r17, r18
+        jz   r17, sqj_tw
+        stx.64 r52, r11, r16
+        addi r11, r11, 1
+        lt   r16, r11, r10
+        jnz  r16, sqj_n
+sqj_e:  st.64 r52, r12, 256
+        st.64 r52, r12, 248
+        ldc  r16, 28876
+        ldx.32 r16, r47, r16
+        jz   r16, sqj_q
+        addi r16, r16, -1
+        li   r17, 3
+        shl  r16, r16, r17
+        ldc  r17, 9728
+        add  r16, r16, r17
+        ldx.64 r17, r52, r16
+        li   r18, 0
+        lt   r17, r17, r18
+        jz   r17, sqj_q
+        stx.64 r52, r12, r16               ; one value more a row
+        addi r12, r12, 1
+        st.64 r52, r12, 248
+sqj_q:  ret
+sqj_no: ldx.64 r1, r52, r13
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r1, r16
+        li   r16, 32
+        shr  r3, r1, r16
+        ldd  r1, m_nocol
+        tail sqern
+sqj_tw: ldd  r1, m_twice
+        tail sqer0
+
+; sqival: the value at hand, the r10-th of its row, read, worked out, fitted to its column and kept.
+sqival: save r13, r15
+        ld.64 r16, r52, 256
+        lt   r16, r10, r16
+        jz   r16, sqi_cnt
+        ldc  r1, 0x544C5541464544          ; "DEFAULT"
+        call acw
+        jnz  r0, sql_d
+        li   r54, 0
+        call expr
+        mov  r13, r55                      ; (rs and ev use r54 to r56)
+        mov  r14, r56
+        li   r16, 3
+        shl  r16, r10, r16
+        ldc  r17, 9472
+        add  r16, r16, r17
+        ldx.64 r15, r52, r16               ; the column's base
+        li   r1, 0
+        call rs
+        mov  r3, r0
+        li   r2, 0
+        addi r16, r15, 68
+        ldx.32 r1, r47, r16
+        call fitst
+        li   r1, 0
+        call evk
+        addi r16, r15, 68
+        ldx.32 r5, r47, r16
+        call fitval
+        jnz  r4, sql_w
+        call sqikeep
+        mov  r55, r13
+        mov  r56, r14
+        ret
+sql_d:  li   r0, -1
+        tail sqikeep
+sql_w:  ldd  r1, m_whole
+        mov  r2, r15
+        tail sqeco
+
+; sqikeep: the value r0-r3 kept as the r12-th; r12 one more. Uses r4, r5, r16-r18.
+sqikeep: mov r6, r0
+        mov  r7, r1
+        addi r17, r12, -256                ; the first of the next 1,024: their object
+        li   r18, 1023
+        and  r18, r17, r18
+        jnz  r18, sqk_g
+        li   r16, 10
+        shr  r17, r17, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldc  r16, 13568
+        add  r17, r17, r16
+        ldc  r4, 32768
+        alloc.arena r4, r4
+        stx.64 r52, r4, r17
+sqk_g:  mov  r1, r12
+        call sqiat
+        stx.64 r4, r6, r5
+        addi r5, r5, 8
+        stx.64 r4, r7, r5
+        addi r5, r5, 8
+        stx.64 r4, r2, r5
+        addi r5, r5, 8
+        stx.64 r4, r3, r5
+        addi r12, r12, 1
+        ret
+
+; sqiat: the r1-th value kept: r4 its object, r5 its place. (sqikeep makes the objects.) Uses r16-r18.
+sqiat:  li   r16, 5
+        li   r17, 256
+        lt   r17, r1, r17
+        jz   r17, sqa_b
+        ldd  r4, s_sqi
+        shl  r5, r1, r16
+        ret
+sqa_b:  addi r17, r1, -256
+        li   r18, 1023
+        and  r18, r17, r18
+        shl  r5, r18, r16
+        li   r16, 10
+        shr  r17, r17, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldc  r16, 13568
+        add  r17, r17, r16
+        ldx.64 r4, r52, r17
+        ret
+
+; sqiget: row r1's value for column r2, DEFAULT and all: r0-r3 as ev gives it (r1 the object r47 for a DEFAULT text).
+; r4, r5 its place among the kept, or r4 0. Uses r16-r18.
+sqiget: li   r16, 3
+        shl  r16, r2, r16
+        ldc  r17, 9728
+        add  r16, r16, r17
+        ldx.64 r16, r52, r16
+        li   r4, 0
+        li   r17, 0
+        lt   r17, r16, r17
+        jnz  r17, sqd_d
+        ld.64 r17, r52, 248
+        mul  r1, r1, r17
+        add  r1, r1, r16
+        mov  r3, r2
+        call sqiat
+        mov  r2, r3
+        ldx.64 r0, r4, r5
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqd_d
+        addi r16, r5, 8
+        ldx.64 r1, r4, r16
+        addi r16, r5, 16
+        ldx.64 r2, r4, r16
+        addi r16, r5, 24
+        ldx.64 r3, r4, r16
+        ret
+sqd_d:  li   r0, 0                         ; its DEFAULT, or NULL
+        ldc  r16, 28840
+        add  r16, r16, r2
+        ldx.8 r16, r47, r16
+        li   r17, 2
+        and  r16, r16, r17
+        jz   r16, sqd_q
+        mov  r1, r2
+        mov  r3, r2
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r16, r47, r16
+        li   r17, 2
+        eq   r16, r16, r17
+        jnz  r16, sqd_t
+        li   r16, 3
+        shl  r16, r3, r16
+        ldc  r17, 28896
+        add  r16, r16, r17
+        ldx.64 r1, r47, r16
+        li   r0, 1
+        ret
+sqd_t:  li   r0, 2
+        li   r16, 8
+        shl  r2, r3, r16
+        ldc  r16, 40960
+        add  r2, r2, r16
+        ldc  r16, 29152
+        add  r16, r16, r3
+        ldx.8 r3, r47, r16
+        and  r3, r3, r38
+        mov  r1, r47
+sqd_q:  ret
+
+.func sqiget
+.data m_inssel
+.ascii "INSERT takes VALUES: a query inside it is not supported"
+.data m_count
+.ascii "a row has more or fewer values than columns"
+.data m_notable
+.ascii "no such table"
+.data m_whole
+.ascii "not a whole number below 2^53"
+; the first values kept
+.data s_sqi
+.zero 8192

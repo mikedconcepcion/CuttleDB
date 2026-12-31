@@ -1,0 +1,239 @@
+; ---- ALTER <hid> <tid> ADD <name>[:<type>[:<dim>|:MAX=<n>|:PREFIX=<p>|<p>...]...] -----------
+; CREATE's column grammar, ended by a space or the end (CREATE's by ','), with ALTER's own edges: a name of 0 or 64+
+; bytes, or a ':' with no type digits after it, is bad; the table must have fewer than 32 columns. Existing rows get
+; 0, the empty string or a zero vector: fresh slabs are zero, so the new column gets its directory and every chunk
+; its rows need, at once. A failed ALTER leaves the slot zeroed. Registers: r10 a length, r11 the new column,
+; r12 its base, r13 the type, r14 the dim, r15 prefixes, r52 rows, r53 a start, r54 cells a chunk, r55 chunks.
+v_alter: ldd r1, s_alter
+        li   r2, 6
+        call lmatch
+        jz   r0, bad
+        li   r42, 6
+        call hid2
+        jz   r0, bad
+        ldd  r1, s_add
+        li   r2, 4
+        call lmatch
+        jz   r0, bad
+        addi r42, r42, 4
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call table
+        jz   r0, bad
+        ld.32 r11, r47, 0
+        li   r16, 32
+        lt   r17, r11, r16
+        jz   r17, bad                      ; 32 columns already
+        jz   r48, al_nt
+        li   r1, 1                         ; 0.9 checks before it parses the column
+        call txck
+        jz   r0, finish
+al_nt:  mov  r1, r11
+        call colbase
+        mov  r12, r0
+        mov  r53, r42
+al_nm:  call atp                           ; the name: to ':', ' ' or the end
+        jz   r0, al_nme
+        li   r17, 58
+        eq   r16, r0, r17
+        jnz  r16, al_nme
+        li   r17, 32
+        eq   r16, r0, r17
+        jnz  r16, al_nme
+        addi r42, r42, 1
+        jmp  al_nm
+al_nme: sub  r10, r42, r53
+        jz   r10, bad
+        li   r16, 64
+        le   r17, r16, r10
+        jnz  r17, bad
+        addi r16, r12, 64
+        stx.32 r47, r10, r16
+        mov  r20, r47
+        mov  r21, r12
+        mov  r22, r40
+        mov  r23, r53
+        copy r20, r22, r10
+        li   r13, 2                        ; a string unless it says otherwise
+        li   r14, 0
+        call atp
+        li   r17, 58
+        ne   r16, r0, r17
+        jnz  r16, al_set
+        addi r42, r42, 1
+        call pnum                          ; the type: no digits is bad (CREATE's would be 0)
+        jnz  r1, al_bad
+        mov  r13, r0
+al_mod: call atp
+        li   r17, 58
+        ne   r16, r0, r17
+        jnz  r16, al_set
+        addi r42, r42, 1
+        call atp
+        addi r16, r0, -48
+        li   r17, 10
+        ltu  r18, r16, r17
+        jz   r18, al_max
+        call pnum                          ; :<digits>, a vector's dim
+        mov  r14, r0
+        jmp  al_mod
+al_max: ldd  r1, s_max
+        li   r2, 4
+        call lmatch
+        jz   r0, al_pfx
+        addi r42, r42, 4
+        call pnum
+        jnz  r1, al_mod
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, al_mod
+        addi r16, r12, 76
+        stx.32 r47, r0, r16
+        jmp  al_mod
+al_pfx: ldd  r1, s_pfx
+        li   r2, 7
+        call lmatch
+        jz   r0, al_skip
+        addi r42, r42, 7
+        li   r15, 0
+        addi r16, r12, 80                  ; PREFIX= starts the list again
+        stx.32 r47, r15, r16
+al_pl:  call atp
+        jz   r0, al_pe
+        li   r17, 32
+        eq   r16, r0, r17
+        jnz  r16, al_pe
+        li   r16, 8
+        lt   r17, r15, r16
+        jz   r17, al_pe
+        mov  r53, r42
+al_pp:  call atp
+        jz   r0, al_ppe
+        li   r17, 124                      ; '|'
+        eq   r16, r0, r17
+        jnz  r16, al_ppe
+        li   r17, 32
+        eq   r16, r0, r17
+        jnz  r16, al_ppe
+        addi r42, r42, 1
+        jmp  al_pp
+al_ppe: sub  r10, r42, r53
+        li   r16, 31
+        lt   r17, r16, r10
+        jz   r17, al_ppc
+        mov  r10, r16
+al_ppc: li   r16, 5
+        shl  r21, r15, r16
+        add  r21, r21, r12
+        addi r21, r21, 104
+        mov  r20, r47
+        mov  r22, r40
+        mov  r23, r53
+        copy r20, r22, r10
+        add  r16, r12, r15
+        addi r16, r16, 360
+        stx.8 r47, r10, r16
+        addi r15, r15, 1
+        addi r16, r12, 80
+        stx.32 r47, r15, r16
+        call atp
+        li   r17, 124
+        ne   r16, r0, r17
+        jnz  r16, al_pl
+        addi r42, r42, 1
+        jmp  al_pl
+al_pe:  jmp  al_set                        ; PREFIX= ends the modifiers
+al_skip: call atp
+        jz   r0, al_mod
+        li   r17, 58
+        eq   r16, r0, r17
+        jnz  r16, al_mod
+        li   r17, 32
+        eq   r16, r0, r17
+        jnz  r16, al_mod
+        addi r42, r42, 1
+        jmp  al_skip
+al_set: and  r17, r13, r38                 ; the type byte, as 0.9's (uint8_t)
+        addi r16, r12, 68
+        stx.32 r47, r17, r16
+        li   r16, 3
+        eq   r18, r13, r16                 ; dim kept only when the type was exactly 3
+        mul  r14, r14, r18
+        addi r16, r12, 72
+        stx.32 r47, r14, r16
+        li   r19, 8                        ; bytes a cell
+        li   r16, 3
+        ne   r18, r17, r16
+        jnz  r18, al_cs
+        li   r19, 0
+        li   r16, 0
+        le   r18, r14, r16
+        jnz  r18, al_cs
+        ldc  r16, 16382
+        lt   r18, r16, r14
+        jnz  r18, al_bad                   ; wider than a slab
+        li   r16, 2
+        shl  r19, r14, r16
+al_cs:  addi r16, r12, 96
+        stx.32 r47, r19, r16
+        li   r54, 0
+        jz   r19, al_rpc
+        ldc  r54, 65528
+        div  r54, r54, r19
+al_rpc: addi r16, r12, 100
+        stx.32 r47, r54, r16
+        ld.32 r52, r47, 4                  ; rows: give the column its cells
+        jz   r52, al_ok
+        jz   r54, al_ok                    ; no cells (a vector of width <= 0)
+        addi r55, r52, -1
+        div  r55, r55, r54
+        addi r55, r55, 1                   ; chunks
+        addi r1, r55, 1
+        call take                          ; the directory and the chunks
+        jz   r0, al_full
+        call newslab
+        addi r16, r12, 84
+        stx.32 r47, r0, r16
+        mov  r1, r0
+        call slab
+        mov  r53, r0                       ; the directory
+        li   r15, 0
+al_ch:  lt   r16, r15, r55
+        jz   r16, al_ok
+        call newslab
+        add  r16, r15, r15
+        stx.16 r53, r0, r16
+        addi r15, r15, 1
+        jmp  al_ch
+al_ok:  addi r16, r11, 1
+        st.32 r47, r16, 0
+        jz   r48, al_log
+        call txhid
+        li   r1, 3
+        li   r2, 5                         ; UNDO_ALTER_ADD
+        mov  r3, r8
+        mov  r4, r9
+        li   r5, 0
+        li   r6, 0
+        mov  r7, r11
+        host 4115
+al_log: host 4108                          ; LOGLINE
+        mov  r1, r11
+        call ok_int
+        jmp  finish
+al_full: call alz
+        jmp  finish
+al_bad: call alz
+        jmp  bad
+
+; alz: zero the column slot at base r12 (384 bytes), so a failed ALTER leaves nothing behind.
+alz:    li   r16, 0
+        li   r17, 0
+az_lp:  add  r18, r12, r16
+        stx.64 r47, r17, r18
+        addi r16, r16, 8
+        li   r18, 384
+        lt   r19, r16, r18
+        jnz  r19, az_lp
+        ret

@@ -1,0 +1,654 @@
+; ---- transactions: BEGIN, COMMIT, ROLLBACK and the undo ------------------------------------
+; A VM's memory is reset before every line, so a connection's transaction lives in the host beside its context: the
+; undo entries, the rows they saved, the buffered lines (0.9's TxState). At each line the host sets r48 1 inside a
+; transaction (else 0), r49 its handle (-1 until its first change) and r63 its undo entries plus buffered lines. A
+; logged change inside a transaction goes to 4108 LOGLINE as outside one: the host buffers the line (0.9's
+; tx_push_line), r0 1, or 0 at the cap. The rest is 4115 TX, r1 the request:
+;   1 BEGIN                                      -> r0 1 begun, 0 already in one
+;   2 SETHID r2                                  -> the transaction's handle is r2 (0.9's `tx_hid = hid`)
+;   3 UNDO r2 op, r3 hid, r4 tid, r5 row, r6 old, r7 col
+;                                                -> r0 1 pushed, 0 at the cap (0.9's tx_push_undo); a DEL takes the
+;                                                   rows BLOB saved since the last UNDO, and r6 is 1 when it saved a
+;                                                   moved row
+;   4 BLOB r2 0 the row / 1 the moved row, r3 slab, r4 at, r5 bytes -> the bytes saved for the next UNDO
+;   5 ZAP                                        -> the last entry's hid, tid and row become 0 (0.9's INSERT at the
+;                                                   cap leaves that entry)
+;   6 COMMIT                                     -> r0 -1 not in one; else the undo count, the lines logged between
+;                                                   _TXB and _TXC and synced, the transaction ended
+;   7 POP                                        -> r0 1 and r2..r7 the last entry, as UNDO takes them; r0 0 none
+;   8 REST r2 0 / 1, r3 slab, r4 at, r5 bytes    -> the popped entry's next saved bytes put there; r0 0 none left
+;   9 CLEAR                                      -> the transaction ended
+;  10 START                                      -> r0 -1 not in one; else the undo count (ROLLBACK's reply)
+;  11 PEEK r2                                    -> r0 1 and r2..r7 entry r2 (from the first), left there; 0 none
+;  14 HELD r2                                    -> r0 1 when an open transaction has changed the handle r2
+; Undo ops are 0.9's UndoOp: 0 INS, 1 UPD_NUM, 2 UPD_STR, 3 DEL, 4 CREATE_TABLE, 5 ALTER_ADD, 6 INDEX (r5 the
+; new composite's root, r6 the old index's root kept, r7 the string index's column or -1 a composite; a CLOSE of
+; the handle makes r6 0 and a composite's r7 -2).
+
+; txck: 0.9's pre-checks inside a transaction, for the change about to be made on handle r8 that adds r1 undo
+; entries: another handle -> "-ERR tx cross-handle"; past 4,096 -> "-ERR tx full". Its
+; line counts too when r1 > 0 (0.9 counted only the entries, so one short of the cap the change was made and its
+; line lost). r0 1 to go on, or 0 with the reply written. Outside a transaction, r0 1.
+txck:   jz   r48, tc_ok
+        li   r16, -1
+        eq   r17, r49, r16
+        jnz  r17, tc_full
+        eq   r17, r49, r8
+        jnz  r17, tc_full
+        li   r45, 0
+        ldd  r1, s_cross
+        li   r2, 22
+        call out_lit
+        li   r0, 0
+        ret
+tc_full: add r16, r63, r1
+        li   r17, 0
+        lt   r18, r17, r1
+        add  r16, r16, r18
+        li   r17, 4096
+        lt   r18, r17, r16
+        jz   r18, tc_ok
+        li   r45, 0
+        ldd  r1, s_txfull
+        li   r2, 14
+        call out_lit
+        li   r0, 0
+        ret
+tc_ok:  li   r0, 1
+        ret
+
+; txhid: the transaction's handle is r8 now.
+txhid:  li   r1, 2
+        mov  r2, r8
+        host 4115
+        mov  r49, r8
+        ret
+
+; txpre: the pre-check of UPDATE, UPDATES and DELW inside a transaction, then the handle set: 0.9 counts the
+; matching rows first (predicate column base r15, op r53, threshold key r54). The count is only needed when the
+; table's rows (and the line) could pass the cap. r0 1 to go on, or 0 with the reply written.
+txpre:  ld.32 r16, r47, 4
+        add  r17, r63, r16
+        li   r18, 4096
+        li   r1, 0
+        lt   r19, r17, r18
+        jnz  r19, tp_ck
+        call pcount
+        mov  r1, r0
+tp_ck:  call txck
+        jz   r0, tp_e
+        call txhid
+        li   r0, 1
+tp_e:   ret
+
+; pcount: r0 the rows of the table r47 whose predicate column (base r15) matches (op r53, key r54). Uses r0-r6.
+pcount: li   r4, 0
+        li   r5, 0
+        ld.32 r6, r47, 4
+pk_lp:  lt   r16, r5, r6
+        jz   r16, pk_end
+        mov  r1, r15
+        mov  r2, r5
+        call cellr
+        ldx.64 r1, r0, r1
+        call pmatch
+        add  r4, r4, r0
+        addi r5, r5, 1
+        jmp  pk_lp
+pk_end: mov  r0, r4
+        ret
+
+; snap: save row r1 of the table r47 for the next UNDO (BLOB r2: 0 the row, 1 the moved row), 0.9's
+; cuttledb_serialize_row: each column in order, a number or a string as its 8-byte cell, a vector as its floats.
+snap:   save r8, r12
+        mov  r8, r1
+        mov  r9, r2
+        ld.32 r10, r47, 0
+        li   r11, 0
+sn_lp:  lt   r16, r11, r10
+        jz   r16, sn_end
+        mov  r1, r11
+        call colbase
+        mov  r12, r0
+        li   r5, 8
+        addi r16, r12, 68
+        ldx.32 r17, r47, r16
+        li   r16, 3
+        ne   r18, r17, r16
+        jnz  r18, sn_go
+        addi r16, r12, 96
+        ldx.32 r5, r47, r16                ; a vector: its width (0: no cells, nothing saved)
+        jz   r5, sn_nx
+sn_go:  mov  r1, r12
+        mov  r2, r8
+        call cellr
+        mov  r3, r2
+        mov  r4, r1
+        mov  r2, r9
+        li   r1, 4
+        host 4115                          ; BLOB
+sn_nx:  addi r11, r11, 1
+        jmp  sn_lp
+sn_end: ret
+
+; deser: 0.9's cuttledb_deserialize_row_at: row r1 of the table r47 gets the popped entry's saved row (r2: 0 the
+; row, 1 the moved row), its cells made first if they are not there (the caller has taken the slabs). When r3 is 1
+; the row is replacing one, so each number leaves the running sum first. Each number then joins the sum, the value
+; the first operand (0.9's undo sites, seen in its snapshots). A string column's index loses the
+; row under its key now when replacing, and gets it under the restored key.
+deser:  save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        ld.32 r11, r47, 0
+        li   r12, 0
+ds_lp:  lt   r16, r12, r11
+        jz   r16, ds_end
+        mov  r1, r12
+        call colbase
+        mov  r13, r0
+        addi r16, r13, 68
+        ldx.32 r14, r47, r16
+        li   r16, 2
+        eq   r17, r14, r16
+        jnz  r17, ds_str
+        li   r16, 3
+        eq   r17, r14, r16
+        jnz  r17, ds_vec
+        mov  r1, r13                       ; a number
+        mov  r2, r8
+        call cellw
+        mov  r14, r0
+        mov  r15, r1
+        mov  r7, r2
+        jz   r10, ds_put
+        ldx.64 r2, r14, r15                ; replacing: sum -= cell
+        addi r6, r13, 88
+        ldx.64 r1, r47, r6
+        call xsub
+        stx.64 r47, r0, r6
+ds_put: li   r1, 8
+        mov  r2, r9
+        mov  r3, r7
+        mov  r4, r15
+        li   r5, 8
+        host 4115                          ; REST
+        ldx.64 r1, r14, r15                ; sum += v, v first
+        addi r6, r13, 88
+        ldx.64 r2, r47, r6
+        call bn_rxa
+        stx.64 r47, r0, r6
+        jmp  ds_nx
+ds_str: addi r16, r13, 368                 ; the column's string index (composites: never, 0.9.0's)
+        ldx.32 r14, r47, r16
+        jz   r10, ds_s1
+        jz   r14, ds_s1
+        mov  r1, r13                       ; replacing: the slot's key now loses the row
+        mov  r2, r8
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r14
+        mov  r3, r8
+        call srem
+ds_s1:  mov  r1, r13
+        mov  r2, r8
+        call cellw
+        mov  r3, r2
+        mov  r4, r1
+        li   r1, 8
+        mov  r2, r9
+        li   r5, 8
+        host 4115                          ; REST
+        jz   r14, ds_nx
+        mov  r1, r13                       ; the restored key gets the row, at the end of its list
+        mov  r2, r8
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r14
+        mov  r3, r8
+        call sadd
+        jmp  ds_nx
+ds_vec: addi r16, r13, 96
+        ldx.32 r15, r47, r16
+        jz   r15, ds_nx
+        mov  r1, r13
+        mov  r2, r8
+        call cellw
+        mov  r3, r2
+        mov  r4, r1
+        li   r1, 8
+        mov  r2, r9
+        mov  r5, r15
+        host 4115                          ; REST
+ds_nx:  addi r12, r12, 1
+        jmp  ds_lp
+ds_end: ret
+
+; ---- BEGIN ------------------------------------------------------------------------------------------------------
+v_begin: li  r16, 5
+        ne   r17, r41, r16
+        jnz  r17, bad
+        ldd  r1, s_begin
+        li   r2, 5
+        call lmatch
+        jz   r0, bad
+        li   r1, 1
+        host 4115                          ; BEGIN
+        jz   r0, vb_in
+        ldd  r1, s_ok
+        li   r2, 5
+        call out_lit
+        jmp  finish
+vb_in:  ldd  r1, s_already
+        li   r2, 20
+        call out_lit
+        jmp  finish
+
+; ---- COMMIT -----------------------------------------------------------------------------------------------------
+v_commit: li r16, 6
+        ne   r17, r41, r16
+        jnz  r17, bad
+        ldd  r1, s_commit
+        li   r2, 6
+        call lmatch
+        jz   r0, bad
+        li   r1, 13
+        host 4115                          ; START of a COMMIT: the undo count, 0 when no entry keeps an index, or -1
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, v_notx
+        mov  r8, r0
+        li   r9, 0
+cm_lp:  lt   r16, r9, r8                   ; the old indexes kept for a ROLLBACK freed (0.9.0's
+        jz   r16, cm_go                    ; tx_commit_free_old_indexes)
+        li   r1, 11
+        mov  r2, r9
+        host 4115                          ; PEEK
+        addi r9, r9, 1
+        li   r16, 6
+        ne   r17, r2, r16
+        jnz  r17, cm_lp
+        jz   r6, cm_lp
+        mov  r10, r6
+        mov  r11, r5
+        mov  r12, r7
+        mov  r1, r3
+        li   r2, 1
+        call handle
+        jz   r0, cm_lp
+        mov  r1, r10
+        li   r16, 0
+        lt   r17, r12, r16
+        jnz  r17, cm_ix
+        li   r16, 1
+        eq   r17, r11, r16
+        jnz  r17, cm_hn
+        li   r16, 2
+        eq   r17, r11, r16
+        jz   r17, cm_ix
+        call bdestroy                      ; a BM25 index (a column, row 2)
+        jmp  cm_lp
+cm_hn:  call hdestroy                      ; an HNSW index (a column, row 1)
+        jmp  cm_lp
+cm_ix:  call ixfree
+        jmp  cm_lp
+cm_go:  li   r1, 6
+        host 4115                          ; COMMIT
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, v_notx
+        mov  r1, r0
+        call sqokt                         ; ok_int, or SQL's answer
+        jmp  finish
+v_notx: ldd  r1, s_notintx
+        li   r2, 16
+        call out_lit
+        jmp  finish
+
+; ---- ROLLBACK ---------------------------------------------------------------------------------------------------
+; 0.9's undo log, last entry first, each entry as tx_apply_undo applies it; then "+OK <undo count>". An entry whose
+; handle or table is gone does nothing. Registers: r8 the count, r52 op, r53 hid, r54 tid, r55 row, r56 old (DEL: a
+; moved row was saved), r57 col, r9 last, r10 columns, r11 a column, r12 its base, r13 slabs needed.
+v_rollback: li r16, 8
+        ne   r17, r41, r16
+        jnz  r17, bad
+        ldd  r1, s_rollback
+        li   r2, 8
+        call lmatch
+        jz   r0, bad
+        li   r1, 10
+        host 4115                          ; START
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, v_notx
+        mov  r8, r0
+rb_lp:  li   r1, 7
+        host 4115                          ; POP
+        jz   r0, rb_end
+        mov  r52, r2
+        mov  r53, r3
+        mov  r54, r4
+        mov  r55, r5
+        mov  r56, r6
+        mov  r57, r7
+        li   r16, 4
+        eq   r17, r52, r16
+        jnz  r17, rb_cr
+        mov  r1, r53
+        mov  r2, r54
+        li   r3, 1
+        call sqrbt                         ; table; and SQL's greatest number is not known (sqlupd.tasm)
+        jz   r0, rb_lp
+        jz   r52, rb_ins
+        li   r16, 7
+        eq   r17, r52, r16
+        jnz  r17, rb_inn
+        li   r16, 3
+        eq   r17, r52, r16
+        jnz  r17, rb_del
+        li   r16, 5
+        eq   r17, r52, r16
+        jnz  r17, rb_alt
+        li   r16, 6
+        eq   r17, r52, r16
+        jnz  r17, rb_ix
+        li   r16, 0                        ; UPD_NUM, UPD_STR: the column and the row in range
+        lt   r17, r57, r16
+        jnz  r17, rb_lp
+        ld.32 r16, r47, 0
+        lt   r17, r57, r16
+        jz   r17, rb_lp
+        li   r16, 0
+        lt   r17, r55, r16
+        jnz  r17, rb_lp
+        ld.32 r16, r47, 4
+        lt   r17, r55, r16
+        jz   r17, rb_lp
+        mov  r1, r57
+        call colbase
+        mov  r12, r0
+        addi r16, r12, 68
+        ldx.32 r14, r47, r16
+        li   r16, 2
+        eq   r17, r14, r16
+        li   r16, 1
+        eq   r18, r52, r16
+        jnz  r18, rb_num
+        jz   r17, rb_lp                    ; UPD_STR: a string column only, its indexes kept (0.9.0's
+        li   r1, 1                         ; cuttledb_set_str_cell_h); skipped when the handle is full
+        mov  r2, r57
+        call ixens
+        jz   r0, rb_lp
+        mov  r1, r55
+        mov  r2, r57
+        mov  r3, r56
+        call rbsset                        ; ixsset, and the feed: U (sqlsav.tasm)
+        jmp  rb_lp
+rb_num: jnz  r17, rb_lp                    ; UPD_NUM: not a string, not a vector
+        li   r16, 3
+        eq   r17, r14, r16
+        jnz  r17, rb_lp
+        mov  r1, r12
+        mov  r2, r55
+        call cellr
+        ldx.64 r16, r0, r1
+        ldc  r17, 28800                    ; With composites, cxset re-keys the row
+        ldx.32 r17, r47, r17
+        jnz  r17, rb_nk
+        stx.64 r0, r56, r1                 ; sum -= cell; cell = old; sum += old, old first
+rb_ns:  addi r15, r12, 88
+        ldx.64 r1, r47, r15
+        mov  r2, r16
+        call xsub
+        mov  r2, r0
+        mov  r1, r56
+        call rbbxa                         ; bn_bxa, and the feed: U (sqlsav.tasm)
+        stx.64 r47, r0, r15
+        jmp  rb_lp
+rb_nk:  mov  r13, r16                      ; the cell now; the slabs the re-key needs, or (the handle full) the
+        li   r1, 1                         ; number back without it
+        mov  r2, r57
+        call ixens
+        jz   r0, rb_nw
+        mov  r5, r55
+        mov  r10, r57
+        mov  r14, r56
+        call cxset
+        mov  r16, r13
+        jmp  rb_ns
+rb_nw:  mov  r1, r12
+        mov  r2, r55
+        call cellr
+        stx.64 r0, r56, r1
+        mov  r16, r13
+        jmp  rb_ns
+rb_ins: li   r16, 0                        ; INS: 0.9's cuttledb_delete_row
+        lt   r17, r55, r16
+        jnz  r17, rb_lp
+        ld.32 r16, r47, 4
+        lt   r17, r55, r16
+        jz   r17, rb_lp
+        li   r1, 1                         ; the indexes' fix-ups; skipped when the handle is full
+        li   r2, -1
+        call ixens
+        jz   r0, rb_lp
+        mov  r1, r55
+        call delrow
+        jmp  rb_lp
+rb_inn: add  r8, r8, r56                   ; INSERTS: a run of r56 rows from r55, the last first, each
+        addi r8, r8, -1                    ; as rb_ins takes one; the reply counts the rows, as their INSERTs' entries
+        add  r55, r55, r56
+rb_in1: jz   r56, rb_lp
+        addi r55, r55, -1
+        addi r56, r56, -1
+        li   r16, 0
+        lt   r17, r55, r16
+        jnz  r17, rb_in1
+        ld.32 r16, r47, 4
+        lt   r17, r55, r16
+        jz   r17, rb_in1
+        li   r1, 1
+        li   r2, -1
+        call ixens
+        jz   r0, rb_in1
+        mov  r1, r55
+        call delrow
+        jmp  rb_in1
+rb_alt: li   r16, 0                        ; ALTER_ADD: the column zeroed; the count back if it was the last
+        lt   r17, r57, r16
+        jnz  r17, rb_lp
+        ld.32 r10, r47, 0
+        lt   r17, r57, r10
+        jz   r17, rb_lp
+        call cxn                           ; the composites over it (another connection's) freed too
+        mov  r9, r0
+        li   r11, 0
+rb_axl: lt   r16, r11, r9
+        jz   r16, rb_axo
+        mov  r1, r11
+        call cxat
+        mov  r1, r0
+        mov  r2, r57
+        call cover
+        jz   r0, rb_axn
+        mov  r1, r11
+        call cxdel                         ; the last takes its place, looked at next
+        mov  r1, r0
+        call ixfree
+        addi r9, r9, -1
+        jmp  rb_axl
+rb_axn: addi r11, r11, 1
+        jmp  rb_axl
+rb_axo: mov  r1, r57
+        call colbase
+        mov  r12, r0
+        addi r16, r0, 372                  ; its HNSW index destroyed
+        ldx.32 r1, r47, r16
+        jz   r1, rb_ah
+        call hdestroy
+rb_ah:  addi r16, r12, 376                 ; its BM25 index destroyed
+        ldx.32 r1, r47, r16
+        jz   r1, rb_ab
+        call bdestroy
+rb_ab:  addi r16, r12, 368                 ; its string index freed (0.9.0's stridx_free)
+        ldx.32 r1, r47, r16
+        jz   r1, rb_az
+        call ixfree
+rb_az:  call alz
+        addi r16, r10, -1
+        ne   r17, r57, r16
+        jnz  r17, rb_lp
+        st.32 r47, r16, 0
+        jmp  rb_lp
+rb_cr:  mov  r1, r53                       ; CREATE_TABLE: the table's place emptied; the count back if it was the last
+        li   r2, 1
+        call sqrbc                         ; sqlalt.tasm: it leaves as DROP TABLE's does, and r0 is 0
+        jz   r0, rb_lp
+        li   r16, 0
+        lt   r17, r54, r16
+        jnz  r17, rb_lp
+        ld.32 r10, r46, 8
+        lt   r17, r54, r10
+        jz   r17, rb_lp
+        li   r16, 2
+        shl  r16, r54, r16
+        addi r16, r16, 64
+        li   r17, 0
+        stx.32 r46, r17, r16
+        addi r16, r10, -1
+        ne   r17, r54, r16
+        jnz  r17, rb_lp
+        st.32 r46, r16, 8
+        jmp  rb_lp
+rb_del: ld.32 r9, r47, 4                   ; DEL: the moved row back at `last`, then the row at its place
+        lt   r17, r9, r55
+        jnz  r17, rb_lp                    ; past the end (0.9 writes out of bounds): skipped
+        li   r16, 0
+        lt   r17, r55, r16
+        jnz  r17, rb_lp
+        ld.32 r10, r47, 0                  ; the slabs row `last` needs, in every column
+        li   r11, 0
+        li   r13, 0
+rd_nd:  lt   r16, r11, r10
+        jz   r16, rd_tk
+        mov  r1, r11
+        call colbase
+        mov  r1, r0
+        mov  r2, r9
+        call chunks
+        add  r13, r13, r0
+        addi r11, r11, 1
+        jmp  rd_nd
+rd_tk:  li   r1, 2                         ; and what the string indexes need for the two rows
+        li   r2, -1
+        call ixneed
+        add  r13, r13, r0
+        mov  r1, r13
+        call take
+        jz   r0, rb_lp                     ; the handle is full (0.9 cannot fail here): skipped
+        jz   r56, rd_one
+        mov  r1, r9
+        li   r2, 1
+        li   r3, 0
+        call deser
+        mov  r1, r55
+        li   r2, 0
+        li   r3, 1
+        call deser
+        jmp  rd_up
+rd_one: mov  r1, r55
+        li   r2, 0
+        li   r3, 0
+        call deser
+rd_up:  ld.32 r16, r47, 4                  ; rows + 1, and next_id with them: 0.9 left
+        addi r16, r16, 1                   ; next_id behind, so the next INSERT replied a stale id
+        st.32 r47, r16, 4
+        st.32 r47, r16, 8
+        mov  r1, r55
+        mov  r2, r9
+        mov  r3, r56
+        call squdel                        ; ixudel, and the indexes dropped (sqlnear.tasm)
+        mov  r1, r55
+        li   r2, 1
+        call logev                         ; the feed: I, the row back
+        jmp  rb_lp
+; rb_ix: INDEX. A composite (col -1): the new one, if still in the list, freed and out of it (the last
+; taking its place), then the old one, if any, back at the end when there is room. A string index (col >= 0, in
+; range): the column's index now freed, the old one (or none) back. Col -2: the handle was closed since (the host).
+rb_ix:  li   r16, -1
+        eq   r17, r57, r16
+        jnz  r17, rb_ixc
+        li   r16, 0
+        lt   r17, r57, r16
+        jnz  r17, rb_lp
+        ld.32 r16, r47, 0
+        lt   r17, r57, r16
+        jz   r17, rb_lp
+        mov  r1, r57
+        call colbase
+        li   r16, 1
+        eq   r17, r55, r16
+        jnz  r17, rb_ixh
+        li   r16, 2
+        eq   r17, r55, r16
+        jnz  r17, rb_ixb
+        addi r9, r0, 368
+        ldx.32 r1, r47, r9
+        jz   r1, rb_ixs
+        call ixfree
+rb_ixs: stx.32 r47, r56, r9
+        jmp  rb_lp
+rb_ixh: addi r9, r0, 372                  ; HNSW (row 1): the column's now destroyed, the old one back
+        ldx.32 r1, r47, r9
+        jz   r1, rb_ixs
+        call hdestroy
+        jmp  rb_ixs
+rb_ixb: addi r9, r0, 376                  ; BM25 (row 2), the same
+        ldx.32 r1, r47, r9
+        jz   r1, rb_ixs
+        call bdestroy
+        jmp  rb_ixs
+rb_ixc: call cxn
+        mov  r10, r0
+        li   r11, 0
+rb_xl:  lt   r16, r11, r10
+        jz   r16, rb_xo
+        mov  r1, r11
+        call cxat
+        eq   r17, r0, r55
+        jnz  r17, rb_xf
+        addi r11, r11, 1
+        jmp  rb_xl
+rb_xf:  mov  r1, r11
+        call cxdel
+        mov  r1, r0
+        call ixfree
+rb_xo:  jz   r56, rb_lp
+        call cxn
+        li   r16, 8
+        lt   r17, r0, r16
+        jz   r17, rb_lp
+        mov  r1, r56
+        call cxput
+        jmp  rb_lp
+rb_end: li   r1, 9
+        host 4115                          ; CLEAR
+        li   r45, 0                        ; (a full handle's reply, if one was written, is dropped)
+        mov  r1, r8
+        call sqokt                         ; ok_int, or SQL's answer
+        jmp  finish
+
+.data s_begin
+.ascii "BEGIN"
+.data s_commit
+.ascii "COMMIT"
+.data s_rollback
+.ascii "ROLLBACK"
+.data s_already
+.ascii "-ERR already in tx\r\n"
+.data s_notintx
+.ascii "-ERR not in tx\r\n"
+.data s_cross
+.ascii "-ERR tx cross-handle\r\n"
+.data s_txfull
+.ascii "-ERR tx full\r\n"

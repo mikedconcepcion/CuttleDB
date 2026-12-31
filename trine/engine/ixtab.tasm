@@ -1,0 +1,693 @@
+; ---- indexes, the table's side: composites, keys, the verbs' fix-ups, builds ------------
+; The layouts are index.tasm's.
+
+; cover: r0 1 if the composite whose root is slab r1 has column r2 among its columns. Uses r16-r21.
+cover:  li   r16, 16
+        shl  r17, r1, r16
+        add  r17, r17, r50
+        ld.32 r18, r17, 20
+        li   r19, 0
+qv_lp:  lt   r16, r19, r18
+        jz   r16, qv_no
+        addi r20, r19, 24
+        ldx.8 r21, r17, r20
+        and  r21, r21, r38
+        eq   r16, r21, r2
+        jnz  r16, qv_yes
+        addi r19, r19, 1
+        jmp  qv_lp
+qv_yes: li   r0, 1
+        ret
+qv_no:  li   r0, 0
+        ret
+
+; cxn: r0 the table r47's composites. cxat: r0 the root of its composite r1. Uses r16, r17.
+cxn:    ldc  r16, 28800
+        ldx.32 r0, r47, r16
+        ret
+cxat:   li   r16, 2
+        shl  r16, r1, r16
+        ldc  r17, 28804
+        add  r16, r16, r17
+        ldx.32 r0, r47, r16
+        ret
+
+; cxput: root slab r1 at the end of the table r47's composites (there is room). Uses r16-r18.
+cxput:  ldc  r16, 28800
+        ldx.32 r17, r47, r16
+        li   r18, 2
+        shl  r18, r17, r18
+        addi r18, r18, 4
+        add  r18, r18, r16
+        stx.32 r47, r1, r18
+        addi r17, r17, 1
+        stx.32 r47, r17, r16
+        ret
+
+; cxdel: the table r47's composite r1 leaves the list, the last taking its place (0.9.0's); r0 its root. Uses r16-r21.
+cxdel:  ldc  r16, 28800
+        ldx.32 r17, r47, r16
+        addi r17, r17, -1
+        stx.32 r47, r17, r16
+        li   r18, 2
+        shl  r19, r1, r18
+        addi r19, r19, 4
+        add  r19, r19, r16
+        ldx.32 r0, r47, r19
+        shl  r20, r17, r18
+        addi r20, r20, 4
+        add  r20, r20, r16
+        ldx.32 r21, r47, r20
+        stx.32 r47, r21, r19
+        li   r21, 0
+        stx.32 r47, r21, r20
+        ret
+
+; cxmatch: r0 the place of the table r47's composite over the r3 columns listed (u8) at object r1 from r2, in that
+; order (0.9.0's cidx_match), or -1.
+cxmatch: save r8, r12
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        call cxn
+        mov  r11, r0
+        li   r12, 0
+qy_lp:  lt   r16, r12, r11
+        jz   r16, qy_no
+        mov  r1, r12
+        call cxat
+        mov  r1, r0
+        call slab
+        ld.32 r16, r0, 20
+        ne   r17, r16, r10
+        jnz  r17, qy_nx
+        mov  r1, r0
+        li   r2, 24
+        mov  r3, r8
+        mov  r4, r9
+        mov  r5, r10
+        call bcmp
+        jnz  r0, qy_yes
+qy_nx:  addi r12, r12, 1
+        jmp  qy_lp
+qy_yes: mov  r0, r12
+        ret
+qy_no:  li   r0, -1
+        ret
+
+; kbuf: r0 the line's key buffer (2,048 bytes: a row's key from 0, a query's from 1,024), made at its first use.
+kbuf:   ld.64 r0, r51, 72
+        jnz  r0, qb_e
+        li   r16, 2048
+        alloc.arena r0, r16
+        st.64 r51, r0, 72
+qb_e:   ret
+
+; cnum: the canonical text of the double r1 into r51, r0 its length: %lld when d == (double)(int64_t)d, else %.17g
+; (the host's FMT17), as 0.9.0's cidx_cell_str.
+cnum:   save r8, r8
+        mov  r8, r1
+        call cast
+        i2f  r16, r0
+        feq  r17, r16, r8
+        jz   r17, qu_g
+        mov  r1, r0
+        call dec
+        ret
+qu_g:   mov  r1, r8
+        mov  r2, r51
+        call n_fmt17                       ; "%.17g" (fmt.tasm; was 4116 FMT17)
+        ret
+
+; ckey: 0.9.0's cidx_row_key (cap 1,024): row r4's key over the r3 columns listed (u8) at object r1 from r2, into the
+; key buffer from r5: each column's canonical text (a string's bytes, at most 1,023; a number by cnum) joined by
+; 0x1f. r0 its length, or -1 when it does not fit.
+ckey:   save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        mov  r12, r5
+        call kbuf
+        mov  r13, r0
+        li   r14, 0                        ; the length
+        li   r15, 0                        ; the column
+qk_lp:  lt   r16, r15, r10
+        jz   r16, qk_end
+        jz   r15, qk_c
+        li   r16, 1023
+        le   r17, r16, r14
+        jnz  r17, qk_no
+        add  r16, r12, r14
+        li   r17, 31
+        stx.8 r13, r17, r16
+        addi r14, r14, 1
+qk_c:   add  r16, r9, r15
+        ldx.8 r1, r8, r16
+        and  r1, r1, r38
+        call colbase
+        mov  r27, r0
+        addi r16, r0, 68
+        ldx.32 r28, r47, r16
+        and  r28, r28, r38
+        mov  r1, r27
+        mov  r2, r11
+        call cellr
+        ldx.64 r29, r0, r1
+        li   r16, 2
+        ne   r17, r28, r16
+        jnz  r17, qk_num
+        mov  r1, r29                       ; a string: its bytes, at most 1,023
+        call cbytes
+        li   r16, 1023
+        le   r17, r2, r16
+        jnz  r17, qk_sl
+        mov  r2, r16
+qk_sl:  mov  r30, r2
+        mov  r22, r0
+        mov  r23, r1
+        jmp  qk_put
+qk_num: mov  r1, r29
+        call cnum
+        mov  r30, r0
+        mov  r22, r51
+        li   r23, 0
+qk_put: add  r16, r14, r30
+        li   r17, 1024
+        le   r18, r17, r16
+        jnz  r18, qk_no
+        mov  r20, r13
+        add  r21, r12, r14
+        copy r20, r22, r30
+        add  r14, r14, r30
+        addi r15, r15, 1
+        jmp  qk_lp
+qk_end: mov  r0, r14
+        ret
+qk_no:  li   r0, -1
+        ret
+
+; sadd, srem: the string index whose root is slab r1 adds (removes) row r3 under the string of cell r2.
+sadd:   li   r24, 1
+        jmp  qs_go
+srem:   li   r24, 0
+qs_go:  mov  r5, r3
+        mov  r6, r2
+        li   r16, 16
+        shl  r25, r1, r16
+        add  r25, r25, r50
+        mov  r1, r2
+        call cbytes
+        mov  r4, r2
+        mov  r3, r1
+        mov  r2, r0
+        mov  r1, r25
+        jz   r24, ixrem
+        jmp  ixadd
+
+; cadd, crem: the composite whose root is slab r1 adds (removes) row r3 under the key of row r2's cells, when the
+; key fits (0.9.0's cidx_row_key >= 0).
+cadd:   li   r24, 1
+        jmp  qc_go
+crem:   li   r24, 0
+qc_go:  save r8, r11
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r24
+        call slab
+        mov  r8, r0                        ; the root's object
+        mov  r1, r0
+        li   r2, 24
+        ld.32 r3, r8, 20
+        mov  r4, r9
+        li   r5, 0
+        call ckey
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, qc_e
+        mov  r4, r0
+        call kbuf
+        mov  r2, r0
+        li   r3, 0
+        mov  r1, r8
+        mov  r5, r10
+        li   r6, -1
+        jz   r11, qc_r
+        call ixadd
+        ret
+qc_r:   call ixrem
+qc_e:   ret
+
+; ixneed: r0 the slabs at most that r1 rows added to the indexes of the table r47 need: each string index (r2 -1)
+; or column r2's, and each composite (r2 -1) or those over column r2, with the string heap for their new keys.
+ixneed: save r8, r13
+        mov  r8, r1
+        mov  r9, r2
+        li   r10, 0
+        ld.32 r11, r47, 0
+        li   r12, 0
+qe_c:   lt   r16, r12, r11
+        jz   r16, qe_x
+        li   r16, -1
+        eq   r17, r9, r16
+        eq   r18, r9, r12
+        or   r17, r17, r18
+        jz   r17, qe_cn
+        mov  r1, r12
+        call colbase
+        addi r16, r0, 368
+        ldx.32 r2, r47, r16
+        jz   r2, qe_cn
+        mov  r1, r8
+        call ixroom
+        add  r10, r10, r0
+qe_cn:  addi r12, r12, 1
+        jmp  qe_c
+qe_x:   call cxn
+        mov  r11, r0
+        li   r12, 0
+qe_xl:  lt   r16, r12, r11
+        jz   r16, qe_end
+        mov  r1, r12
+        call cxat
+        mov  r13, r0
+        li   r16, -1
+        eq   r17, r9, r16
+        jnz  r17, qe_xy
+        mov  r1, r13
+        mov  r2, r9
+        call cover
+        jz   r0, qe_xn
+qe_xy:  mov  r1, r8
+        mov  r2, r13
+        call ixroom
+        add  r10, r10, r0
+        li   r16, 10
+        shl  r17, r8, r16                  ; the keys in the heap: 1,024 bytes each at most
+        ldc  r16, 65528
+        div  r17, r17, r16
+        addi r17, r17, 2
+        add  r10, r10, r17
+qe_xn:  addi r12, r12, 1
+        jmp  qe_xl
+qe_end: mov  r0, r10
+        ret
+
+; ixtake: take what ixneed says for r1 rows and column r2, with take's reply when refused; r0 1 to go on.
+ixtake: call ixneed
+        jz   r0, qt_ok
+        mov  r1, r0
+        jmp  take
+qt_ok:  li   r0, 1
+        ret
+
+; ixens: ixtake without a reply (ROLLBACK's undo, which 0.9.0 cannot refuse, skips what does not fit).
+ixens:  call ixneed
+        jz   r0, qt_ok
+        mov  r1, r0
+        host 4100                          ; ENSURE
+        ret
+
+; ixdrow: 0.9.0's fix-ups of deleting row r1 of the table r47 (r2 its last), before the cells move: each column's
+; string index in column order, then the composites in list order: rem(key(d), d), and when d < last
+; rem(key(last), last) and add(key(last), d).
+ixdrow: save r8, r13
+        mov  r8, r1
+        mov  r9, r2
+        ld.32 r10, r47, 0
+        li   r11, 0
+jd_c:   lt   r16, r11, r10
+        jz   r16, jd_x
+        mov  r1, r11
+        call colbase
+        mov  r12, r0
+        addi r16, r0, 368
+        ldx.32 r13, r47, r16
+        jz   r13, jd_cn
+        mov  r1, r12
+        mov  r2, r8
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r13
+        mov  r3, r8
+        call srem
+        lt   r16, r8, r9
+        jz   r16, jd_cn
+        mov  r1, r12
+        mov  r2, r9
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r13
+        mov  r3, r9
+        call srem
+        mov  r1, r12
+        mov  r2, r9
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r13
+        mov  r3, r8
+        call sadd
+jd_cn:  addi r11, r11, 1
+        jmp  jd_c
+jd_x:   li   r11, 0
+jd_xl:  call cxn
+        lt   r16, r11, r0
+        jz   r16, jd_end
+        mov  r1, r11
+        call cxat
+        mov  r13, r0
+        mov  r1, r0
+        mov  r2, r8
+        mov  r3, r8
+        call crem
+        lt   r16, r8, r9
+        jz   r16, jd_xn
+        mov  r1, r13
+        mov  r2, r9
+        mov  r3, r9
+        call crem
+        mov  r1, r13
+        mov  r2, r9
+        mov  r3, r8
+        call cadd
+jd_xn:  addi r11, r11, 1
+        jmp  jd_xl
+jd_end: ret
+
+; ixsset: 0.9.0's cuttledb_set_str_cell_h: row r1 of the string column r2 of the table r47 becomes cell r3: the
+; composites over the column lose the row (old key), the column's string index loses it, the cell changes, the
+; string index adds it, the composites add it (new key), even when the string is the same. r0 the old cell.
+ixsset: save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r1, r9
+        call colbase
+        mov  r11, r0
+        li   r12, 0
+js_r:   call cxn
+        lt   r16, r12, r0
+        jz   r16, js_s
+        mov  r1, r12
+        call cxat
+        mov  r13, r0
+        mov  r1, r0
+        mov  r2, r9
+        call cover
+        jz   r0, js_rn
+        mov  r1, r13
+        mov  r2, r8
+        mov  r3, r8
+        call crem
+js_rn:  addi r12, r12, 1
+        jmp  js_r
+js_s:   mov  r1, r11
+        mov  r2, r8
+        call cellr
+        ldx.64 r14, r0, r1                 ; the old cell
+        addi r16, r11, 368
+        ldx.32 r15, r47, r16
+        jz   r15, js_w
+        mov  r1, r15
+        mov  r2, r14
+        mov  r3, r8
+        call srem
+js_w:   mov  r1, r11
+        mov  r2, r8
+        call cellr
+        stx.64 r0, r10, r1
+        jz   r15, js_a
+        mov  r1, r15
+        mov  r2, r10
+        mov  r3, r8
+        call sadd
+js_a:   li   r12, 0
+js_al:  call cxn
+        lt   r16, r12, r0
+        jz   r16, js_end
+        mov  r1, r12
+        call cxat
+        mov  r13, r0
+        mov  r1, r0
+        mov  r2, r9
+        call cover
+        jz   r0, js_an
+        mov  r1, r13
+        mov  r2, r8
+        mov  r3, r8
+        call cadd
+js_an:  addi r12, r12, 1
+        jmp  js_al
+js_end: addi r16, r11, 376                 ; the column's BM25 index dropped, rebuilt lazily (0.9.0's)
+        ldx.32 r1, r47, r16
+        jz   r1, js_e2
+        li   r17, 0
+        stx.32 r47, r17, r16
+        call bdestroy
+js_e2:  mov  r0, r14
+        ret
+
+; cxins: INSERT outside a transaction: each composite of the table r47, in list order, adds the new row r1.
+cxins:  save r8, r9
+        mov  r8, r1
+        li   r9, 0
+jx_lp:  call cxn
+        lt   r16, r9, r0
+        jz   r16, jx_end
+        mov  r1, r9
+        call cxat
+        mov  r1, r0
+        mov  r2, r8
+        mov  r3, r8
+        call cadd
+        addi r9, r9, 1
+        jmp  jx_lp
+jx_end: ret
+
+; cxdrop: for a test, 0.9.0's INSERT inside a transaction: every composite of the table r47 freed, for good
+; (cidx_free_all; the engine keeps them).
+cxdrop: save r8, r9
+        li   r9, 0
+jy_lp:  call cxn
+        lt   r16, r9, r0
+        jz   r16, jy_end
+        mov  r1, r9
+        call cxat
+        mov  r1, r0
+        call ixfree
+        addi r9, r9, 1
+        jmp  jy_lp
+jy_end: ldc  r16, 28800
+        li   r17, 0
+        stx.32 r47, r17, r16
+        ret
+
+; sbuild: r0 the root slab of a new string index of column r1 of the table r47, every row added in order; or 0 with
+; "-ERR handle full" written and nothing changed. The slabs are taken 4,096 rows at a time.
+sbuild: save r8, r15
+        mov  r8, r1
+        call colbase
+        mov  r9, r0
+        ld.32 r10, r47, 4
+        li   r1, 2
+        call take
+        jz   r0, jb_e
+        li   r1, 1
+        call ixnew
+        mov  r11, r0
+        li   r12, 0
+        li   r15, 0                        ; the rows walked a chunk at a time: r13 the chunk, r14 the cell's byte,
+jb_lp:  lt   r16, r12, r10                 ; r15 the chunk's last row, past
+        jz   r16, jb_ok
+        ldc  r16, 4095
+        and  r17, r12, r16
+        jnz  r17, jb_add
+        sub  r1, r10, r12
+        ldc  r16, 4096
+        lt   r17, r16, r1
+        jz   r17, jb_n
+        mov  r1, r16
+jb_n:   mov  r2, r11
+        call ixroom
+        mov  r1, r0
+        call take
+        jz   r0, jb_no
+jb_add: lt   r16, r12, r15
+        jnz  r16, jb_c
+        mov  r1, r9                        ; the next chunk
+        mov  r2, r12
+        call cellr
+        mov  r13, r0
+        mov  r14, r1
+        addi r16, r9, 100
+        ldx.32 r15, r47, r16               ; cells a chunk
+        add  r15, r15, r12
+        li   r16, 3
+        shr  r17, r1, r16
+        sub  r15, r15, r17
+jb_c:   ldx.64 r2, r13, r14
+        addi r14, r14, 8
+        mov  r1, r11
+        mov  r3, r12
+        call sadd
+        addi r12, r12, 1
+        jmp  jb_lp
+jb_ok:  mov  r0, r11
+        ret
+jb_no:  mov  r1, r11
+        call ixfree
+jb_e:   li   r0, 0
+        ret
+
+; cbuild: r0 the root slab of a new composite over the r3 columns listed (u8) at object r1 from r2, every row added
+; in order (a row whose key does not fit is left out); or 0 with "-ERR handle full" written and nothing changed.
+cbuild: save r8, r13
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        li   r1, 2
+        call take
+        jz   r0, jk_e
+        li   r1, 2
+        call ixnew
+        mov  r11, r0
+        mov  r1, r0
+        call slab
+        st.32 r0, r10, 20
+        mov  r20, r0
+        li   r21, 24
+        mov  r22, r8
+        mov  r23, r9
+        copy r20, r22, r10
+        li   r12, 0
+jk_lp:  ld.32 r16, r47, 4
+        lt   r17, r12, r16
+        jz   r17, jk_ok
+        ldc  r16, 4095
+        and  r17, r12, r16
+        jnz  r17, jk_add
+        ld.32 r1, r47, 4
+        sub  r1, r1, r12
+        ldc  r16, 4096
+        lt   r17, r16, r1
+        jz   r17, jk_n
+        mov  r1, r16
+jk_n:   mov  r13, r1
+        mov  r2, r11
+        call ixroom
+        li   r16, 10
+        shl  r17, r13, r16
+        ldc  r16, 65528
+        div  r17, r17, r16
+        add  r1, r0, r17
+        addi r1, r1, 2
+        call take
+        jz   r0, jk_no
+jk_add: mov  r1, r11
+        mov  r2, r12
+        mov  r3, r12
+        call cadd
+        addi r12, r12, 1
+        jmp  jk_lp
+jk_ok:  mov  r0, r11
+        ret
+jk_no:  mov  r1, r11
+        call ixfree
+jk_e:   li   r0, 0
+        ret
+
+; cxbuild: 0.9.0's cidx_build outside a transaction for the r3 columns listed (u8) at object r1 from r2 (checked):
+; the same list rebuilt (the old one out, the last taking its place, the new one at the end), else a 9th refused.
+; r0 1 built, 0 refused (the list is full), -1 the handle full ("-ERR handle full" written, nothing changed).
+cxbuild: save r8, r12
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        call cxmatch
+        mov  r11, r0
+        li   r16, 0
+        lt   r17, r11, r16
+        jz   r17, jw_go
+        call cxn
+        li   r16, 8
+        lt   r17, r0, r16
+        li   r0, 0
+        jz   r17, jw_e
+jw_go:  mov  r1, r8
+        mov  r2, r9
+        mov  r3, r10
+        call cbuild
+        jz   r0, jw_full
+        mov  r12, r0
+        li   r16, 0
+        lt   r17, r11, r16
+        jnz  r17, jw_ap
+        mov  r1, r11
+        call cxdel
+        mov  r1, r0
+        call ixfree
+jw_ap:  mov  r1, r12
+        call cxput
+        li   r0, 1
+jw_e:   ret
+jw_full: li  r0, -1
+        ret
+
+; ixudel: a rolled-back DELETE of row r1 (r2 the row that moved back, r3 1 if one did) puts the composites back
+; as deser puts the string index back (0.9.0 left them as the DELETE did): each
+; composite in list order, the moved row added under its key, slot r1 out of that key's list, then slot r1
+; added under its own key. Run after both rows are back.
+ixudel: save r8, r12
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        li   r11, 0
+ju_lp:  call cxn
+        lt   r16, r11, r0
+        jz   r16, ju_end
+        mov  r1, r11
+        call cxat
+        mov  r12, r0
+        jz   r10, ju_one
+        mov  r1, r12
+        mov  r2, r9
+        mov  r3, r9
+        call cadd
+        mov  r1, r12
+        mov  r2, r9
+        mov  r3, r8
+        call crem
+ju_one: mov  r1, r12
+        mov  r2, r8
+        mov  r3, r8
+        call cadd
+        addi r11, r11, 1
+        jmp  ju_lp
+ju_end: ret
+
+; sidxall: for a test, LOAD builds a string index on every string column.
+sidxall: save r8, r9
+        li   r8, 0
+jn_lp:  ld.32 r16, r47, 0
+        lt   r17, r8, r16
+        jz   r17, jn_end
+        mov  r1, r8
+        call colbase
+        mov  r9, r0
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        and  r17, r17, r38
+        li   r16, 2
+        ne   r17, r17, r16
+        jnz  r17, jn_nx
+        mov  r1, r8
+        call sbuild
+        jz   r0, jn_nx
+        addi r16, r9, 368
+        stx.32 r47, r0, r16
+jn_nx:  addi r8, r8, 1
+        jmp  jn_lp
+jn_end: li   r45, 0
+        ret
+

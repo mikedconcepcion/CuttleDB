@@ -1,0 +1,613 @@
+; ---- SQL: SELECT read, its tables found, its names settled ------------------------------------------------
+; State: S+272 WHERE's first node (-1 none), +280 HAVING's, +288 GROUP BY's terms, +296 ORDER BY's, +304 LIMIT's node,
+; +312 OFFSET's, +320 1 DISTINCT, +360 may a name be a column of the answer (0 no, 1 one without aggregates, 2 any),
+; +368 the nodes' bytes used, +376 the key object, +384 the kept texts, +328 the conditions.
+; Of table i, beside its record (sqlres.tasm), 64 bytes from S+1,024: +0 its ON's first node (-1), +8 how its rows are
+; found (0 all, 1 an index, 2 a table of keys), +16 the first of its conditions in the list, +24 ON's of LEFT, +32 the
+; others, +40 the other side's node, +48 the index's root or the key set, +56 the column's base.
+; GROUP BY's terms: 16 bytes each from S+16,384 (+0 node, +8 type); ORDER BY's: 24 from S+16,896 (+0 node, +8 type,
+; +16 1 DESC, 2 NULLs after the values).
+
+sq_sel: ldc  r1, 0x4C4C41                  ; "ALL"
+        call acw
+        ldc  r1, 0x54434E4954534944        ; "DISTINCT"
+        call acw
+        st.64 r52, r0, 320
+        li   r16, 1
+        st.64 r52, r16, 176
+        call selist
+        li   r16, 0
+        st.64 r52, r16, 176
+        ldc  r1, 0x4D4F5246                ; "FROM"
+        call acw
+        jz   r0, sfs_w
+        call sqfrom
+sfs_w:  ldc  r1, 0x4552454857              ; "WHERE"
+        call acw
+        jz   r0, sfs_g
+        call expr
+        st.64 r52, r0, 272
+sfs_g:  ldc  r1, 0x50554F5247              ; "GROUP"
+        call acw
+        jz   r0, sfs_h
+        ldc  r1, 0x5942                    ; "BY"
+        call needw
+        li   r8, 0
+sfs_gl: li   r16, 256
+        lt   r16, r8, r16
+        jz   r16, em_full
+        call expr
+        ldc  r16, 16384
+        add  r16, r16, r8
+        stx.64 r52, r0, r16
+        addi r8, r8, 16
+        li   r1, 44
+        call acs
+        jnz  r0, sfs_gl
+        li   r16, 4
+        shr  r8, r8, r16
+        st.64 r52, r8, 288
+sfs_h:  li   r16, 1
+        st.64 r52, r16, 176
+        ldc  r1, 0x474E49564148            ; "HAVING"
+        call acw
+        jz   r0, sfs_o
+        call expr
+        st.64 r52, r0, 280
+sfs_o:  ldc  r1, 0x524544524F              ; "ORDER"
+        call acw
+        jz   r0, sfs_l
+        ldc  r1, 0x5942                    ; "BY"
+        call needw
+        li   r8, 0
+sfs_ol: li   r16, 384
+        lt   r16, r8, r16
+        jz   r16, em_full
+        call expr
+        ldc  r9, 16896
+        add  r9, r9, r8
+        stx.64 r52, r0, r9
+        ldc  r1, 0x43534544                ; "DESC"
+        call acw
+        mov  r10, r0
+        jnz  r10, sfs_on
+        ldc  r1, 0x435341                  ; "ASC"
+        call acw
+sfs_on: mov  r11, r10                      ; NULLs come first, or last with DESC, or as the words say
+        ldc  r1, 0x534C4C554E              ; "NULLS"
+        call acw
+        jz   r0, sfs_os
+        ldc  r1, 0x5453414C                ; "LAST"
+        call acw
+        mov  r11, r0
+        jnz  r11, sfs_os
+        ldc  r1, 0x5453524946              ; "FIRST"
+        call needw
+sfs_os: add  r11, r11, r11
+        or   r10, r10, r11
+        addi r16, r9, 16
+        stx.64 r52, r10, r16
+        addi r8, r8, 24
+        li   r1, 44
+        call acs
+        jnz  r0, sfs_ol
+        li   r16, 24
+        div  r8, r8, r16
+        st.64 r52, r8, 296
+sfs_l:  li   r16, 0
+        st.64 r52, r16, 176
+        ldc  r1, 0x54494D494C              ; "LIMIT"
+        call acw
+        jz   r0, sfs_f
+        call expr
+        st.64 r52, r0, 304
+        li   r1, 44                        ; LIMIT offset, rows
+        call acs
+        jz   r0, sfs_f
+        call expr
+        ld.64 r16, r52, 304
+        st.64 r52, r16, 312
+        st.64 r52, r0, 304
+sfs_f:  ldc  r1, 0x54455346464F            ; "OFFSET"
+        call acw
+        jz   r0, sfs_e
+        call expr
+        st.64 r52, r0, 312
+sfs_e:  call sqend
+        st.64 r52, r54, 368
+        ld.64 r16, r52, 192
+        jz   r16, sfs_r
+        ld.64 r1, r52, 184                 ; a MATCH may make its index
+        call sqlend
+        call sqtabs
+sfs_r:  call sqstars
+        call selres
+        call sqnames
+        tail sqrun                         ; sqlrun.tasm
+
+; sqfrom: the tables: name [[AS] name] {, | [INNER | CROSS | LEFT [OUTER]] JOIN name [ON e]}. r8 their count.
+sqfrom: save r8, r11
+        li   r8, 0
+        li   r11, 0                        ; 1 LEFT
+sff_t:  li   r16, 8
+        lt   r16, r8, r16
+        jz   r16, sff_mn
+        li   r1, 40
+        call isg
+        jnz  r0, pe_sub
+        call reserved
+        jnz  r0, ac_syn
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r10, r2, r1
+        li   r16, 6
+        shl  r9, r8, r16
+        addi r9, r9, 2047
+        addi r9, r9, 1
+        stx.64 r52, r10, r9
+        ldc  r1, 0x5341                    ; "AS"
+        call acw
+        jnz  r0, sff_a
+        li   r16, 2
+        eq   r16, r55, r16
+        jnz  r16, sff_a
+        li   r16, 1
+        ne   r16, r55, r16
+        jnz  r16, sff_n
+        call reserved
+        jnz  r0, sff_n
+sff_a:  call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r10, r2, r1
+sff_n:  addi r16, r9, 8
+        stx.64 r52, r10, r16
+        addi r16, r9, 48
+        stx.64 r52, r11, r16
+        addi r9, r9, -1024
+        li   r16, -1
+        stx.64 r52, r16, r9
+        addi r8, r8, 1
+        li   r16, 1
+        eq   r16, r8, r16
+        jnz  r16, sff_j
+        ldc  r1, 0x4E4F                    ; "ON"
+        call acw
+        jz   r0, sff_no
+        call expr
+        stx.64 r52, r0, r9
+        jmp  sff_j
+sff_no: jnz  r11, ac_syn                   ; LEFT JOIN without ON
+sff_j:  li   r11, 0
+        li   r1, 44
+        call acs
+        jnz  r0, sff_t
+        ldc  r1, 0x52454E4E49              ; "INNER"
+        call acw
+        jnz  r0, sff_jn
+        ldc  r1, 0x53534F5243              ; "CROSS"
+        call acw
+        jnz  r0, sff_jn
+        ldc  r1, 0x5446454C                ; "LEFT"
+        call acw
+        jnz  r0, sff_l
+        ldc  r1, 0x4E494F4A                ; "JOIN"
+        call acw
+        jnz  r0, sff_t
+        ldc  r1, 0x5448474952              ; "RIGHT"
+        call isw
+        jnz  r0, sff_x
+        ldc  r1, 0x4C4C5546                ; "FULL"
+        call isw
+        jnz  r0, sff_x
+        ldc  r1, 0x4C41525554414E          ; "NATURAL"
+        call isw
+        jnz  r0, sff_x
+        ldc  r1, 0x474E495355              ; "USING"
+        call isw
+        jnz  r0, sff_x
+        st.64 r52, r8, 192
+        ret
+sff_l:  li   r11, 1
+        ldc  r1, 0x524554554F              ; "OUTER"
+        call acw
+sff_jn: ldc  r1, 0x4E494F4A                ; "JOIN"
+        call needw
+        jmp  sff_t
+sff_mn: ldd  r1, m_joins
+        tail sqer0
+sff_x:  ldd  r1, m_join
+        tail sqer
+
+; isg: r0 1 when the word at hand is the sign r1.
+isg:    eq   r0, r58, r1
+        li   r16, 6
+        eq   r16, r55, r16
+        and  r0, r0, r16
+        ret
+
+; sqtabs: each table of FROM found in the handle.
+sqtabs: save r8, r9
+        ld.64 r8, r52, 192
+        li   r9, 2048
+sfb_l:  ldx.64 r13, r52, r9
+        mov  r1, r13
+        call sqtab
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqw_no
+        stx.64 r52, r47, r9
+        addi r16, r9, 40
+        stx.64 r52, r0, r16
+        ld.32 r17, r47, 0
+        addi r16, r9, 16
+        stx.64 r52, r17, r16
+        ld.32 r17, r47, 4
+        addi r16, r9, 32
+        stx.64 r52, r17, r16
+        addi r9, r9, 64
+        addi r8, r8, -1
+        jnz  r8, sfb_l
+        ret
+
+; sqstars: * and name.* become the columns they stand for. From the last column asked for to the first: r8 the one at
+; hand, r9 where it goes (the end of the list first). r10 the table at hand, r11 its column.
+sqstars: save r8, r13
+        ld.64 r8, r52, 200
+        li   r9, 0
+        li   r12, 0
+sfx_n:  lt   r16, r12, r8                  ; how many there will be
+        jz   r16, sfx_m
+        mov  r1, r12
+        call sfxw
+        add  r9, r9, r0
+        addi r12, r12, 1
+        jmp  sfx_n
+sfx_m:  li   r16, 128
+        lt   r16, r16, r9
+        jnz  r16, em_full
+        st.64 r52, r9, 200
+sfx_l:  jz   r8, sfx_q
+        addi r8, r8, -1
+        li   r16, 5
+        shl  r12, r8, r16
+        ldc  r16, 9472
+        add  r12, r12, r16
+        ldx.64 r13, r52, r12
+        li   r16, 0
+        lt   r16, r13, r16
+        jnz  r16, sfx_s
+        addi r9, r9, -1
+        li   r16, 5
+        shl  r3, r9, r16
+        ldc  r16, 9472
+        add  r21, r3, r16
+        mov  r20, r52
+        mov  r22, r52
+        mov  r23, r12
+        eq   r16, r21, r23
+        jnz  r16, sfx_l
+        stx.64 r20, r13, r21
+        addi r1, r12, 8
+        ldx.64 r2, r52, r1
+        addi r1, r21, 8
+        stx.64 r52, r2, r1
+        addi r1, r12, 24
+        ldx.64 r2, r52, r1
+        addi r1, r21, 24
+        stx.64 r52, r2, r1
+        jmp  sfx_l
+sfx_s:  addi r16, r12, 24
+        ldx.64 r7, r52, r16                ; name.*'s name
+        addi r13, r13, 2                   ; 0 name.*, 1 *
+        ld.64 r10, r52, 192
+sfx_t:  jz   r10, sfx_l
+        addi r10, r10, -1
+        mov  r1, r10
+        mov  r2, r7
+        mov  r3, r13
+        call sfxis
+        jz   r0, sfx_t
+        li   r16, 6
+        shl  r5, r10, r16
+        li   r16, 2047
+        add  r5, r5, r16
+        addi r5, r5, 1                     ; its record
+        addi r16, r5, 16
+        ldx.64 r11, r52, r16
+sfx_c:  jz   r11, sfx_t
+        addi r11, r11, -1
+        addi r9, r9, -1
+        mov  r1, r11
+        call colbase
+        mov  r4, r0
+        call sfxput
+        jmp  sfx_c
+sfx_q:  ret
+
+; sfxput: the column of base r4 of the table's record r5 as the r9-th of the answer. Uses r0-r3, r16-r19.
+sfxput: ld.64 r54, r52, 368
+        ldx.64 r3, r52, r5
+        addi r16, r4, 68
+        ldx.32 r19, r3, r16
+        li   r1, @oc_coln
+        li   r16, 2
+        ne   r16, r19, r16
+        jnz  r16, sfp_1
+        li   r1, @oc_colt
+sfp_1:  li   r16, 3
+        ne   r16, r19, r16
+        jnz  r16, sfp_2
+        li   r1, @oc_colv
+sfp_2:  li   r16, 32
+        shl  r16, r19, r16
+        or   r1, r1, r16                   ; its type with it
+        mov  r2, r5
+        mov  r3, r4
+        call emit
+        mov  r17, r0
+        li   r1, @oc_end
+        call emit
+        st.64 r52, r54, 368
+        li   r16, 5
+        shl  r18, r9, r16
+        ldc  r16, 9472
+        add  r18, r18, r16
+        stx.64 r52, r17, r18
+        li   r16, 32
+        shl  r16, r5, r16
+        or   r16, r16, r4
+        addi r17, r18, 8
+        stx.64 r52, r16, r17
+        addi r17, r18, 24
+        li   r16, 5                        ; its name is the table's to give
+        stx.64 r52, r16, r17
+        ret
+
+; sfxw: r0 how many columns the r1-th asked for makes.
+sfxw:   save r8, r10
+        li   r16, 5
+        shl  r8, r1, r16
+        ldc  r16, 9472
+        add  r8, r8, r16
+        ldx.64 r9, r52, r8
+        li   r0, 1
+        li   r16, 0
+        lt   r16, r9, r16
+        jz   r16, sfx_q
+        addi r9, r9, 2
+        addi r16, r8, 24
+        ldx.64 r8, r52, r16
+        ld.64 r10, r52, 192
+        jz   r10, sfw_no
+        li   r7, 0
+sfw_l:  addi r10, r10, -1
+        mov  r1, r10
+        mov  r2, r8
+        mov  r3, r9
+        call sfxis
+        add  r7, r7, r0
+        jnz  r10, sfw_l
+        jz   r7, sfw_nn
+        mov  r0, r7
+        ret
+sfw_no: ldd  r1, m_notab
+        tail sqer0
+sfw_nn: ldc  r16, 0xFFFFFFFF
+        and  r2, r8, r16
+        li   r16, 32
+        shr  r3, r8, r16
+        ldd  r1, m_notable
+        tail sqern
+
+; sfxis: r0 the columns of table r1 when r3 is 1 or it goes by the name r2, else 0. Uses r1-r6, r16-r19.
+sfxis:  li   r16, 6
+        shl  r6, r1, r16
+        li   r16, 2047
+        add  r6, r6, r16
+        addi r6, r6, 1
+        jnz  r3, sfi_y
+        mov  r1, r2
+        addi r16, r6, 8
+        ldx.64 r3, r52, r16
+        mov  r2, r40
+        li   r16, 32
+        shr  r4, r3, r16
+        ldc  r16, 0xFFFFFFFF
+        and  r3, r3, r16
+        call nmeq
+        jnz  r0, sfi_y
+        ret
+sfi_y:  addi r16, r6, 16
+        ldx.64 r0, r52, r16
+        ret
+
+; sqnames: the names of ON, WHERE, GROUP BY, HAVING and ORDER BY, after the columns' own (selres).
+sqnames: save r8, r10
+        li   r8, 0
+        ld.64 r10, r52, 192
+sfn_o:  st.64 r52, r10, 192
+        lt   r16, r8, r10
+        jz   r16, sfn_w
+        addi r16, r8, 1                    ; an ON knows the tables up to its own
+        st.64 r52, r16, 192
+        li   r16, 6
+        shl  r9, r8, r16
+        addi r9, r9, 1024
+        ldx.64 r1, r52, r9
+        li   r16, 0
+        lt   r16, r1, r16
+        jnz  r16, sfn_n
+        call rscond
+sfn_n:  addi r8, r8, 1
+        jmp  sfn_o
+sfn_w:  li   r16, 1
+        st.64 r52, r16, 360
+        ld.64 r1, r52, 272
+        call rscond
+        ld.64 r8, r52, 288
+        ldc  r9, 16384
+sfn_g:  jz   r8, sfn_h
+        li   r10, 0
+        call sqterm
+        addi r9, r9, 16
+        addi r8, r8, -1
+        jmp  sfn_g
+sfn_h:  li   r16, 2
+        st.64 r52, r16, 360
+        ld.64 r1, r52, 280
+        call rscond
+        ld.64 r8, r52, 296
+        ldc  r9, 16896
+sfn_r:  jz   r8, sfn_l
+        li   r10, 1
+        call sqterm
+        addi r9, r9, 24
+        addi r8, r8, -1
+        jmp  sfn_r
+sfn_l:  li   r16, 0
+        st.64 r52, r16, 360
+        ld.64 r8, r52, 192
+        st.64 r52, r16, 192                ; LIMIT and OFFSET know no table
+        ld.64 r1, r52, 304
+        call sqlim
+        st.64 r52, r0, 304
+        ld.64 r1, r52, 312
+        call sqlim
+        li   r16, 0
+        lt   r16, r0, r16
+        jz   r16, sfn_f
+        li   r0, 0
+sfn_f:  st.64 r52, r0, 312
+        st.64 r52, r8, 192
+        ret
+
+; rscond: the condition at r1 (below 0: none): its names, and that it is one (a number or NULL).
+rscond: li   r16, 0
+        lt   r16, r1, r16
+        jnz  r16, sfx_q
+        call rs
+        mov  r1, r0
+        tail rnum
+
+; sqlim: LIMIT's or OFFSET's value: r0 the whole number, or -1 when there is none.
+sqlim:  li   r0, -1
+        li   r16, 0
+        lt   r16, r1, r16
+        jnz  r16, sfx_q
+        save r8, r8
+        mov  r8, r1
+        call rs
+        mov  r1, r0
+        call rnum
+        mov  r1, r8
+        call ev
+        jz   r0, sfl_n                     ; NULL
+        mov  r8, r1
+        call cast
+        i2f  r16, r0
+        feq  r16, r16, r8
+        jz   r16, sfl_n                    ; 5.5, or past 64 bits
+        li   r16, 0
+        lt   r16, r0, r16
+        jz   r16, sfx_q
+        li   r0, -1                        ; below 0: all
+        ret
+sfl_n:  ldd  r1, m_lim
+        tail sqer0
+
+; sqterm: a term of GROUP BY or ORDER BY at S+r9: a whole number is that column of the answer; with r10 1 a name given
+; by AS is that column before it is a table's. Then its type at +8.
+sqterm: save r11, r12
+        ldx.64 r11, r52, r9
+        addi r16, r11, 32                  ; one node alone?
+        ldx.32 r16, r53, r16
+        li   r17, @oc_end
+        ne   r16, r16, r17
+        jnz  r16, sfm_e
+        ldx.32 r16, r53, r11
+        li   r17, @oc_num
+        eq   r17, r16, r17
+        jnz  r17, sfm_k
+        jz   r10, sfm_e
+        li   r17, @oc_name
+        ne   r17, r16, r17
+        jnz  r17, sfm_e
+        addi r16, r11, 16
+        ldx.64 r17, r53, r16
+        jnz  r17, sfm_e
+        addi r16, r11, 8
+        ldx.64 r1, r53, r16
+        call sqalias
+        jz   r0, sfm_e
+        mov  r12, r0
+        jmp  sfm_i
+sfm_k:  addi r16, r11, 16
+        ldx.64 r1, r53, r16
+        call cast
+        ld.64 r16, r52, 200
+        addi r17, r0, -1
+        ltu  r16, r17, r16
+        jz   r16, sfm_no
+        li   r16, 5
+        shl  r12, r17, r16
+        ldc  r16, 9472
+        add  r12, r12, r16
+sfm_i:  ldx.64 r16, r52, r12
+        stx.64 r52, r16, r9
+        addi r16, r12, 24                  ; an aggregate is no term of GROUP BY
+        ldx.64 r16, r52, r16
+        li   r17, 2
+        and  r16, r16, r17
+        jz   r16, sfm_i1
+        jnz  r10, sfm_i1
+        ldd  r1, m_agg
+        tail sqer0
+sfm_i1: addi r16, r12, 16
+        ldx.64 r0, r52, r16
+        jmp  sfm_s
+sfm_e:  mov  r1, r11
+        call rs
+sfm_s:  addi r16, r9, 8
+        stx.64 r52, r0, r16
+        ret
+sfm_no: ldd  r1, m_term
+        tail sqer0
+
+; sqalias: the column of the answer that AS named r1: r0 its record, or 0. Uses r1-r7, r16-r19.
+sqalias: save r8, r10
+        mov  r8, r1
+        ld.64 r9, r52, 200
+        ldc  r10, 9472
+sfa_l:  addi r16, r10, 24
+        ldx.64 r16, r52, r16
+        li   r17, 1
+        and  r16, r16, r17
+        jnz  r16, sfa_n
+        addi r16, r10, 8
+        ldx.64 r3, r52, r16
+        mov  r1, r8
+        mov  r2, r40
+        li   r16, 32
+        shr  r4, r3, r16
+        ldc  r16, 0xFFFFFFFF
+        and  r3, r3, r16
+        call nmeq
+        jnz  r0, sfa_y
+sfa_n:  addi r10, r10, 32
+        addi r9, r9, -1
+        jnz  r9, sfa_l
+        li   r0, 0
+        ret
+sfa_y:  mov  r0, r10
+        ret
+
+.data m_joins
+.ascii "more than 8 tables"
+.data m_join
+.ascii "only JOIN ... ON and LEFT JOIN ... ON are supported"
+.data m_term
+.ascii "no such column of the answer"
+.data m_lim
+.ascii "LIMIT and OFFSET take a whole number"

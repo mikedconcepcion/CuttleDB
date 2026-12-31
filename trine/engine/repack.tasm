@@ -1,0 +1,571 @@
+; ---- the string heap repacked: the text of deleted rows given back --------------------
+; Slab 0 (r46) keeps +24 u32 the heap's slabs, +28 u32 the count from which the host asks for this (0: 256), and from
+; +1,088 a bit for each slab of the region: 1 if the heap took it. A place in the heap is held by a string column's
+; cells and by the keys of indexes (index.tasm); by an open transaction's undo too, so the host asks only when none
+; holds the handle. The host's line is "\0HADR", under the writer lock, after a line that wrote.
+
+; hpslab: newslab, for the heap: the slab r0 counted and marked. Uses r16-r18.
+hpslab: call newslab
+        ld.32 r16, r46, 24
+        addi r16, r16, 1
+        st.32 r46, r16, 24
+        li   r16, 3
+        shr  r17, r0, r16
+        addi r17, r17, 1088
+        li   r16, 7
+        and  r18, r0, r16
+        li   r16, 1
+        shl  r18, r16, r18
+        ldx.8 r16, r46, r17
+        or   r16, r16, r18
+        stx.8 r46, r16, r17
+        ret
+
+; rp_in: the host's own lines that begin "\0HAD": an HNSW add held past a checkpoint (hverb.tasm), or this. A round
+; counts the live bytes of each heap slab, empties slabs that are at most 7/8 live, the emptiest quarter first and as
+; many as the room takes for certain, and gives them back; the next has the room that made. Registers of the repack:
+; r52 the live bytes (rp_sum), r53 the longest text, r54 the slab being filled (0: none), r55 the bytes used in it,
+; r56 the round (16: the last), r57 a u64 a slab, 4,096 an object, eight of them: its live bytes, and 2^62 if it is to
+; be emptied (rp_sl), r58 the object of r54, r59 the row in hand's column (rp_key), r60 0 while counting, 1 while
+; moving, r61 the host's word (0: only if half is dead or the end is near; 1: whatever is in them, all slabs; 2: now;
+; 3: as 1, one round; 4: rp_drop), r62 the slabs that can be taken (by a repack: two more than by any other line).
+rp_in:  li   r16, 4
+        ne   r17, r41, r16
+        jnz  r17, rp_go
+        tail v_hadd
+rp_go:  li   r1, 2
+        host 4121                          ; DEFER 2, answered to the host's own run alone: r1 the handle, r2 the word,
+        jz   r0, rp_bad                    ; r3 the room
+        mov  r61, r2
+        mov  r62, r3
+        li   r2, 1
+        call handle
+        jz   r0, rp_bad
+        li   r16, 4
+        eq   r17, r61, r16
+        jnz  r17, rp_drop
+        li   r16, 64
+        alloc.arena r57, r16
+        li   r17, 0
+        ldc  r18, 32768
+rp_al:  alloc.arena r19, r18               ; zeros
+        stx.64 r57, r19, r17
+        addi r17, r17, 8
+        ne   r19, r17, r16
+        jnz  r19, rp_al
+        li   r56, 0
+rp_rd:  li   r53, 0
+        li   r60, 0
+        call rp_all
+        jnz  r61, rp_do
+        jnz  r56, rp_do
+        ld.32 r8, r46, 24
+        lt   r18, r62, r8                  ; the end is near: a second heap would not fit
+        jnz  r18, rp_do
+        call rp_sum
+        ld.32 r8, r46, 24
+        ldc  r9, 65528
+        mul  r16, r8, r9                   ; half of the heap dead?
+        add  r17, r52, r52
+        lt   r18, r16, r17
+        jnz  r18, rp_due
+rp_do:  call rp_mark
+        jz   r0, rp_due                    ; nothing to be had
+        mov  r1, r0
+        host 4100                          ; ENSURE
+        jz   r0, rp_due
+        ld.32 r16, r46, 24
+        add  r62, r62, r16
+        li   r54, 0
+        ldc  r55, 65528                    ; no slab yet: no room in it
+        li   r60, 1
+        call rp_all
+        jnz  r54, rp_cu                    ; the slab that the next text goes to: the last one filled here, or the
+        ld.32 r17, r46, 12                 ; old one if it was not emptied, or none
+        call rp_sl
+        ldx.64 r17, r28, r27
+        ldc  r18, 0x4000000000000000
+        lt   r18, r17, r18
+        jnz  r18, rp_fr
+        li   r55, 0
+rp_cu:
+        st.32 r46, r54, 12
+        st.32 r46, r55, 16
+rp_fr:  call rp_free
+        ld.32 r16, r46, 24
+        sub  r62, r62, r16
+        addi r56, r56, 1
+        li   r16, 16
+        lt   r17, r56, r16
+        jnz  r17, rp_rd
+rp_due: ld.32 r8, r46, 24                  ; the next bound: twice the slabs, or half of the room further, 8 at least
+        add  r16, r8, r8                   ; (with fewer than 8 left the host counts lines: cdb.c's repack)
+        li   r17, 1
+        shr  r17, r62, r17
+        li   r18, 8
+        lt   r19, r17, r18
+        jz   r19, rp_d0
+        mov  r17, r18
+rp_d0:  add  r17, r17, r8
+        lt   r18, r17, r16
+        jz   r18, rp_d1
+        mov  r16, r17
+rp_d1:  li   r17, 256
+        lt   r18, r16, r17
+        jz   r18, rp_st
+        mov  r16, r17
+rp_st:  st.32 r46, r16, 28
+        li   r1, 0
+        call ok_int
+        tail finish
+rp_bad: tail bad
+
+; rp_sl: slab r17's place in r57's table: its object r28, the offset r27. Uses r18.
+rp_sl:  li   r18, 12
+        shr  r28, r17, r18
+        li   r18, 3
+        shl  r28, r28, r18
+        ldx.64 r28, r57, r28
+        ldc  r18, 4095
+        and  r27, r17, r18
+        li   r18, 3
+        shl  r27, r27, r18
+        ret
+
+; rp_sum: r52 the live bytes of the heap's slabs. UPDATES gives many rows one text, and each row counts it: such a
+; slab's count can pass its size, by far, and is a full one's here. (It is then "too full" for rp_mark and stays; under
+; 7/8 each row gets a copy, which is less than the slab gives back.) Uses r8, r9, r16-r18, r27, r28.
+rp_sum: li   r52, 0
+        ld.32 r8, r46, 0
+        li   r9, 1
+rs_s:   lt   r17, r9, r8
+        jz   r17, rs_r
+        mov  r17, r9
+        call rp_sl
+        ldx.64 r16, r28, r27
+        ldc  r17, 65528
+        lt   r18, r16, r17
+        jnz  r18, rs_a
+        mov  r16, r17
+rs_a:   add  r52, r52, r16
+        addi r9, r9, 1
+        jmp  rs_s
+rs_r:   ret
+
+; rp_mark: the slabs to empty marked in r57, for the room r62 -> r0 the slabs their texts need, or 0: none that would
+; give a slab back. Every slab filled but the last holds more than 65,528 less the longest text, and two one after the
+; other more than 65,528: r62 slabs hold r62 times the greater of the first and 32,764. Uses r8-r28.
+rp_mark:
+        ldc  r9, 65528
+        sub  r10, r9, r53
+        ldc  r16, 32764
+        lt   r17, r10, r16
+        jz   r17, rk_c
+        mov  r10, r16
+rk_c:   mul  r11, r62, r10                 ; the bytes that fit for certain
+        li   r16, 1
+        ne   r17, r62, r16
+        jnz  r17, rk_t
+        mov  r11, r9
+rk_t:
+        ldc  r12, 14336                    ; a quarter of the most live bytes a slab to be emptied has
+        and  r17, r61, r16
+        jz   r17, rk_g
+        ldc  r12, 0x0FFFFFFF
+rk_g:   li   r13, 0                        ; the bytes to move
+        li   r14, 0                        ; the slabs to empty
+        mov  r18, r12                      ; the bound of this quarter
+        li   r19, 4
+        ld.32 r20, r46, 0                  ; the first slab never taken
+        ldc  r21, 0x4000000000000000
+rk_q:   li   r15, 0                        ; 1: a slab was left for want of room
+        li   r22, 1
+rk_s:   lt   r17, r22, r20
+        jz   r17, rk_qn
+        li   r16, 3
+        shr  r23, r22, r16
+        addi r23, r23, 1088
+        ldx.8 r24, r46, r23                ; the heap's?
+        li   r16, 7
+        and  r16, r22, r16
+        shr  r24, r24, r16
+        li   r16, 1
+        and  r24, r24, r16
+        jz   r24, rk_sn
+        mov  r17, r22
+        mov  r25, r18
+        call rp_sl
+        mov  r18, r25
+        ldx.64 r24, r28, r27
+        lt   r17, r18, r24                 ; too full, or marked already
+        jnz  r17, rk_sn
+        add  r16, r13, r24
+        lt   r17, r11, r16
+        jz   r17, rk_m
+        li   r15, 1
+        jmp  rk_sn
+rk_m:   mov  r13, r16
+        or   r24, r24, r21
+        stx.64 r28, r24, r27
+        addi r14, r14, 1
+rk_sn:  addi r22, r22, 1
+        jmp  rk_s
+rk_qn:  add  r18, r18, r12
+        addi r19, r19, -1
+        jnz  r19, rk_q
+        jnz  r15, rk_w
+        li   r56, 16                       ; none left: the last round
+rk_w:   li   r16, 3
+        ne   r17, r61, r16
+        jnz  r17, rk_n
+        li   r56, 16
+rk_n:   li   r0, 1                         ; the slabs needed at most
+        jz   r14, rk_no
+        jz   r13, rk_r
+        addi r16, r13, -1
+        div  r0, r16, r10
+        addi r0, r0, 1
+        lt   r17, r62, r0
+        jz   r17, rk_f
+        mov  r0, r62
+rk_f:   li   r16, 1
+        and  r17, r61, r16
+        jnz  r17, rk_r
+        lt   r17, r0, r14                  ; is a slab won?
+        jnz  r17, rk_r
+rk_no:  li   r0, 0
+rk_r:   ret
+
+; hpfree: the heap's slab r1 given back: no longer counted, its bit off. Uses r16-r24.
+hpfree: ld.32 r16, r46, 24
+        addi r16, r16, -1
+        st.32 r46, r16, 24
+        li   r16, 3
+        shr  r17, r1, r16
+        addi r17, r17, 1088
+        li   r16, 7
+        and  r18, r1, r16
+        li   r16, 1
+        shl  r18, r16, r18
+        ldx.8 r16, r46, r17
+        xor  r16, r16, r18
+        stx.8 r46, r16, r17
+        call slfree
+        ret
+
+; rp_free: the marked slabs given back to the store, and r57 zero again. Uses r1, r8, r9, r16-r24, r27, r28.
+rp_free:
+        ld.32 r8, r46, 0
+        li   r9, 1
+rf_s:   lt   r17, r9, r8
+        jz   r17, rf_r
+        mov  r17, r9
+        call rp_sl
+        ldx.64 r16, r28, r27
+        li   r17, 0
+        stx.64 r28, r17, r27
+        ldc  r17, 0x4000000000000000
+        lt   r17, r16, r17
+        jnz  r17, rf_n
+        mov  r1, r9
+        call hpfree
+rf_n:   addi r9, r9, 1
+        jmp  rf_s
+rf_r:
+        ret
+
+; rp_all: every text counted (r60 0) or moved (1): each table's string cells, column by column in row order, then the
+; indexes' keys (a key may take its row's new place, so the rows go first). A text moves if its slab is marked. Uses
+; r8-r15 and what the rest use.
+rp_all: li   r8, 0
+rp_t:   ld.32 r16, r46, 8
+        lt   r17, r8, r16
+        jz   r17, rp_x
+        call rp_tab
+        jz   r47, rp_tn
+        li   r9, 0
+rp_c:   ld.32 r16, r47, 0
+        lt   r17, r9, r16
+        jz   r17, rp_tn
+        mov  r1, r9
+        call rp_col
+        jz   r10, rp_cn
+        call rp_cells
+rp_cn:  addi r9, r9, 1
+        jmp  rp_c
+rp_tn:  addi r8, r8, 1
+        jmp  rp_t
+rp_x:
+        li   r8, 0
+rp_kt:  ld.32 r16, r46, 8
+        lt   r17, r8, r16
+        jz   r17, rp_kr
+        call rp_tab
+        jz   r47, rp_kn
+        li   r9, 0
+rp_kc:  ld.32 r16, r47, 0
+        lt   r17, r9, r16
+        jz   r17, rp_kx
+        mov  r1, r9
+        call colbase
+        mov  r59, r0
+        addi r16, r59, 368
+        ldx.32 r1, r47, r16
+        jz   r1, rp_ks
+        call rp_ix
+rp_ks:  addi r9, r9, 1
+        jmp  rp_kc
+rp_kx:  li   r9, 0                         ; the composites
+        li   r59, 0
+rp_kp:  call cxn
+        lt   r17, r9, r0
+        jz   r17, rp_kn
+        mov  r1, r9
+        call cxat
+        mov  r1, r0
+        call rp_ix
+        addi r9, r9, 1
+        jmp  rp_kp
+rp_kn:  addi r8, r8, 1
+        jmp  rp_kt
+rp_kr:  ret
+
+; rp_tab: r47 the slab of table r8, or 0 (one a ROLLBACK took back). Uses r16, r1, r0.
+rp_tab: li   r16, 2
+        shl  r16, r8, r16
+        addi r16, r16, 64
+        ldx.32 r1, r46, r16
+        li   r47, 0
+        jz   r1, rp_tr
+        call slab
+        mov  r47, r0
+rp_tr:  ret
+
+; rp_col: column r1: r10 the object of its chunk directory if it is a string column with cells, else 0. Uses r0, r1,
+; r16, r17.
+rp_col: call colbase
+        li   r10, 0
+        addi r16, r0, 68
+        ldx.32 r16, r47, r16
+        li   r17, 2
+        ne   r17, r16, r17
+        jnz  r17, rp_cr
+        addi r16, r0, 84
+        ldx.32 r1, r47, r16
+        jz   r1, rp_cr
+        call slab
+        mov  r10, r0
+rp_cr:  ret
+
+; rp_live: a text of the cell r1 counted: the longest, its slab's. Uses r16-r18, r27, r28.
+rp_live:
+        li   r17, 32
+        shr  r16, r1, r17
+        lt   r18, r53, r16
+        jz   r18, rp_ln
+        mov  r53, r16
+rp_ln:  ldc  r17, 0xFFFF
+        and  r17, r1, r17
+        call rp_sl
+        ldx.64 r18, r28, r27
+        add  r18, r18, r16
+        stx.64 r28, r18, r27
+        ret
+
+; rp_cells: the string cells of the directory r10 (the table r47's rows). r11 the rows left, r12 the directory's
+; entry, r13 the chunk, r14 a cell's offset, r15 their end. Uses r0-r2, r16-r28, r31.
+rp_cells:
+        ld.32 r11, r47, 4
+        li   r12, 0
+rp_h:   jz   r11, rp_hr
+        ldc  r15, 8191
+        lt   r16, r11, r15
+        jz   r16, rp_hf
+        mov  r15, r11
+rp_hf:  sub  r11, r11, r15
+        ldx.16 r1, r10, r12
+        addi r12, r12, 2
+        jz   r1, rp_h                      ; no chunk: no cell was ever written there
+        ldc  r16, 0xFFFF
+        and  r1, r1, r16
+        call slab
+        mov  r13, r0
+        li   r14, 0
+        li   r16, 3
+        shl  r15, r15, r16
+        li   r19, 32
+        ldc  r20, 0xFFFF
+        li   r25, -1                       ; the slab of the cell before (its neighbour's, often), and in r26 that it
+        jnz  r60, rp_m                     ; stays
+rp_n:   ldx.64 r16, r13, r14
+        jz   r16, rp_nn                    ; the empty string
+        and  r17, r16, r20
+        eq   r18, r17, r25
+        jnz  r18, rp_n1
+        mov  r25, r17
+        call rp_sl
+rp_n1:  shr  r16, r16, r19
+        ldx.64 r18, r28, r27
+        add  r18, r18, r16
+        stx.64 r28, r18, r27
+        lt   r18, r53, r16
+        jz   r18, rp_nn
+        mov  r53, r16
+rp_nn:  addi r14, r14, 8
+        lt   r18, r14, r15
+        jnz  r18, rp_n
+        jmp  rp_h
+rp_m:   ldx.64 r1, r13, r14
+        and  r17, r1, r20                  ; (the empty string: slab 0, which is never marked)
+        eq   r18, r17, r25
+        jnz  r18, rp_m1
+        mov  r25, r17
+        call rp_sl
+        ldx.64 r17, r28, r27
+        ldc  r26, 0x4000000000000000
+        lt   r26, r17, r26
+rp_m1:  jnz  r26, rp_mn                    ; its slab stays
+        call rp_put
+        stx.64 r13, r1, r14
+rp_mn:  addi r14, r14, 8
+        lt   r18, r14, r15
+        jnz  r18, rp_m
+        jmp  rp_h
+rp_hr:  ret
+
+; rp_put: the text of the cell r1 (not empty) copied to the new heap: r1 its new cell. Uses r0, r2, r16-r18, r21-r24.
+rp_put: li   r16, 32
+        shr  r2, r1, r16
+        add  r17, r55, r2
+        ldc  r18, 65528
+        le   r18, r17, r18
+        jnz  r18, rp_pc
+        call hpslab
+        mov  r54, r0
+        li   r55, 0
+        li   r16, 16
+        shl  r58, r0, r16
+        add  r58, r58, r50
+rp_pc:  ldc  r18, 0xFFFF
+        and  r23, r1, r18
+        li   r16, 16
+        shr  r24, r1, r16
+        and  r24, r24, r18
+        shl  r23, r23, r16
+        add  r23, r23, r50
+        mov  r21, r58
+        mov  r22, r55
+        copy r21, r23, r2
+        shl  r1, r55, r16
+        or   r1, r1, r54
+        li   r16, 32
+        shl  r17, r2, r16
+        or   r1, r1, r17
+        add  r55, r55, r2
+        ret
+
+; rp_ix: the keys of the index whose root is slab r1 (of the column at base r59, or 0 a composite): r10 the root, r11
+; the slots left, r12 the slot slab's number in the list, r13 its object, r14 a slot's offset, r15 their end. Uses
+; r0-r5, r16-r28, r31-r35.
+rp_ix:  call slab
+        mov  r10, r0
+        ld.32 r11, r10, 4
+        li   r12, 64
+rp_i:   jz   r11, rp_ir
+        ldc  r15, 4096
+        lt   r16, r11, r15
+        jz   r16, rp_if
+        mov  r15, r11
+rp_if:  sub  r11, r11, r15
+        ldx.16 r1, r10, r12
+        addi r12, r12, 2
+        ldc  r16, 0xFFFF
+        and  r1, r1, r16
+        call slab
+        mov  r13, r0
+        li   r14, 4                        ; a slot's second word: its key's node
+        li   r16, 3
+        shl  r15, r15, r16
+rp_is:  ldx.32 r1, r13, r14
+        jz   r1, rp_in2
+        call rp_key
+rp_in2: addi r14, r14, 8
+        lt   r18, r14, r15
+        jnz  r18, rp_is
+        jmp  rp_i
+rp_ir:  ret
+
+; rp_key: the key's node r1 of rp_ix's index. Uses r0-r5, r16-r28, r31-r35.
+rp_key: call nref
+        mov  r31, r0                       ; the node's place
+        mov  r32, r1
+        ldx.64 r33, r31, r32               ; its cell
+        jz   r33, rp_kq
+        jz   r60, rp_k1
+        ldc  r16, 0xFFFF
+        and  r17, r33, r16
+        call rp_sl
+        ldx.64 r17, r28, r27
+        ldc  r16, 0x4000000000000000
+        lt   r17, r17, r16
+        jnz  r17, rp_kq                    ; its slab stays
+rp_k1:
+        jz   r59, rp_ko
+        addi r16, r32, 8                   ; a column's index: the first row of its list
+        ldx.32 r1, r31, r16
+        jz   r1, rp_ko
+        call nref
+        ldx.32 r2, r0, r1
+        ld.32 r16, r47, 4
+        ltu  r17, r2, r16
+        jz   r17, rp_ko                    ; a row that is gone (0.9.0's stale lists)
+        mov  r1, r59
+        call cellr
+        ldx.64 r34, r0, r1
+        jnz  r60, rp_kb
+        eq   r17, r34, r33                 ; counting: one place for both
+        jnz  r17, rp_kq
+        jmp  rp_ko
+rp_kb:
+        li   r16, 32
+        shr  r5, r33, r16                  ; moving: the same bytes?
+        shr  r17, r34, r16
+        ne   r17, r17, r5
+        jnz  r17, rp_ko
+        mov  r1, r33
+        call cbytes
+        mov  r3, r0
+        mov  r4, r1
+        mov  r1, r34
+        call cbytes
+        mov  r2, r1
+        mov  r1, r0
+        call bcmp
+        jz   r0, rp_ko
+rp_kz:  stx.64 r31, r34, r32
+        ret
+rp_ko:  jnz  r60, rp_km                    ; a place of its own
+        mov  r1, r33
+        call rp_live
+rp_kq:  ret
+rp_km:  mov  r1, r33
+        call rp_put
+        stx.64 r31, r1, r32
+        ret
+
+; rp_drop, the host's word 4, for the replay of a log alone: every HNSW and BM25 index of the handle dropped, as an
+; INSERT that finds no room for its row drops its table's. The server had room for each line it logged; a replay may
+; have less, with an index that the server had lost, and rows go before what can be built again.
+rp_drop: li  r8, 0
+rd_t:   ld.32 r16, r46, 8
+        lt   r17, r8, r16
+        jz   r17, rd_x
+        call rp_tab
+        jz   r47, rd_n
+        call h_drop
+        call b_drop
+rd_n:   addi r8, r8, 1
+        jmp  rd_t
+rd_x:   li   r1, 0
+        call ok_int
+        tail finish

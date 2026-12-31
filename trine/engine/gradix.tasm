@@ -1,0 +1,223 @@
+; ---- GROUPBY's ORDER on numbers: a radix sort -------------------------------------------
+; The order is the sort key, then the first-seen place, a NaN after every number and the two zeros one: a stable
+; sort on a key made for it, started from the list (which is in first-seen order), gives exactly that, with no
+; comparison. An entry is 16 bytes (+0 u64 the key, +8 u32 the group); two chunked arrays of them (2,048 a chunk)
+; change sides at each pass; a pass takes one byte of the key, the least first, and is left out when every key has
+; the same byte there. The key: a NaN all ones; a zero of either sign as +0; then the double's bits with the sign bit
+; turned (not negative) or all turned (negative), so that unsigned order is the numbers' order.
+; In the row loops the source chunk, the counters and the destination chunk are held in r16, r28 and r21, the
+; references Trine's plan caches; the destination's is written, so checked, at each entry.
+
+; grad: the list's r1 groups put in the reply's order (descending: S +288). r0 1, or 0 when the engine's memory
+; does not hold the entries: the caller then sorts by comparison. Uses r8-r14 (saved), r0-r2, r16-r37.
+grad:   save r8, r14
+        mov  r8, r1
+        li   r2, 4
+        call anew
+        jz   r0, gr_no
+        mov  r9, r0                        ; this pass's source
+        mov  r1, r8
+        li   r2, 4
+        call anew
+        jz   r0, gr_no
+        mov  r10, r0                       ; its destination
+        ldc  r1, 1024
+        call galloc
+        jz   r0, gr_no
+        mov  r11, r0                       ; 256 counters
+        li   r12, 0
+        li   r13, 0                        ; the keys' bits or-ed
+        li   r14, -1                       ; and and-ed
+        ld.64 r24, r15, 248
+        li   r35, 3
+        ldc  r36, 0x7FFFFFFFFFFFFFFF
+        ldc  r37, -9223372036854775808
+gr_b:   lt   r17, r12, r8
+        jz   r17, gr_p0
+        li   r17, 13                       ; the group at place i of the list
+        shr  r17, r12, r17
+        shl  r17, r17, r35
+        ldx.64 r18, r24, r17
+        ldc  r17, 8191
+        and  r17, r12, r17
+        li   r19, 2
+        shl  r17, r17, r19
+        ldx.32 r19, r18, r17
+        li   r17, 10                       ; its record's sort key
+        shr  r17, r19, r17
+        shl  r17, r17, r35
+        ldx.64 r18, r54, r17
+        ldc  r17, 1023
+        and  r17, r19, r17
+        li   r20, 5
+        shl  r17, r17, r20
+        addi r17, r17, 16
+        ldx.64 r20, r18, r17
+        and  r17, r20, r36
+        ldc  r18, 0x7FF0000000000000
+        lt   r18, r18, r17
+        jz   r18, gr_k1
+        li   r20, -1                       ; a NaN: after everything
+        jmp  gr_k3
+gr_k1:  jnz  r17, gr_k2
+        li   r20, 0                        ; -0 as +0
+gr_k2:  li   r17, 0
+        lt   r18, r20, r17
+        jnz  r18, gr_kn
+        xor  r20, r20, r37
+        jmp  gr_k3
+gr_kn:  li   r17, -1
+        xor  r20, r20, r17
+gr_k3:  or   r13, r13, r20
+        and  r14, r14, r20
+        li   r17, 11                       ; entry i
+        shr  r17, r12, r17
+        shl  r17, r17, r35
+        ldx.64 r18, r9, r17
+        ldc  r17, 2047
+        and  r17, r12, r17
+        li   r22, 4
+        shl  r17, r17, r22
+        stx.64 r18, r20, r17
+        addi r17, r17, 8
+        stx.32 r18, r19, r17
+        addi r12, r12, 1
+        jmp  gr_b
+
+gr_p0:  xor  r13, r13, r14                 ; the bits in which two keys differ
+        ldc  r36, 2047
+        mov  r28, r11
+        li   r12, 0                        ; the pass's shift: 0, 8, .. 56
+gr_ps:  li   r17, 64
+        lt   r17, r12, r17
+        jz   r17, gr_out
+        shr  r17, r13, r12
+        and  r17, r17, r38
+        jz   r17, gr_pn                    ; every key has the same byte here: the pass would move nothing
+        li   r17, 0
+        li   r18, 0
+gr_z:   ldc  r19, 1024
+        lt   r20, r17, r19
+        jz   r20, gr_c0
+        stx.32 r28, r18, r17
+        addi r17, r17, 4
+        jmp  gr_z
+gr_c0:  li   r29, 0                        ; the counting: entries done, the chunk
+        li   r30, 0
+gr_cc:  lt   r17, r29, r8
+        jz   r17, gr_pf
+        shl  r17, r30, r35
+        ldx.64 r16, r9, r17
+        sub  r31, r8, r29
+        ldc  r17, 2048
+        lt   r18, r17, r31
+        jz   r18, gr_c1
+        mov  r31, r17
+gr_c1:  add  r29, r29, r31
+        li   r17, 4
+        shl  r31, r31, r17                 ; the chunk's end in bytes
+        li   r17, 0
+gr_ci:  lt   r18, r17, r31
+        jz   r18, gr_cn
+        ldx.64 r19, r16, r17
+        shr  r19, r19, r12
+        and  r19, r19, r38
+        li   r18, 2
+        shl  r19, r19, r18
+        ldx.32 r20, r28, r19
+        addi r20, r20, 1
+        stx.32 r28, r20, r19
+        addi r17, r17, 16
+        jmp  gr_ci
+gr_cn:  addi r30, r30, 1
+        jmp  gr_cc
+gr_pf:  li   r17, 0                        ; each digit's first place
+        li   r18, 0
+gr_pl:  ldc  r19, 1024
+        lt   r20, r17, r19
+        jz   r20, gr_s0
+        ldx.32 r19, r28, r17
+        stx.32 r28, r18, r17
+        add  r18, r18, r19
+        addi r17, r17, 4
+        jmp  gr_pl
+gr_s0:  li   r29, 0                        ; the move, in the source's order (so equal digits keep theirs)
+        li   r30, 0
+gr_sc:  lt   r17, r29, r8
+        jz   r17, gr_sw
+        shl  r17, r30, r35
+        ldx.64 r16, r9, r17
+        sub  r31, r8, r29
+        ldc  r17, 2048
+        lt   r18, r17, r31
+        jz   r18, gr_s1
+        mov  r31, r17
+gr_s1:  add  r29, r29, r31
+        li   r17, 4
+        shl  r31, r31, r17
+        li   r17, 0
+gr_si:  lt   r18, r17, r31
+        jz   r18, gr_sn
+        ldx.64 r19, r16, r17               ; the key
+        shr  r20, r19, r12
+        and  r20, r20, r38
+        li   r18, 2
+        shl  r20, r20, r18
+        ldx.32 r22, r28, r20               ; its place
+        addi r18, r22, 1
+        stx.32 r28, r18, r20
+        li   r18, 11
+        shr  r20, r22, r18
+        shl  r20, r20, r35
+        ldx.64 r21, r10, r20               ; the destination's chunk
+        and  r22, r22, r36
+        li   r18, 4
+        shl  r22, r22, r18
+        stx.64 r21, r19, r22
+        addi r20, r17, 8
+        ldx.32 r19, r16, r20               ; the group
+        addi r22, r22, 8
+        stx.32 r21, r19, r22
+        addi r17, r17, 16
+        jmp  gr_si
+gr_sn:  addi r30, r30, 1
+        jmp  gr_sc
+gr_sw:  mov  r17, r9                       ; the arrays change sides
+        mov  r9, r10
+        mov  r10, r17
+gr_pn:  addi r12, r12, 8
+        jmp  gr_ps
+
+gr_out: ld.64 r24, r15, 248                ; the list, from the entries in order
+        ld.64 r25, r15, 288
+        li   r12, 0
+gr_o:   lt   r17, r12, r8
+        jz   r17, gr_ok
+        li   r17, 11
+        shr  r17, r12, r17
+        shl  r17, r17, r35
+        ldx.64 r18, r9, r17
+        and  r17, r12, r36
+        li   r19, 4
+        shl  r17, r17, r19
+        addi r17, r17, 8
+        ldx.32 r19, r18, r17
+        mov  r20, r12
+        jz   r25, gr_o1
+        sub  r20, r8, r12
+        addi r20, r20, -1                  ; descending: the same order from its end
+gr_o1:  li   r17, 13
+        shr  r17, r20, r17
+        shl  r17, r17, r35
+        ldx.64 r18, r24, r17
+        ldc  r17, 8191
+        and  r17, r20, r17
+        li   r22, 2
+        shl  r17, r17, r22
+        stx.32 r18, r19, r17
+        addi r12, r12, 1
+        jmp  gr_o
+gr_ok:  li   r0, 1
+        ret
+gr_no:  li   r0, 0
+        ret

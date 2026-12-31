@@ -1,0 +1,294 @@
+; ---- The pairs that bound a block of postings, its room, and the purge that keeps them true ------------
+; A block of the largest class (512 bytes) holds 61 postings, not 63: its last 16 bytes are four pairs (u16 tf,
+; u16 dl), written when a block is linked after it (bjblk): the block's three greatest tf, each with the least dl
+; of its postings of that tf, and for all the others their greatest tf with their least dl (tf 0, dl 65535 where
+; there is none: a w of 0). Every posting has tf at most a pair's and dl at least that pair's. A tombstoned row
+; counts with dl 0. bskip.tasm reads them. A block linked while its term holds under 512 postings gets four pairs
+; of tf 65535 and dl 0 instead, which no search passes over: a chain's first blocks are read while the heap fills
+; in any case, and four in ten of the index's full blocks are such (the INDEX's time).
+; The pairs stay true because: a posting is only appended to a term's last block, whose pairs are never read; a
+; purge takes postings out inside their block (bupone), which can only loosen its pairs; and a row's dl changes
+; only when the row is tombstoned and purged, or when an INSERT lands on an active slot, which bp_add marks in the
+; root (+92) and bskip then passes over nothing.
+; Placement: after everything; reached by the targets of badd's call of bblk for a block after another (bjblk) and
+; of its call of hbref after that (bjhb), and of bpurge's call of bpone (bupone). bm25.tasm's bpone is unreached.
+
+; bjblk: bblk for a block of class r1 after the block at r4 + r5, which gets its pairs when it is of the largest
+; class. One pass over its postings, each as the key tf << 16 | 65535 - dl (a tombstoned row: dl 0): r0, r2, r3
+; the greatest key of each of the three greatest tf seen (0: none), r30 the third's tf << 16; a posting of a lesser
+; tf goes to the rest (r22 their greatest tf, r23 their greatest 65535 - dl), as does the third when a tf not seen
+; before takes a place above it. The loop is written to the hot-loop rule: the block's slab in r16, the chunk of dl
+; in r21, the chunk's change before the head. r0 and r2 as bblk leaves them. Uses r0-r3, r16-r31; keeps r4, r5.
+bjblk:  addi r16, r5, 6
+        ldx.16 r16, r4, r16
+        addi r16, r16, -4
+        jnz  r16, bjblk0                   ; a small block: no pairs
+        addi r16, r11, 16
+        ldx.32 r16, r10, r16
+        ldc  r17, 512
+        lt   r16, r16, r17
+        jz   r16, bj_g
+        ldc  r0, 0x0000FFFF0000FFFF
+        addi r16, r5, 496
+        stx.64 r4, r0, r16
+        addi r16, r5, 504
+        stx.64 r4, r0, r16
+        jmp  bjblk0
+bj_g:   mov  r24, r1
+        addi r16, r5, 4
+        ldx.16 r25, r4, r16                ; its postings
+        li   r16, 3
+        shl  r25, r25, r16
+        addi r29, r5, 8
+        add  r25, r25, r29                 ; from r29 to r25
+        li   r0, 0
+        li   r2, 0
+        li   r3, 0
+        li   r30, 0
+        li   r22, 0
+        li   r23, 0
+        li   r27, -1                       ; the chunk of dl at hand: none (r21 a reference all the same)
+        mov  r16, r4
+        mov  r21, r4
+        jmp  bj_p
+bj_k:   mov  r27, r19                      ; another chunk of dl, 8,192 rows: bdlc, inline
+        add  r20, r19, r19
+        ldc  r17, 2144
+        add  r20, r20, r17
+        ldx.16 r20, r8, r20
+        li   r17, 16
+        shl  r21, r20, r17
+        add  r21, r21, r50
+bj_p:   lt   r17, r29, r25
+        jz   r17, bj_z
+        ldx.32 r18, r16, r29               ; the row
+        li   r17, 13
+        shr  r19, r18, r17
+        ne   r17, r19, r27
+        jnz  r17, bj_k
+        addi r17, r29, 4
+        ldx.32 r20, r16, r17               ; tf
+        addi r29, r29, 8
+        ldc  r17, 8191
+        and  r18, r18, r17
+        li   r17, 2
+        shl  r18, r18, r17
+        ldx.32 r18, r21, r18               ; dl
+        li   r17, 0
+        lt   r17, r18, r17
+        jz   r17, bj_l
+        li   r18, 0                        ; a tombstone: whatever dl its row gets is no less
+bj_l:   ldc  r17, 65535
+        sub  r18, r17, r18                 ; 65535 - dl
+        li   r17, 16
+        shl  r20, r20, r17
+        or   r20, r20, r18                 ; the key
+        xor  r19, r20, r0
+        shr  r19, r19, r17
+        jnz  r19, bj_a
+        lt   r19, r0, r20                  ; the greatest tf's: its least dl
+        jz   r19, bj_p
+        mov  r0, r20
+        jmp  bj_p
+bj_a:   lt   r19, r20, r30
+        jz   r19, bj_b
+        shr  r19, r20, r17                 ; under the third tf: the rest's greatest tf, least dl
+        lt   r31, r22, r19
+        jz   r31, bj_r
+        mov  r22, r19
+bj_r:   lt   r31, r23, r18
+        jz   r31, bj_p
+        mov  r23, r18
+        jmp  bj_p
+bj_b:   xor  r19, r20, r3
+        shr  r19, r19, r17
+        jnz  r19, bj_c
+        lt   r19, r3, r20                  ; the third tf's
+        jz   r19, bj_p
+        mov  r3, r20
+        jmp  bj_p
+bj_c:   xor  r19, r20, r2
+        shr  r19, r19, r17
+        jnz  r19, bj_n
+        lt   r19, r2, r20                  ; the second tf's
+        jz   r19, bj_p
+        mov  r2, r20
+        jmp  bj_p
+bj_n:   shr  r19, r3, r17                  ; a tf not seen, over the third: the third's key goes to the rest
+        lt   r31, r22, r19
+        jz   r31, bj_n1
+        mov  r22, r19
+bj_n1:  ldc  r19, 65535
+        and  r19, r3, r19
+        lt   r31, r23, r19
+        jz   r31, bj_n2
+        mov  r23, r19
+bj_n2:  lt   r19, r0, r20
+        jz   r19, bj_n3
+        mov  r3, r2                        ; the greatest now
+        mov  r2, r0
+        mov  r0, r20
+        jmp  bj_n5
+bj_n3:  lt   r19, r2, r20
+        jz   r19, bj_n4
+        mov  r3, r2                        ; the second
+        mov  r2, r20
+        jmp  bj_n5
+bj_n4:  mov  r3, r20                       ; the third
+bj_n5:  shr  r30, r3, r17
+        shl  r30, r30, r17
+        jmp  bj_p
+bj_z:   ldc  r19, 65535                    ; the pairs: tf | dl << 16 each
+        li   r17, 16
+        and  r18, r0, r19
+        sub  r18, r19, r18
+        shl  r18, r18, r17
+        shr  r20, r0, r17
+        and  r20, r20, r19
+        or   r0, r20, r18
+        and  r18, r2, r19
+        sub  r18, r19, r18
+        shl  r18, r18, r17
+        shr  r20, r2, r17
+        and  r20, r20, r19
+        or   r2, r20, r18
+        and  r18, r3, r19
+        sub  r18, r19, r18
+        shl  r18, r18, r17
+        shr  r20, r3, r17
+        and  r20, r20, r19
+        or   r3, r20, r18
+        sub  r18, r19, r23
+        shl  r18, r18, r17
+        and  r22, r22, r19
+        or   r22, r22, r18
+        li   r17, 32
+        shl  r2, r2, r17
+        or   r0, r0, r2
+        shl  r22, r22, r17
+        or   r3, r3, r22
+        addi r16, r5, 496
+        stx.64 r4, r0, r16
+        addi r16, r5, 504
+        stx.64 r4, r3, r16
+        mov  r1, r24
+bjblk0: call bblk
+        ret
+
+; bjhb: hbref, and the room r3 of a block of the largest class made 61. Uses r16, r17.
+bjhb:   call hbref
+        addi r16, r3, -63
+        jnz  r16, bjh_r
+        li   r3, 61
+bjh_r:  ret
+
+; bupone: the term at r10 + r11 without rows r24 and r25 (bpurge's bpone): each posting of theirs out of its own
+; block, the block's later postings one place down; a block left empty out of the chain and freed; then the
+; term's record set from the last block left. A term that holds neither row is not written. Uses r13, r14, r0, r1,
+; r16-r19, r26-r37.
+bupone: addi r16, r11, 8
+        ldx.32 r27, r10, r16               ; the block read: the first
+        li   r30, 0                        ; the last block that stays (0: none yet), its object r28 and offset r29
+        li   r37, 0                        ; the postings taken out
+bu_b:   jz   r27, bu_e
+        mov  r1, r27
+        call hbref
+        mov  r33, r0
+        mov  r34, r1
+        addi r16, r34, 4
+        ldx.16 r35, r33, r16               ; its postings
+        ldx.32 r26, r33, r34               ; its next
+        li   r36, 0                        ; read
+        li   r31, 0                        ; kept
+bu_p:   lt   r16, r36, r35
+        jz   r16, bu_q
+        li   r16, 3
+        shl  r16, r36, r16
+        add  r16, r16, r34
+        addi r16, r16, 8
+        ldx.64 r13, r33, r16
+        addi r36, r36, 1
+        ldc  r17, 0xFFFFFFFF
+        and  r14, r13, r17
+        eq   r16, r14, r24
+        jnz  r16, bu_p
+        eq   r16, r14, r25
+        jnz  r16, bu_p
+        addi r17, r31, 1
+        eq   r16, r17, r36
+        jnz  r16, bu_k                     ; none taken out before it in this block: it is in its place
+        li   r16, 3
+        shl  r16, r31, r16
+        add  r16, r16, r34
+        addi r16, r16, 8
+        stx.64 r33, r13, r16
+bu_k:   addi r31, r31, 1
+        jmp  bu_p
+bu_q:   eq   r16, r31, r35
+        jnz  r16, bu_s                     ; neither row in this block
+        sub  r16, r35, r31
+        add  r37, r37, r16
+        addi r16, r34, 4
+        stx.16 r33, r31, r16
+        jnz  r31, bu_s
+        jz   r30, bu_h                     ; empty: out of the chain
+        stx.32 r28, r26, r29
+        jmp  bu_f
+bu_h:   addi r16, r11, 8
+        stx.32 r10, r26, r16               ; it was the term's first
+bu_f:   mov  r1, r27
+        call bbfree
+        mov  r27, r26
+        jmp  bu_b
+bu_s:   mov  r30, r27
+        mov  r28, r33
+        mov  r29, r34
+        mov  r27, r26
+        jmp  bu_b
+bu_e:   jz   r37, bu_r
+        addi r17, r11, 16                  ; its postings: those kept
+        ldx.32 r16, r10, r17
+        sub  r16, r16, r37
+        stx.32 r10, r16, r17
+        jnz  r30, bu_l
+        li   r16, 0                        ; nothing left: no block (the first is 0 by now)
+        addi r17, r11, 12
+        stx.32 r10, r16, r17
+        addi r17, r11, 24                  ; no last block, no last tf
+        stx.64 r10, r16, r17
+        li   r16, -1
+        addi r17, r11, 20
+        stx.32 r10, r16, r17
+        ret
+bu_l:   addi r17, r11, 12
+        stx.32 r10, r30, r17               ; the last block that stays is the term's last
+        addi r16, r29, 4
+        ldx.32 r18, r28, r16
+        ldc  r16, 65535
+        and  r19, r18, r16                 ; its postings
+        li   r16, 16
+        shr  r18, r18, r16                 ; its class
+        li   r16, 4
+        shl  r16, r16, r18
+        addi r16, r16, -1                  ; its room: (4 << class) - 1, 61 in the largest class
+        addi r17, r18, -4
+        jnz  r17, bu_m
+        li   r16, 61
+bu_m:   addi r17, r11, 24
+        stx.16 r10, r19, r17
+        addi r17, r11, 26
+        stx.16 r10, r16, r17
+        li   r16, 3                        ; and its last posting: the row and tf
+        shl  r16, r19, r16
+        add  r16, r16, r29
+        ldx.64 r13, r28, r16
+        ldc  r16, 0xFFFFFFFF
+        and  r17, r13, r16
+        addi r16, r11, 20
+        stx.32 r10, r17, r16
+        li   r16, 32
+        shr  r17, r13, r16
+        addi r16, r11, 28
+        stx.32 r10, r17, r16
+bu_r:   ret
+

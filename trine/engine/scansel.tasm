@@ -1,0 +1,207 @@
+; ---- SELGT's scan on worker VMs ---------------------------------------------------------------------
+; SELGT scanned its column on the line's own thread; scan.tasm's workers take it here by one op more, 19: a part's
+; table (201 slots: 4,020 bytes) holds, at +0, the count of its matching rows and from +4 their row numbers, four
+; bytes each, in row order, up to 1,000. The parts cover every chunk once and are taken in row order, so the rows
+; are written in the order the line alone writes them. Two targets in older files reach this one, each an
+; instruction of the length it had: select.tasm's v_selgt (call sc_sg), hbatch.tasm's v_hsrw (jz r0, v_sgw).
+; SG_ROWS, the rows from which the workers are asked: 500,000 (a smaller column lies in the cache, and
+; the line alone scans it in less time than waking the workers takes; MIN, MAX and FCOUNT ask from 50,000).
+
+; sc_sg: v_selgt's call in the place of gtrange (r1 the threshold, r11 too; r12 the column's base; r30, r31 the
+; range). With SG_ROWS rows or more (r52) the workers are asked; when the parts came back each is taken (GTAKE) and
+; its rows written as v_selgt's loop writes them (the separator, the flush at 64 bytes left, the stop when the host
+; wants no more), and the verb ends at sg_end: this call does not return then, and the halt at finish ends the run
+; one call deep. A part the host does not hand over: v_selgt's loop goes on alone from that part's first chunk
+; (a part is ceil(chunks / parts) chunks). GBATCH's 0: as gtrange, and the line scans alone.
+; A dense filter is not sent: the first chunk is counted (one vsel.f64, no destination), and when that many
+; matches a chunk would pass 1,000 a part with 24 parts (the count times the chunks over 24,000), the workers'
+; pass would be thrown away, so the line scans alone at once.
+; Registers: what v_selgt's loop keeps, which emitrow2 leaves alone: r8 first, r9 the part's table, r55 the part,
+; r56 the next row number's byte, r57 the parts, r58 the rows still to write, r61 chunks a part.
+sc_sg:  call gtrange
+        ldc  r16, 500000
+        lt   r17, r52, r16
+        jnz  r17, sg_r
+        mov  r1, r12
+        call cscan                         ; r60 cells a chunk (v_selgt calls it again: the same)
+        ldc  r1, 4020
+        alloc.arena r21, r1
+        jz   r21, sg_r
+        add  r7, r52, r60
+        addi r7, r7, -1
+        div  r7, r7, r60                   ; the column's chunks
+        mov  r20, r7
+        li   r16, 0
+        ldx.16 r17, r59, r16
+        li   r16, 16
+        shl  r17, r17, r16
+        add  r61, r17, r50                 ; the first chunk
+        li   r62, 0
+        li   r26, 0                        ; vsel's destination: none, the count only
+        li   r27, 0
+        mov  r29, r60
+        vsel.f64 r26, r61, r29             ; its matches
+        mul  r16, r29, r20
+        ldc  r17, 24000
+        lt   r18, r17, r16
+        jnz  r18, sg_r
+        sub  r1, r47, r50
+        mov  r2, r12
+        mov  r3, r12
+        li   r4, 19
+        mov  r5, r11
+        li   r6, 201
+        host 4135                          ; GBATCH
+        jz   r0, sg_r
+        mov  r57, r0                       ; the parts
+        mov  r9, r21
+        mov  r54, r30                      ; the range, should the line go on alone
+        mov  r53, r31
+        add  r61, r20, r57
+        addi r61, r61, -1
+        div  r61, r61, r57                 ; chunks a part
+        li   r55, 0
+        li   r8, 1
+sg_p:   mov  r1, r9
+        mov  r2, r55
+        host 4139                          ; GTAKE
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, sg_pd
+        ld.32 r58, r9, 0                   ; the part's rows
+        li   r56, 4
+sg_pl:  jz   r58, sg_pn
+        addi r58, r58, -1
+        jnz  r8, sg_pf
+        addi r16, r45, 1
+        ldc  r17, 65536
+        lt   r18, r16, r17
+        jz   r18, sg_pf
+        li   r1, 59                        ; ';'
+        call out_b
+sg_pf:  li   r8, 0
+        ldx.32 r1, r9, r56
+        call emitrow2
+        addi r56, r56, 4
+        addi r16, r45, 64
+        ldc  r17, 65536
+        lt   r18, r17, r16
+        jz   r18, sg_pl
+        call flush
+        jnz  r0, sg_pl
+        li   r2, -1
+        host 4139                          ; the host wants no more: the line is done with the parts
+        tail sg_stop
+sg_pn:  addi r55, r55, 1
+        lt   r16, r55, r57
+        jnz  r16, sg_p
+        li   r2, -1
+        host 4139
+        tail sg_end
+sg_pd:  li   r2, -1                        ; a part the host does not hold: the line alone from its first chunk
+        host 4139
+        mul  r55, r55, r61
+        mul  r11, r55, r60
+        ldc  r16, 32764
+        alloc.arena r9, r16                ; a chunk's indices, as v_selgt's
+        tail sg_ch
+sg_r:   ret
+
+; v_sgw: the host's internal line "\0HSR" on a worker, from v_hsrw when HWORK knows no batch. An op other than 19
+; is v_scw's (scan.tasm), which asks GWORK again. Else each part the host gives (GNEXT) is scanned a chunk a
+; vsel.f64, as the line's own, and its matches' row numbers put into the part's table; a part with more than
+; 1,000, or a table that cannot be had, refuses the run (GPUT -1) and the line scans alone.
+; Every way out to older code is a tail (at the top level a jump): to Trine's planner a jump back is a loop
+; around everything between.
+; Registers: r8 the part's next row, r9 rows, r11 the column's base, r12 the part's end, r13 a chunk's indices
+; (r14 0, their offset), r23 the part's matches, r24 a chunk's cells, r25 the part, r28 its table, r29 a chunk's
+; matches, r30, r31 the range, r56 cells a chunk, r57 the directory, r59 the chunk, r61, r62 its span.
+v_sgw:  host 4136                          ; GWORK
+        jz   r0, sgw_o
+        li   r16, 19
+        ne   r17, r5, r16
+        jnz  r17, sgw_o
+        mov  r60, r2
+        mov  r11, r4
+        mov  r26, r6
+        li   r2, 0
+        call handle
+        jz   r0, sgw_b
+        add  r47, r60, r50
+        ld.32 r9, r47, 4                   ; rows
+        addi r16, r11, 100
+        ldx.32 r56, r47, r16               ; cells a chunk
+        addi r16, r11, 84
+        ldx.32 r57, r47, r16
+        li   r37, 16
+        shl  r57, r57, r37
+        add  r57, r57, r50                 ; the column's directory
+        mov  r1, r26
+        call gtrange                       ; r30, r31 the range, as the line's own
+        ldc  r16, 32764
+        alloc.arena r13, r16
+        jz   r13, sgw_e                    ; no room: this worker takes no part
+        li   r14, 0
+        li   r62, 0
+sgw_p:  host 4137                          ; GNEXT
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, sgw_e
+        mov  r25, r0
+        mov  r59, r1
+        mov  r12, r2
+        ldc  r1, 4020
+        alloc.arena r28, r1
+        jz   r28, sgw_f
+        mul  r8, r59, r56                  ; the part's first row
+        li   r23, 0
+sgw_c:  lt   r17, r59, r12
+        jz   r17, sgw_u
+        lt   r17, r8, r9
+        jz   r17, sgw_u
+        add  r17, r59, r59
+        ldx.16 r18, r57, r17
+        shl  r18, r18, r37
+        add  r61, r18, r50                 ; the chunk
+        sub  r29, r9, r8                   ; its cells: a chunk's, or the rows left
+        lt   r17, r56, r29
+        jz   r17, sgw_0
+        mov  r29, r56
+sgw_0:  mov  r24, r29
+        vsel.f64 r13, r61, r29             ; r29 the chunk's matches, their places at r13
+        add  r16, r23, r29
+        ldc  r17, 1000
+        lt   r18, r17, r16
+        jnz  r18, sgw_f                    ; too many for a part's table
+        li   r19, 0
+        addi r20, r23, 1
+        add  r20, r20, r20
+        add  r20, r20, r20                 ; the next row number's byte: 4 + 4 * matches
+        mov  r23, r16
+sgw_m:  jz   r29, sgw_n
+        ldx.32 r16, r13, r19
+        add  r16, r16, r8
+        stx.32 r28, r16, r20
+        addi r19, r19, 4
+        addi r20, r20, 4
+        addi r29, r29, -1
+        jmp  sgw_m
+sgw_n:  add  r8, r8, r24
+        addi r59, r59, 1
+        jmp  sgw_c
+sgw_u:  li   r17, 0
+sgw_v:  stx.32 r28, r23, r17
+        mov  r1, r25
+        mov  r2, r28
+        li   r3, 1
+        host 4138                          ; GPUT
+        jmp  sgw_p
+sgw_f:  mov  r1, r25                       ; the run is refused
+        li   r2, 0
+        li   r3, -1
+        host 4138
+sgw_e:  li   r1, 0
+        call ok_int
+        tail finish
+sgw_o:  tail v_scw
+sgw_b:  tail bad

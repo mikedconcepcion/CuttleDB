@@ -1,0 +1,475 @@
+; ---- GROUPBY, after the scan: the values, HAVING's list, ORDER's sort keys, the reply, the exits,
+; a test's order (wz_hash), and the helpers (grec, wkeep, wgrow, gkey, grepr). group.tasm's state object S and registers.
+
+ws_done: call ngend                         ; S+232 = r55 (numshow.tasm)
+        li   r8, 0                         ; the value: COUNT as a double, AVG the sum over the rows
+        jz   r10, wv_lp
+        li   r16, 4
+        ne   r17, r10, r16
+        jnz  r17, wh_go
+wv_lp:  lt   r16, r8, r55
+        jz   r16, wh_go
+        mov  r1, r8
+        call grec
+        addi r16, r1, 4
+        ldx.32 r17, r0, r16
+        i2f  r17, r17
+        addi r16, r1, 8
+        jnz  r10, wv_avg
+        stx.64 r0, r17, r16
+        jmp  wv_nx
+wv_avg: ldx.64 r18, r0, r16
+        fdiv r18, r18, r17
+        stx.64 r0, r18, r16
+wv_nx:  addi r8, r8, 1
+        jmp  wv_lp
+
+wh_go:  mov  r1, r55                       ; the list: the groups HAVING keeps, in order
+        li   r2, 2
+        call anew
+        jz   r0, wq_oom
+        st.64 r15, r0, 248
+        mov  r14, r0
+        li   r8, 0
+        li   r9, 0
+        ld.64 r56, r15, 160
+        ld.64 r57, r15, 144
+        ld.64 r58, r15, 152
+wh_lp:  lt   r16, r8, r55
+        jz   r16, wh_end
+        mov  r1, r8
+        call wkeep
+        jz   r0, wh_nx
+        mov  r1, r14
+        mov  r2, r9
+        call a32
+        stx.32 r0, r8, r1
+        addi r9, r9, 1
+wh_nx:  addi r8, r8, 1
+        jmp  wh_lp
+wh_end: st.64 r15, r9, 256
+        ld.64 r16, r15, 168
+        li   r17, 0
+        lt   r18, r16, r17
+        jnz  r18, wl_go
+        li   r13, 0                        ; ORDER: the sort keys (0 the value, 1 the key's integer, 2 the text)
+        jnz  r16, wt_set
+        li   r13, 1
+        ld.64 r16, r15, 192
+        jnz  r16, wt_set
+        li   r13, 2
+        li   r16, 1
+        st.64 r15, r16, 280
+        call hnew
+        jz   r0, wq_oom
+        st.64 r15, r0, 264
+wt_set: li   r8, 0
+wt_lp:  lt   r16, r8, r9
+        jz   r16, wt_end
+        mov  r1, r14
+        mov  r2, r8
+        call a32
+        ldx.32 r1, r0, r1
+        call grec
+        mov  r60, r0
+        mov  r61, r1
+        li   r16, 1
+        lt   r17, r13, r16
+        jnz  r17, wt_v
+        eq   r17, r13, r16
+        jnz  r17, wt_k
+        ldx.32 r1, r60, r61
+        ld.64 r2, r15, 272
+        call grepr
+        mov  r56, r0
+        ld.64 r1, r15, 264
+        ld.64 r2, r15, 272
+        li   r3, 0
+        mov  r4, r56
+        call hput
+        li   r16, -1
+        eq   r17, r0, r16
+        jnz  r17, wq_oom
+        addi r16, r61, 16
+        stx.32 r60, r0, r16
+        addi r16, r61, 20
+        stx.32 r60, r56, r16
+        jmp  wt_nx
+wt_v:   addi r16, r61, 8
+        ldx.64 r17, r60, r16
+        addi r16, r61, 16
+        stx.64 r60, r17, r16
+        jmp  wt_nx
+wt_k:   ldx.32 r2, r60, r61                ; (double)(int64_t) of the first row's key
+        ld.32 r1, r15, 384
+        call cellr
+        ldx.64 r1, r0, r1
+        call ncast
+        mov  r17, r0
+        addi r16, r61, 16
+        stx.64 r60, r17, r16
+wt_nx:  addi r8, r8, 1
+        jmp  wt_lp
+wt_end: ld.64 r14, r15, 176
+        st.64 r15, r14, 288                ; descending: the whole order reversed
+        ld.64 r16, r15, 184                ; LIMIT n under the groups kept, and few against them (or texts, or few
+        li   r17, 0                        ; groups): the first n picked with a heap, then those sorted
+        lt   r18, r16, r17
+        jnz  r18, wt_all
+        lt   r18, r16, r9
+        jz   r18, wt_all
+        ld.64 r17, r15, 280
+        jnz  r17, wt_heap
+        li   r17, 64
+        lt   r18, r9, r17
+        jnz  r18, wt_heap
+        li   r17, 4
+        shl  r17, r16, r17
+        lt   r18, r9, r17                  ; numbers, and n over a sixteenth of the groups: all sorted by radix
+        jnz  r18, wt_all
+wt_heap: mov r1, r9
+        mov  r2, r16
+        call gsel
+        ld.64 r1, r15, 184
+        call gsort
+        jmp  wl_go
+wt_all: ld.64 r17, r15, 280
+        jnz  r17, wt_cmp                   ; by text: by comparison
+        li   r17, 64
+        lt   r18, r9, r17
+        jnz  r18, wt_cmp
+        mov  r1, r9
+        call grad                          ; numbers: a radix sort (gradix.tasm); 0 when it finds no memory
+        jnz  r0, wl_go
+wt_cmp: mov  r1, r9
+        call gsort
+
+wl_go:  ld.64 r14, r15, 248
+        ld.64 r9, r15, 256
+        ld.64 r16, r15, 184
+        li   r17, 0
+        lt   r18, r16, r17
+        jnz  r18, wo_go
+        lt   r18, r16, r9
+        jz   r18, wo_go
+        mov  r9, r16
+wo_go:  call bigrep
+        ldd  r1, s_okbr
+        li   r2, 5
+        call out_lit
+        li   r8, 0
+wo_lp:  lt   r16, r8, r9
+        jz   r16, wo_tail
+        jz   r8, wo_r
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, wo_r
+        li   r1, 59                        ; ';'
+        call out_b
+wo_r:   mov  r1, r14
+        mov  r2, r8
+        call a32
+        ldx.32 r1, r0, r1
+        call grec
+        mov  r60, r0
+        mov  r61, r1
+        ld.64 r16, r15, 280
+        jz   r16, wo_b
+        addi r16, r61, 16                  ; sorted by text: it is in the display heap
+        ldx.32 r2, r60, r16
+        ld.64 r1, r15, 264
+        call hget
+        addi r16, r61, 20
+        ldx.32 r3, r60, r16
+        mov  r2, r1
+        mov  r1, r0
+        call out_tx2
+        jmp  wo_v
+wo_b:   ldx.32 r1, r60, r61
+        ld.64 r2, r15, 272
+        call grepr
+        mov  r3, r0
+        ld.64 r1, r15, 272
+        li   r2, 0
+        call out_tx2
+wo_v:   ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, wo_n
+        li   r1, 58                        ; ':'
+        call out_b
+wo_n:   jnz  r10, wo_g
+        addi r16, r61, 4
+        ldx.32 r1, r60, r16
+        call oint
+        jmp  wo_f
+wo_g:   addi r16, r61, 8
+        ldx.64 r1, r60, r16
+        mov  r2, r51
+        call ngval                         ; numshow.tasm
+        call out_txt
+wo_f:   addi r16, r45, 64
+        ldc  r17, 65536
+        lt   r18, r17, r16
+        jz   r18, wo_nx
+        call flush
+        jz   r0, wq_stop
+wo_nx:  addi r8, r8, 1
+        jmp  wo_lp
+wo_tail: addi r16, r45, 3
+        ldc  r17, 65536
+        lt   r18, r16, r17
+        jz   r18, finish
+        li   r1, 93                        ; ']'
+        call out_b
+        li   r1, 13
+        call out_b
+        li   r1, 10
+        call out_b
+        jmp  finish
+wq_stop: li  r45, 0
+        jmp  finish
+wq_oom: li   r45, 0                        ; past the engine's memory
+        ldd  r1, s_oom
+        li   r2, 10
+        call out_lit
+        jmp  finish
+
+; wz_hash: for a test, the groups listed in the map's order: bucket by bucket.
+wz_hash: li  r8, 0
+wz_b:   addi r16, r53, 1
+        lt   r17, r8, r16
+        jz   r17, wh_end
+        mov  r1, r52
+        mov  r2, r8
+        call a32
+        ldx.32 r59, r0, r1
+wz_c:   jz   r59, wz_n
+        addi r1, r59, -1
+        call wkeep
+        jz   r0, wz_s
+        mov  r1, r14
+        mov  r2, r9
+        call a32
+        addi r16, r59, -1
+        stx.32 r0, r16, r1
+        addi r9, r9, 1
+wz_s:   addi r1, r59, -1
+        call grec
+        addi r16, r1, 28
+        ldx.32 r59, r0, r16
+        jmp  wz_c
+wz_n:   addi r8, r8, 1
+        jmp  wz_b
+
+; grec: group r1's record: r0 its chunk, r1 its offset (r54 the records' directory). Uses r16, r17.
+grec:   li   r16, 10
+        shr  r17, r1, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r0, r54, r17
+        ldc  r16, 1023
+        and  r1, r1, r16
+        li   r16, 5
+        shl  r1, r1, r16
+        ret
+
+; wkeep: r0 1 if HAVING keeps group r1 (r56 given, r57 its op, r58 its threshold), comparing doubles as 0.9.0 does:
+; a NaN keeps nothing. Uses r16-r18.
+wkeep:  li   r0, 1
+        jz   r56, wk_e
+        call grec
+        addi r16, r1, 8
+        ldx.64 r17, r0, r16
+        li   r16, 1
+        lt   r18, r57, r16
+        jnz  r18, wk_gt
+        eq   r18, r57, r16
+        jnz  r18, wk_lt
+        feq  r0, r17, r58
+        ret
+wk_gt:  flt  r0, r58, r17
+        ret
+wk_lt:  flt  r0, r17, r58
+wk_e:   ret
+
+; wgrow: the buckets doubled and every group linked in again (r52, r53 set; r54 the records, r55 groups); r0 0 when
+; the memory runs out. Uses r8-r11 (saved), r16, r17.
+wgrow:  save r8, r11
+        addi r8, r53, 1
+        add  r8, r8, r8
+        mov  r1, r8
+        li   r2, 2
+        call anew
+        jz   r0, wg_e
+        mov  r52, r0
+        addi r53, r8, -1
+        li   r9, 0
+wg_lp:  lt   r16, r9, r55
+        jz   r16, wg_ok
+        mov  r1, r9
+        call grec
+        mov  r10, r0
+        mov  r11, r1
+        addi r16, r11, 24
+        ldx.32 r2, r10, r16
+        and  r2, r2, r53
+        mov  r1, r52
+        call a32
+        ldx.32 r17, r0, r1
+        addi r16, r11, 28
+        stx.32 r10, r17, r16
+        addi r17, r9, 1
+        stx.32 r0, r17, r1
+        addi r9, r9, 1
+        jmp  wg_lp
+wg_ok:  li   r0, 1
+wg_e:   ret
+
+; gkey: row r1's key over S's columns into the key buffer from 0 (0.9.0's canon): each column's canonical text (a
+; string's bytes, a number by cnum), 0x1f between them while under 1,023 bytes, all cut at 1,023; r0 its length.
+; Uses r8-r13 (saved), r0-r2, r16-r23.
+gkey:   save r8, r13
+        mov  r8, r1
+        call kbuf
+        mov  r9, r0
+        li   r10, 0
+        li   r11, 0
+        ld.64 r12, r15, 128
+wy_lp:  lt   r16, r11, r12
+        jz   r16, wy_end
+        jz   r11, wy_c
+        li   r16, 1023
+        le   r17, r16, r10
+        jnz  r17, wy_c
+        li   r16, 31
+        stx.8 r9, r16, r10
+        addi r10, r10, 1
+wy_c:   li   r16, 2
+        shl  r16, r11, r16
+        addi r16, r16, 384
+        ldx.32 r1, r15, r16
+        addi r16, r11, 512
+        ldx.8 r13, r15, r16
+        and  r13, r13, r38
+        mov  r2, r8
+        call cellr
+        ldx.64 r1, r0, r1
+        li   r16, 2
+        ne   r17, r13, r16
+        jnz  r17, wy_num
+        call cbytes
+        mov  r22, r0
+        mov  r23, r1
+        jmp  wy_put
+wy_num: call cnum
+        mov  r2, r0
+        mov  r22, r51
+        li   r23, 0
+wy_put: li   r16, 1023
+        sub  r16, r16, r10
+        lt   r17, r2, r16
+        jz   r17, wy_cl
+        mov  r16, r2
+wy_cl:  jz   r16, wy_nx
+        mov  r20, r9
+        mov  r21, r10
+        copy r20, r22, r16
+        add  r10, r10, r16
+wy_nx:  addi r11, r11, 1
+        jmp  wy_lp
+wy_end: mov  r0, r10
+        ret
+
+; grepr: 0.9.0's repr of row r1 into object r2 from 0: each column '"'-quoted raw bytes for a string, %lld of
+; (int64_t) for a number, joined by '|', the whole cut at 2,047 bytes (no closing quote then); r0 its length.
+; Uses r8-r14 (saved), r0-r3, r16-r23.
+grepr:  save r8, r14
+        mov  r8, r1
+        mov  r9, r2
+        li   r10, 0
+        li   r11, 0
+        ld.64 r12, r15, 128
+wr_lp:  lt   r16, r11, r12
+        jz   r16, wr_end
+        ldc  r16, 2047
+        le   r17, r16, r10
+        jnz  r17, wr_end
+        jz   r11, wr_c
+        li   r16, 124                      ; '|'
+        stx.8 r9, r16, r10
+        addi r10, r10, 1
+wr_c:   li   r16, 2
+        shl  r16, r11, r16
+        addi r16, r16, 384
+        ldx.32 r1, r15, r16
+        addi r16, r11, 512
+        ldx.8 r13, r15, r16
+        and  r13, r13, r38
+        mov  r2, r8
+        call cellr
+        ldx.64 r14, r0, r1
+        li   r16, 2
+        eq   r17, r13, r16
+        jnz  r17, wr_s
+        mov  r1, r14
+        mov  r0, r1
+        mov  r1, r0
+        call ntext                         ; numshow.tasm
+        mov  r3, r0
+        mov  r1, r51
+        li   r2, 0
+        call grput
+        jmp  wr_nx
+wr_s:   ldd  r1, s_dq
+        li   r2, 0
+        li   r3, 1
+        call grput
+        mov  r1, r14
+        call cbytes
+        mov  r3, r2
+        mov  r2, r1
+        mov  r1, r0
+        call grput
+        ldd  r1, s_dq
+        li   r2, 0
+        li   r3, 1
+        call grput
+wr_nx:  addi r11, r11, 1
+        jmp  wr_lp
+wr_end: mov  r0, r10
+        ret
+
+; grput: grepr's: the r3 bytes of object r1 from r2 to r9 at r10, as many as fit under 2,047; r10 moves.
+; Uses r16, r17, r20-r23.
+grput:  ldc  r16, 2047
+        sub  r16, r16, r10
+        lt   r17, r3, r16
+        jz   r17, wu_c
+        mov  r16, r3
+wu_c:   jz   r16, wu_e
+        mov  r20, r9
+        mov  r21, r10
+        mov  r22, r1
+        mov  r23, r2
+        copy r20, r22, r16
+        add  r10, r10, r16
+wu_e:   ret
+
+.data s_groupby
+.ascii "GROUPBY "
+.data s_by
+.ascii "BY "
+.data s_having
+.ascii "HAVING "
+.data s_order
+.ascii "ORDER "
+.data s_limit
+.ascii "LIMIT "
+.data s_gvec
+.ascii "-ERR group_col cannot be VEC\r\n"
+.data s_anum
+.ascii "-ERR agg_col must be numeric\r\n"
+.data s_oom
+.ascii "-ERR oom\r\n"
+.data s_dq
+.ascii "\""

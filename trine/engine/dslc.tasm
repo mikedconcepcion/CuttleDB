@@ -1,0 +1,338 @@
+; ---- BSEARCH's compiled filter (text search speed): the program decoded once a line ----------------------
+; dcomp decodes the postfix program (s_dst) into one table; dblock then runs it over a block of rows at a time, each
+; test in a tight loop over its column, in place of deval's three ent calls, cellr's division and the operator
+; chain on every row. The table (a galloc object, so reached by index: a reference cannot move past its header):
+;   +0 the entries   +8 B, the rows a block   +16 the vector stack (its maximum depth x B bytes)   +24 the strings
+; then from +32, 64 bytes an entry:
+;   +0 u8 the kind (0 a number test, 1 a string test, 2 a scoring atom, 3 AND, 4 OR)
+;   +1 u8 a number test's inversion   +2 u8 its answer when either side is a NaN (1 for !=)   +3 u8 the number is a
+;   NaN (data bit 40)   +4 u8 a string test's mask: bit 0 when less passes, bit 1 equal, bit 2 greater
+;   +8 a number test's low key, a string's start   +16 its span (a key passes when key - low < span, unsigned,
+;   then the inversion), a string's length
+;   +24 the column's directory   +32 u32 its cells a chunk   +36 u32 the next chunk   +40 its bytes a cell
+;   +48 the cursor's chunk   +56 u32 its byte offset there   +60 u32 the cells left there
+; A cursor starts with no cells left, so row 0 loads chunk 0; it then moves a cell a row, as cellr finds row r: chunk
+; r / cells a chunk, offset (r mod cells a chunk) x bytes a cell. Keys are wkey's: = is [K, K]; != that, inverted;
+; < is [0, K); <= [0, K]; > is <= inverted; >= (and deval's reading of any operator past 5) is < inverted.
+
+; dcomp: r0 the program of s_dst compiled, every cursor before row 0 of the table r47; 0 when it has over 1,023
+; entries or galloc refuses (deval then: no reply changes). Uses r8-r13 (saved), r0-r7, r16-r21.
+dcomp:  save r8, r13
+        ldd  r20, s_dst
+        ld.64 r10, r20, 32
+        ldc  r16, 1023
+        lt   r17, r16, r10
+        jnz  r17, dcp_no
+        li   r16, 6
+        shl  r1, r10, r16
+        addi r1, r1, 32
+        call galloc
+        jz   r0, dcp_no
+        mov  r11, r0
+        st.64 r11, r10, 0
+        ld.64 r16, r20, 48
+        st.64 r11, r16, 24
+        li   r8, 32                        ; the entry's byte
+        li   r9, 0
+        li   r12, 0                        ; the stack's depth
+        li   r13, 1                        ; its greatest
+dcp_l:  lt   r16, r9, r10
+        jz   r16, dcp_s
+        ldd  r20, s_dst
+        ld.64 r1, r20, 24
+        mov  r2, r9
+        call ent
+        li   r16, 7
+        and  r7, r0, r16
+        stx.8 r11, r7, r8
+        li   r16, 3
+        lt   r17, r7, r16
+        jnz  r17, dcp_up
+        addi r12, r12, -1                  ; AND, OR
+        jmp  dcp_n
+dcp_up: addi r12, r12, 1
+        lt   r17, r13, r12
+        jz   r17, dcp_d
+        mov  r13, r12
+dcp_d:  li   r16, 2
+        lt   r17, r7, r16
+        jz   r17, dcp_n                    ; a scoring atom: the kind is all
+        li   r16, 3
+        shr  r6, r0, r16
+        ld.64 r1, r20, 40
+        mov  r2, r6
+        call ent
+        mov  r3, r0                        ; word 0
+        ld.64 r1, r20, 40
+        addi r2, r6, 1
+        call ent
+        mov  r4, r0                        ; word 1
+        li   r16, 32
+        shr  r21, r3, r16
+        li   r16, 255
+        and  r21, r21, r16                 ; the operator
+        li   r16, 5
+        lt   r17, r16, r21
+        jz   r17, dcp_o
+        li   r21, 5
+dcp_o:  jnz  r7, dcp_st
+        li   r16, 1                        ; a number: its answer for a NaN, its NaN, its range
+        eq   r17, r21, r16
+        addi r16, r8, 2
+        stx.8 r11, r17, r16
+        li   r16, 40
+        shr  r17, r3, r16
+        li   r16, 1
+        and  r17, r17, r16
+        addi r16, r8, 3
+        stx.8 r11, r17, r16
+        li   r16, 2
+        lt   r17, r21, r16
+        jz   r17, dcp_r
+        mov  r18, r4                       ; = and !=: [K, K], != inverted
+        li   r19, 1
+        mov  r17, r21
+        jmp  dcp_w
+dcp_r:  li   r18, 0                        ; [0, K) or [0, K]; > and >= inverted
+        mov  r19, r4
+        li   r16, 3
+        eq   r17, r21, r16
+        li   r16, 4
+        eq   r20, r21, r16
+        or   r17, r17, r20
+        add  r19, r19, r17
+        li   r16, 4
+        lt   r17, r21, r16
+        li   r16, 1
+        xor  r17, r17, r16
+dcp_w:  addi r16, r8, 1
+        stx.8 r11, r17, r16
+        addi r16, r8, 8
+        stx.64 r11, r18, r16
+        addi r16, r8, 16
+        stx.64 r11, r19, r16
+        jmp  dcp_c
+dcp_st: ldd  r16, s_dmask                  ; a string: its mask, start and length
+        ldx.8 r17, r16, r21
+        addi r16, r8, 4
+        stx.8 r11, r17, r16
+        ldc  r17, 0xFFFFFFFF
+        and  r17, r4, r17
+        addi r16, r8, 8
+        stx.64 r11, r17, r16
+        li   r17, 32
+        shr  r17, r4, r17
+        addi r16, r8, 16
+        stx.64 r11, r17, r16
+dcp_c:  ldc  r16, 0xFFFFFFFF
+        and  r5, r3, r16                   ; the column's base
+        addi r16, r5, 100
+        ldx.32 r17, r47, r16
+        addi r16, r8, 32
+        stx.32 r11, r17, r16
+        addi r16, r5, 96
+        ldx.32 r17, r47, r16
+        addi r16, r8, 40
+        stx.64 r11, r17, r16
+        addi r16, r5, 84
+        ldx.32 r17, r47, r16
+        li   r16, 16
+        shl  r17, r17, r16
+        add  r17, r17, r50
+        addi r16, r8, 24
+        stx.64 r11, r17, r16
+dcp_n:  addi r8, r8, 64
+        addi r9, r9, 1
+        jmp  dcp_l
+dcp_s:  ldc  r16, 65528                    ; B: 4,096, or what fits the deepest stack, a multiple of 8
+        div  r17, r16, r13
+        li   r16, -8
+        and  r17, r17, r16
+        ldc  r16, 4096
+        lt   r18, r16, r17
+        jz   r18, dcp_b
+        mov  r17, r16
+dcp_b:  st.64 r11, r17, 8
+        mul  r1, r17, r13
+        call galloc
+        jz   r0, dcp_no
+        st.64 r11, r0, 16
+        mov  r0, r11
+        ret
+dcp_no: li   r0, 0
+        ret
+
+; dblock: the next r2 rows (at most B) through the program compiled at r1 (dcomp), each test's cursor moved on: r0
+; the vector stack, whose first r2 bytes are 1 for a row that passes, else 0; r1 r2. Uses r8-r15 (saved), r0-r7,
+; r16-r37.
+dblock: save r8, r15
+        mov  r11, r1
+        mov  r14, r2
+        ld.64 r10, r11, 0
+        ld.64 r12, r11, 8
+        ld.64 r13, r11, 16
+        li   r8, 32                        ; the entry's byte
+        li   r9, 0
+        li   r15, 0                        ; the stack's top: its depth x B
+        addi r30, r14, 7
+        li   r16, -8
+        and  r30, r30, r16                 ; the rows rounded up to 8: the vector operations' bytes
+dbk_l:  lt   r16, r9, r10
+        jz   r16, dbk_e
+        ldx.8 r7, r11, r8
+        li   r16, 2
+        lt   r17, r7, r16
+        jnz  r17, dbt
+        eq   r17, r7, r16
+        jnz  r17, dbk_1
+        sub  r15, r15, r12                 ; AND, OR: the top two, eight rows at a time
+        sub  r20, r15, r12
+        li   r17, 3
+        eq   r22, r7, r17
+        li   r21, 0
+dbk_v:  lt   r16, r21, r30
+        jz   r16, dbk_n
+        add  r16, r20, r21
+        ldx.64 r17, r13, r16
+        add  r18, r15, r21
+        ldx.64 r18, r13, r18
+        jz   r22, dbk_or
+        and  r17, r17, r18
+        jmp  dbk_w
+dbk_or: or   r17, r17, r18
+dbk_w:  stx.64 r13, r17, r16
+        addi r21, r21, 8
+        jmp  dbk_v
+dbk_1:  ldc  r17, 0x0101010101010101       ; a scoring atom: every row
+        li   r21, 0
+dbk_f:  lt   r16, r21, r30
+        jz   r16, dbk_p
+        add  r16, r15, r21
+        stx.64 r13, r17, r16
+        addi r21, r21, 8
+        jmp  dbk_f
+dbt:    mov  r27, r15                      ; a test: the rows' bytes go from r27 to r29
+        add  r29, r15, r14
+        addi r16, r8, 48
+        ldx.64 r25, r11, r16               ; the cursor: its chunk, byte offset, cells left
+        addi r16, r8, 56
+        ldx.32 r26, r11, r16
+        addi r16, r8, 60
+        ldx.32 r23, r11, r16
+        addi r16, r8, 40
+        ldx.64 r24, r11, r16               ; bytes a cell
+        addi r16, r8, 8
+        ldx.64 r31, r11, r16
+        addi r16, r8, 16
+        ldx.64 r32, r11, r16
+        jnz  r7, dbt_s
+        addi r16, r8, 1                    ; a number: low r31, span r32, inversion, NaN answer, its NaN
+        ldx.8 r33, r11, r16
+        addi r16, r8, 2
+        ldx.8 r34, r11, r16
+        addi r16, r8, 3
+        ldx.8 r35, r11, r16
+        ldc  r36, 0x8000000000000000
+        ldc  r37, 0xFFE0000000000000
+        li   r21, 1
+        li   r22, -1
+        jmp  dbt_c
+dbt_s:  addi r16, r8, 4                    ; a string: start r31, length r32, the mask, the strings
+        ldx.8 r34, r11, r16
+        ld.64 r33, r11, 24
+dbt_c:  lt   r16, r27, r29
+        jz   r16, dbt_d
+        jnz  r23, dbt_m
+        addi r16, r8, 36                   ; the next chunk
+        ldx.32 r17, r11, r16
+        addi r18, r17, 1
+        stx.32 r11, r18, r16
+        addi r16, r8, 24
+        ldx.64 r18, r11, r16
+        add  r17, r17, r17
+        ldx.16 r17, r18, r17
+        li   r16, 16
+        shl  r25, r17, r16
+        add  r25, r25, r50
+        li   r26, 0
+        addi r16, r8, 32
+        ldx.32 r23, r11, r16
+        addi r23, r23, 0
+dbt_m:  sub  r16, r29, r27                 ; rows in this chunk: min(cells left, rows left)
+        mov  r17, r23
+        lt   r18, r16, r17
+        jz   r18, dbt_m2
+        mov  r17, r16
+dbt_m2: sub  r23, r23, r17
+        add  r28, r27, r17
+        jnz  r7, dbs_l
+dbn_l:  ldx.64 r1, r25, r26                ; a number's rows: wkey, then the range
+        add  r26, r26, r24
+        shl  r17, r1, r21
+        ltu  r16, r37, r17                 ; a NaN
+        or   r16, r16, r35
+        jnz  r16, dbn_x
+        eq   r17, r1, r36
+        jz   r17, dbn_k
+        li   r1, 0                         ; -0 as +0
+dbn_k:  and  r17, r1, r36
+        jz   r17, dbn_p
+        xor  r0, r1, r22
+        jmp  dbn_c
+dbn_p:  or   r0, r1, r36
+dbn_c:  sub  r17, r0, r31
+        ltu  r17, r17, r32
+        xor  r17, r17, r33
+        stx.8 r13, r17, r27
+        jmp  dbn_n
+dbn_x:  stx.8 r13, r34, r27
+dbn_n:  addi r27, r27, 1
+        lt   r16, r27, r28
+        jnz  r16, dbn_l
+        jmp  dbt_c
+dbs_l:  ldx.64 r5, r25, r26                ; a string's rows: scmp, then the mask
+        add  r26, r26, r24
+        li   r16, 16                       ; the cell: slab | offset << 16 | length << 32
+        ldc  r17, 65535
+        and  r1, r5, r17
+        shl  r1, r1, r16
+        add  r1, r1, r50
+        shr  r2, r5, r16
+        and  r2, r2, r17
+        li   r16, 32
+        shr  r3, r5, r16
+        mov  r4, r33
+        mov  r5, r31
+        mov  r6, r32
+        call scmp
+        li   r16, 0
+        eq   r18, r0, r16
+        lt   r19, r0, r16
+        add  r16, r19, r19                 ; 0 less, 1 equal, 2 greater
+        add  r16, r16, r18
+        li   r17, 2
+        sub  r16, r17, r16
+        shr  r17, r34, r16
+        li   r16, 1
+        and  r17, r17, r16
+        stx.8 r13, r17, r27
+        addi r27, r27, 1
+        lt   r16, r27, r28
+        jnz  r16, dbs_l
+        jmp  dbt_c
+dbt_d:  addi r16, r8, 48                   ; the cursor kept for the next block
+        stx.64 r11, r25, r16
+        addi r16, r8, 56
+        stx.32 r11, r26, r16
+        addi r16, r8, 60
+        stx.32 r11, r23, r16
+dbk_p:  add  r15, r15, r12
+dbk_n:  addi r8, r8, 64
+        addi r9, r9, 1
+        jmp  dbk_l
+dbk_e:  mov  r0, r13
+        mov  r1, r14
+        ret
+
+.data s_dmask
+.byte 2, 5, 1, 3, 4, 6

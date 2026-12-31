@@ -1,0 +1,439 @@
+; ---- SQL: ORDER BY ---------------------------------------------------------------------------------------
+; Each row (or group) becomes a record of the store S+424: first which one it is (the tables' row numbers, 4 bytes
+; each, or the group's number), from S+432 on its keys: 8 bytes for a number (NULL a NaN), 16 for a text (its object, 0
+; for NULL; where | length << 32). A term's key stands at +16 >> 8 of its own record (sqlfrom.tasm), counted from the
+; first key. S+408 the order: a32 record numbers, S+416 its other half, S+440 the records in use, S+448 how many are
+; wanted (0: all), S+456 the most kept before the rest is thrown away, S+464 1 when the wanted ones are sorted and the
+; last is known.
+; Rows that ORDER BY cannot tell apart stand in the order they were found.
+
+; soinit: the records' form, from the terms.
+soinit: ld.64 r16, r52, 296
+        jz   r16, jlp_q0
+        save r8, r11
+        mov  r8, r16
+        ldc  r9, 16896
+        li   r10, 0
+soi_t:  addi r16, r9, 8
+        ldx.64 r17, r52, r16
+        li   r16, 3
+        eq   r16, r17, r16
+        jnz  r16, kvp_v                    ; no order among vectors
+        addi r16, r9, 16
+        ldx.64 r18, r52, r16
+        li   r19, 8
+        shl  r19, r10, r19
+        or   r18, r18, r19
+        stx.64 r52, r18, r16
+        addi r10, r10, 8
+        li   r16, 2
+        ne   r16, r17, r16
+        jnz  r16, soi_n
+        addi r10, r10, 8
+soi_n:  addi r9, r9, 24
+        addi r8, r8, -1
+        jnz  r8, soi_t
+        li   r11, 8                        ; a group's number
+        ld.64 r16, r52, 352
+        jnz  r16, soi_s
+        ld.64 r11, r52, 192
+        addi r11, r11, 1
+        li   r16, 1
+        shr  r11, r11, r16
+        li   r16, 3
+        shl  r11, r11, r16
+soi_s:  st.64 r52, r11, 432
+        add  r1, r11, r10
+        call rsnew
+        st.64 r52, r0, 424
+        li   r16, 0
+        st.64 r52, r16, 440
+        st.64 r52, r16, 448
+        st.64 r52, r16, 464
+        ld.64 r8, r52, 304                 ; LIMIT: only so many are kept
+        lt   r16, r8, r16
+        jnz  r16, jlp_q0
+        ld.64 r16, r52, 312
+        ldc  r17, 100000
+        lt   r18, r17, r8
+        jnz  r18, jlp_q0
+        lt   r18, r17, r16
+        jnz  r18, jlp_q0
+        add  r8, r8, r16
+        jz   r8, jlp_q0
+        st.64 r52, r8, 448
+        add  r8, r8, r8
+        addi r8, r8, 64
+        st.64 r52, r8, 456
+        mov  r1, r8
+        tail soarr
+
+; soarr: the order's two halves for r1 records, the first 0, 1, 2 ...
+soarr:  save r8, r10
+        mov  r8, r1
+        li   r2, 2
+        call anew
+        jz   r0, sqmem_no
+        st.64 r52, r0, 416
+        mov  r1, r8
+        li   r2, 2
+        call anew
+        jz   r0, sqmem_no
+        st.64 r52, r0, 408
+        mov  r9, r0
+        li   r10, 0
+soa_l:  lt   r16, r10, r8
+        jz   r16, jlp_q0
+        mov  r1, r9
+        mov  r2, r10
+        call a32
+        stx.32 r0, r10, r1
+        addi r10, r10, 1
+        jmp  soa_l
+
+; so_row: the row at hand kept with its keys. r0 0. The keys are made at S+544 first (16 terms at the most).
+so_row: save r8, r12
+        ld.64 r8, r52, 296
+        ldc  r9, 16896
+sor_t:  ldx.64 r1, r52, r9
+        ld.64 r16, r52, 296                ; the first term's texts begin anew, the others' stand beside them
+        li   r17, @ev
+        eq   r16, r16, r8
+        jnz  r16, sor_e
+        li   r17, @evk
+sor_e:  callx r17
+        addi r16, r9, 16
+        ldx.64 r10, r52, r16
+        li   r16, 8
+        shr  r10, r10, r16
+        addi r10, r10, 544
+        addi r16, r9, 8
+        ldx.64 r16, r52, r16
+        li   r17, 2
+        eq   r16, r16, r17
+        jnz  r16, sor_x
+        jnz  r0, sor_n
+        ldc  r1, 0x7FF8000000000000
+sor_n:  stx.64 r52, r1, r10
+        jmp  sor_c
+sor_x:  jnz  r0, sor_x1
+        li   r1, 0
+sor_x1: stx.64 r52, r1, r10
+        li   r16, 32
+        shl  r3, r3, r16
+        or   r2, r2, r3
+        addi r10, r10, 8
+        stx.64 r52, r2, r10
+sor_c:  addi r9, r9, 24
+        addi r8, r8, -1
+        jnz  r8, sor_t
+        ld.64 r10, r52, 440
+        ld.64 r16, r52, 464
+        jz   r16, sor_k
+        ld.64 r1, r52, 408                 ; not before the last one wanted: it is none of them
+        ld.64 r2, r52, 448
+        addi r2, r2, -1
+        call a32
+        ldx.32 r2, r0, r1
+        ld.64 r1, r52, 424
+        call rsat
+        ld.64 r16, r52, 432
+        add  r4, r1, r16
+        mov  r3, r0
+        mov  r1, r52
+        li   r2, 544
+        ld.64 r16, r52, 2072               ; (its row before its keys, as in a record)
+        st.64 r52, r16, 536
+        call okcmp
+        li   r16, 0                        ; (COMMIT's mark: sqlalt.tasm)
+        st.64 r52, r16, 536
+        li   r16, 0
+        lt   r16, r0, r16
+        li   r0, 0
+        jz   r16, jlp_q0
+sor_k:  mov  r2, r10                       ; its record: a free one, or a new one
+        ld.64 r16, r52, 448
+        jz   r16, sor_a
+        ld.64 r1, r52, 408
+        call a32
+        ldx.32 r2, r0, r1
+sor_a:  ld.64 r1, r52, 424
+        ld.64 r16, r1, 32
+        eq   r16, r16, r2
+        jnz  r16, sor_a1
+        call rsat
+        jmp  sor_w
+sor_a1: call rsadd
+sor_w:  mov  r11, r0
+        mov  r12, r1
+        call soid
+        call sokeys
+        addi r10, r10, 1
+        st.64 r52, r10, 440
+        li   r0, 0
+        ld.64 r16, r52, 448
+        jz   r16, jlp_q0
+        ld.64 r17, r52, 456
+        lt   r16, r10, r17
+        jnz  r16, jlp_q0
+        mov  r1, r10                       ; full: sorted, and only the wanted ones stay
+        call sosort
+        ld.64 r16, r52, 448
+        st.64 r52, r16, 440
+        li   r16, 1
+        st.64 r52, r16, 464
+        call sqtight                       ; sqlscn.tasm
+        li   r0, 0
+        ret
+
+; soid: which row it is, at r12 of object r11. Uses r16-r19.
+soid:   ld.64 r16, r52, 352
+        jz   r16, sod_r
+        ld.64 r16, r52, 344
+        stx.64 r11, r16, r12
+        ret
+sod_r:  ld.64 r16, r52, 192
+        li   r17, 2072
+        mov  r18, r12
+sod_l:  jz   r16, jlp_q0
+        ldx.64 r19, r52, r17
+        stx.32 r11, r19, r18
+        addi r17, r17, 64
+        addi r18, r18, 4
+        addi r16, r16, -1
+        jmp  sod_l
+
+; sokeys: the keys at S+544 into the record at r12 of r11; a text made on the way is kept.
+sokeys: save r8, r10
+        ld.64 r16, r52, 432
+        add  r12, r12, r16
+        ld.64 r8, r52, 296
+        ldc  r9, 16896
+sok_l:  addi r16, r9, 16
+        ldx.64 r10, r52, r16
+        li   r16, 8
+        shr  r10, r10, r16
+        addi r16, r10, 544
+        ldx.64 r1, r52, r16
+        addi r17, r9, 8
+        ldx.64 r17, r52, r17
+        li   r18, 2
+        eq   r17, r17, r18
+        jz   r17, sok_n
+        jz   r1, sok_n
+        addi r16, r16, 8
+        ldx.64 r2, r52, r16
+        li   r16, 32
+        shr  r3, r2, r16
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r2, r16
+        call sqkeep
+        li   r16, 32
+        shl  r3, r3, r16
+        or   r2, r2, r3
+        add  r16, r12, r10
+        addi r16, r16, 8
+        stx.64 r11, r2, r16
+sok_n:  add  r16, r12, r10
+        stx.64 r11, r1, r16
+        addi r9, r9, 24
+        addi r8, r8, -1
+        jnz  r8, sok_l
+        ret
+
+; okcmp: the keys at r2 of object r1 against those at r4 of r3: r0 below 0, 0 or above. Uses r1-r7, r16-r22.
+okcmp:  save r8, r14
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        ld.64 r12, r52, 296
+        ldc  r13, 16896
+okc_l:  addi r16, r13, 16
+        ldx.64 r14, r52, r16               ; 1 DESC, 2 NULLs last, its place << 8
+        li   r16, 8
+        shr  r16, r14, r16
+        add  r2, r9, r16
+        add  r4, r11, r16
+        ldx.64 r1, r8, r2
+        ldx.64 r3, r10, r4
+        addi r16, r13, 8
+        ldx.64 r16, r52, r16
+        li   r17, 2
+        eq   r16, r16, r17
+        jnz  r16, okc_t
+        feq  r16, r1, r1
+        feq  r17, r3, r3
+        and  r18, r16, r17
+        jz   r18, okc_u
+        flt  r16, r1, r3
+        flt  r17, r3, r1
+        sub  r0, r17, r16
+        jmp  okc_d
+okc_t:  li   r18, 0
+        ne   r16, r1, r18
+        ne   r17, r3, r18
+        and  r18, r16, r17
+        jz   r18, okc_u
+        addi r2, r2, 8
+        ldx.64 r2, r8, r2
+        addi r4, r4, 8
+        ldx.64 r5, r10, r4
+        mov  r4, r3
+        li   r16, 32
+        shr  r3, r2, r16
+        shr  r6, r5, r16
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r2, r16
+        and  r5, r5, r16
+        call scmp
+okc_d:  jz   r0, okc_n
+        li   r16, 1
+        and  r16, r14, r16
+        jz   r16, jlp_q0
+        li   r16, 0
+        sub  r0, r16, r0
+        ret
+okc_u:  sub  r0, r16, r17                  ; a NULL before a value (r16, r17: 1 a value)
+        jz   r0, okc_n
+        li   r16, 2
+        and  r16, r14, r16
+        jz   r16, jlp_q0
+        li   r16, 0
+        sub  r0, r16, r0
+        ret
+okc_n:  addi r13, r13, 24
+        addi r12, r12, -1
+        jnz  r12, okc_l
+        ld.64 r0, r52, 488                 ; equal: as they stand in the table, also when it is walked from its end
+        li   r16, 1
+        and  r0, r0, r16
+        jz   r0, jlp_q0
+        addi r9, r9, -8
+        ldx.32 r16, r8, r9
+        addi r11, r11, -8
+        ldx.32 r17, r10, r11
+        sub  r0, r16, r17
+        ret
+
+; sosort: the first r1 of the order sorted: runs of 1, 2, 4 ... merged from one half into the other.
+; r8 how many, r9 a run's length, r10 its start, r11 the left's next, r12 the right's, r13 the left's end, r14 the
+; right's end, r15 where the next one goes.
+sosort: save r8, r15
+        mov  r8, r1
+        li   r9, 1
+sos_w:  lt   r16, r9, r8
+        jz   r16, jlp_q0
+        li   r10, 0
+sos_r:  lt   r16, r10, r8
+        jz   r16, sos_x
+        mov  r11, r10
+        mov  r15, r10
+        add  r13, r10, r9
+        lt   r16, r8, r13
+        jz   r16, sos_1
+        mov  r13, r8
+sos_1:  mov  r12, r13
+        add  r14, r13, r9
+        lt   r16, r8, r14
+        jz   r16, sos_2
+        mov  r14, r8
+sos_2:  mov  r10, r14
+sos_m:  lt   r16, r11, r13
+        jz   r16, sos_rt
+        lt   r16, r12, r14
+        jz   r16, sos_lt
+        mov  r2, r12
+        call sosat
+        mov  r5, r0
+        mov  r6, r1
+        mov  r2, r11
+        call sosat
+        mov  r3, r5
+        mov  r4, r6
+        mov  r2, r1
+        mov  r1, r0
+        call okcmp
+        li   r16, 0
+        lt   r16, r16, r0
+        jnz  r16, sos_rt1
+sos_lt: mov  r2, r11
+        addi r11, r11, 1
+        jmp  sos_p
+sos_rt: lt   r16, r12, r14
+        jz   r16, sos_r
+sos_rt1: mov r2, r12
+        addi r12, r12, 1
+sos_p:  ld.64 r1, r52, 408
+        call a32
+        ldx.32 r3, r0, r1
+        ld.64 r1, r52, 416
+        mov  r2, r15
+        call a32
+        stx.32 r0, r3, r1
+        addi r15, r15, 1
+        jmp  sos_m
+sos_x:  ld.64 r16, r52, 408
+        ld.64 r17, r52, 416
+        st.64 r52, r17, 408
+        st.64 r52, r16, 416
+        add  r9, r9, r9
+        jmp  sos_w
+
+; sosat: the keys of the r2-th of the order: r0 the object, r1 where. Uses r16-r18.
+sosat:  ld.64 r1, r52, 408
+        call a32
+        ldx.32 r2, r0, r1
+        ld.64 r1, r52, 424
+        call rsat
+        ld.64 r16, r52, 432
+        add  r1, r1, r16
+        ret
+
+; soend: everything sorted, and what OFFSET and LIMIT want of it into the answer.
+soend:  save r8, r10
+        ld.64 r8, r52, 440
+        ld.64 r16, r52, 448
+        jnz  r16, soe_s
+        mov  r1, r8
+        call soarr
+soe_s:  mov  r1, r8
+        call sosort
+        ld.64 r9, r52, 312
+        li   r16, 0
+        st.64 r52, r16, 312
+soe_l:  lt   r16, r9, r8
+        jz   r16, jlp_q0
+        ld.64 r1, r52, 408
+        mov  r2, r9
+        call a32
+        ldx.32 r2, r0, r1
+        ld.64 r1, r52, 424
+        call rsat
+        call sorow
+        call emrow
+        jnz  r0, jlp_q0
+        addi r9, r9, 1
+        jmp  soe_l
+
+; sorow: the row (or the group) of the record at r1 of r0 at hand again. Uses r16-r19.
+sorow:  ld.64 r16, r52, 352
+        jz   r16, sow_r
+        ldx.64 r1, r0, r1
+        tail grload                        ; sqlgrp.tasm
+sow_r:  ld.64 r16, r52, 192
+        li   r17, 2072
+sow_l:  jz   r16, jlp_q0
+        ldx.32 r18, r0, r1
+        ldc  r19, 0xFFFFFFFF               ; (LEFT JOIN's empty row)
+        ne   r19, r18, r19
+        jnz  r19, sow_p
+        li   r18, -1
+sow_p:  stx.64 r52, r18, r17
+        addi r17, r17, 64
+        addi r1, r1, 4
+        addi r16, r16, -1
+        jmp  sow_l
+
+.func ev
+.func evk

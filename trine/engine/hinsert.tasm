@@ -1,0 +1,565 @@
+; ---- HNSW's searches, qsort, prune and insert ------------------------------
+
+; hsef: 0.9.0's search_level_ef at level r1 from entry r2 with ef r3, against Q1 (its norm at +88): the results in
+; CA, in the order the min-heap drains them (ascending); r0 their count. Uses r8-r15 (saved), r0-r7, r16-r37.
+hsef:   save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        ld.64 r61, r58, 240
+        addi r61, r61, 1
+        st.64 r58, r61, 240                ; this search's visit mark
+        li   r16, 0
+        st.64 r58, r16, 160
+        st.64 r58, r16, 176
+        lt   r17, r9, r16
+        jnz  r17, hf_lp
+        ld.64 r16, r58, 56
+        lt   r17, r9, r16
+        jz   r17, hf_lp
+        mov  r1, r9
+        call hvis
+        jnz  r0, hf_lp
+        mov  r1, r9
+        li   r3, 0                         ; an entry point: no level check
+        li   r4, 0
+        call hlive
+        jz   r0, hf_lp
+        li   r1, 1
+        ld.64 r2, r58, 80
+        ld.64 r3, r58, 88
+        call hscoa
+        ld.64 r16, r58, 136
+        ld.64 r11, r16, 0
+        mov  r1, r11
+        call hcpush
+        mov  r1, r11
+        call hrpush
+hf_lp:  ld.64 r16, r58, 160
+        jz   r16, hf_out
+        call hcpop
+        mov  r11, r0                       ; best
+        ld.64 r16, r58, 176
+        lt   r17, r16, r10
+        jnz  r17, hf_ex
+        ld.64 r1, r58, 168
+        li   r2, 0
+        call hel
+        ldx.64 r16, r0, r1
+        li   r17, 32
+        shr  r18, r11, r17
+        shr  r19, r16, r17
+        jz   r18, hf_ex
+        jz   r19, hf_ex
+        ltu  r20, r18, r19                 ; best < the results' worst, with ef of them: done
+        jnz  r20, hf_out
+hf_ex:  ldc  r16, 0x7FFFFFFF
+        and  r1, r11, r16
+        mov  r2, r8
+        call hl_ah
+        mov  r12, r0
+        li   r13, 0                        ; kept
+        li   r14, 0
+; The loop does hvis, hlive and hrec in line, the same tests in the same order, on eight values that
+; do not change during it (r23-r30). A node with no page of marks yet leaves for hf_fc, below hsef.
+hf_fi:  ld.64 r23, r58, 208                ; the neighbours
+        ld.64 r24, r58, 56                 ; the capacity
+        ld.64 r25, r58, 184                ; the pages of marks
+        ld.64 r26, r58, 24                 ; the rows
+        ld.64 r27, r58, 72                 ; records a slab
+        ld.64 r28, r58, 64                 ; a record's bytes
+        ld.64 r29, r58, 112                ; IDS
+        ld.64 r30, r58, 232                ; NB
+hf_fl:  lt   r16, r14, r12
+        jz   r16, hf_sc
+        li   r17, 2
+        shl  r17, r14, r17
+        ldx.32 r15, r23, r17
+        addi r14, r14, 1
+        li   r16, 0
+        lt   r17, r15, r16
+        jnz  r17, hf_fl
+        lt   r17, r15, r24
+        jz   r17, hf_fl
+        li   r16, 13                       ; hvis
+        shr  r17, r15, r16
+        li   r16, 1024
+        lt   r16, r17, r16
+        jz   r16, hf_fc
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r19, r25, r17
+        jz   r19, hf_fc
+        ldc  r16, 8191
+        and  r17, r15, r16
+        li   r16, 2
+        shl  r17, r17, r16
+        ldx.32 r16, r19, r17
+        eq   r16, r16, r61
+        jnz  r16, hf_fl                    ; visited
+        stx.32 r19, r61, r17
+        lt   r17, r15, r26                 ; hlive: past the rows, 0.9.0's row is NULL
+        jz   r17, hf_fl
+        div  r17, r15, r27                 ; hrec: the slab, and the place by one division
+        mul  r18, r17, r27
+        sub  r18, r15, r18
+        mul  r18, r18, r28
+        add  r17, r17, r17
+        addi r17, r17, 592
+        ldx.16 r16, r59, r17
+        li   r17, 16
+        shl  r20, r16, r17
+        add  r20, r20, r50
+        ldx.64 r16, r20, r18               ; the record's head: level, tombstone, two bytes, the norm
+        li   r17, 8
+        shr  r21, r16, r17
+        li   r17, 255
+        and  r21, r21, r17
+        jnz  r21, hf_fl                    ; tombstoned
+        li   r17, 56                       ; the level, a signed byte as ldx.8 reads it
+        shl  r21, r16, r17
+        sar  r21, r21, r17
+        lt   r21, r21, r8
+; the next line: its level below this one
+        jnz  r21, hf_fl
+        li   r17, 32
+        shr  r16, r16, r17                 ; the norm
+        li   r17, 2
+        shl  r17, r13, r17
+        stx.32 r29, r15, r17
+        stx.32 r30, r16, r17
+        addi r13, r13, 1
+        jmp  hf_fl
+hf_sc:  jz   r13, hf_lp
+        mov  r1, r13
+        ld.64 r2, r58, 80
+        ld.64 r3, r58, 88
+        call hscoa
+        li   r14, 0
+hf_pl:  lt   r16, r14, r13
+        jz   r16, hf_lp
+        ld.64 r16, r58, 136
+        li   r17, 3
+        shl  r17, r14, r17
+        ldx.64 r15, r16, r17
+        addi r14, r14, 1
+        ld.64 r16, r58, 176
+        lt   r17, r16, r10
+        jnz  r17, hf_pu
+        ld.64 r1, r58, 168
+        li   r2, 0
+        call hel
+        ldx.64 r16, r0, r1
+        li   r17, 32
+        shr  r18, r15, r17
+        shr  r19, r16, r17
+        jz   r18, hf_pl
+        jz   r19, hf_pl
+        ltu  r20, r19, r18                 ; better than the results' worst
+        jz   r20, hf_pl
+hf_pu:  mov  r1, r15
+        call hcpush
+        mov  r1, r15
+        call hrpush
+        ld.64 r16, r58, 176
+        lt   r17, r10, r16
+        jz   r17, hf_pl
+        call hrpop
+        jmp  hf_pl
+hf_out: ld.64 r12, r58, 176
+        li   r13, 0
+hf_dl:  lt   r16, r13, r12
+        jz   r16, hf_end
+        call hrpop
+        mov  r14, r0
+        ld.64 r1, r58, 192
+        mov  r2, r13
+        call hel
+        stx.64 r0, r14, r1
+        addi r13, r13, 1
+        jmp  hf_dl
+hf_end: mov  r0, r12
+        ret
+; The neighbour loop's unusual case, a node with no page of marks yet or past the pages: hvis and hlive
+; as they are, then the loop from its eight loads (the calls keep r8-r15 and no more).
+hf_fc:  mov  r1, r15
+        call hvis
+        jnz  r0, hf_fi
+        mov  r1, r15
+        mov  r2, r8
+        li   r3, 1
+        mov  r4, r13
+        call hlive
+        add  r13, r13, r0
+        jmp  hf_fi
+
+; hgreedy: 0.9.0's greedy_search_1 at level r1 from node r2 against Q1: r0 the local best (the first strictly
+; better neighbour each step). Uses r8-r15 (saved), r0-r7, r16-r37.
+hgreedy: save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        li   r16, 0
+        lt   r17, r9, r16
+        jnz  r17, hg_ret
+        ld.64 r16, r58, 24
+        lt   r17, r9, r16
+        jz   r17, hg_ret                   ; its row is NULL
+        mov  r1, r9
+        call hrec
+        addi r16, r1, 4
+        ldx.32 r17, r0, r16
+        ld.64 r18, r58, 112
+        st.32 r18, r9, 0
+        ld.64 r18, r58, 232
+        st.32 r18, r17, 0
+        li   r1, 1
+        ld.64 r2, r58, 80
+        ld.64 r3, r58, 88
+        call hscoa
+        ld.64 r16, r58, 136
+        ld.64 r10, r16, 0                  ; its score
+hg_lp:  mov  r1, r9
+        mov  r2, r8
+        call hlist
+        mov  r12, r0
+        li   r13, 0
+        li   r14, 0
+hg_fl:  lt   r16, r14, r12
+        jz   r16, hg_sc
+        ld.64 r16, r58, 208
+        li   r17, 2
+        shl  r17, r14, r17
+        ldx.32 r1, r16, r17
+        addi r14, r14, 1
+        mov  r2, r8
+        li   r3, 1
+        mov  r4, r13
+        call hlive
+        add  r13, r13, r0
+        jmp  hg_fl
+hg_sc:  jz   r13, hg_ret
+        mov  r1, r13
+        ld.64 r2, r58, 80
+        ld.64 r3, r58, 88
+        call hscoa
+        li   r11, -1
+        mov  r15, r10
+        li   r14, 0
+        li   r19, 32
+hg_bl:  lt   r16, r14, r13
+        jz   r16, hgy_dn
+        ld.64 r16, r58, 136
+        li   r17, 3
+        shl  r17, r14, r17
+        ldx.64 r18, r16, r17
+        addi r14, r14, 1
+        shr  r20, r18, r19
+        shr  r21, r15, r19
+        jz   r20, hg_bl
+        jz   r21, hg_bl
+        ltu  r22, r21, r20
+        jz   r22, hg_bl
+        mov  r15, r18
+        ldc  r16, 0x7FFFFFFF
+        and  r11, r18, r16
+        jmp  hg_bl
+hgy_dn:  li   r16, 0
+        lt   r17, r11, r16
+        jnz  r17, hg_ret
+        mov  r9, r11
+        mov  r10, r15
+        jmp  hg_lp
+hg_ret: mov  r0, r9
+        ret
+
+; hprune: 0.9.0's prune of node r1's list at level r2 (count r3 >= its capacity) when node r4 (Q1, its norm at
+; +88) would join it: the list scored against r1's vector (-INF for a slot out of range, tombstoned or past the
+; rows), r4 last, qsort, then the HNSW paper's selection with the capacity as its cap (hheur; difference
+; 48: 0.9.0 kept the first min(count + 1, capacity)). Uses r8-r15 (saved), r0-r7, r16-r37.
+hprune: save r8, r11
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        call hlist                         ; LB: its r10 entries
+        mov  r1, r8
+        mov  r2, r9
+        mov  r3, r10
+        mov  r4, r11
+        call hpcore
+        mov  r4, r0
+        mov  r1, r8
+        mov  r2, r9
+        ld.64 r3, r58, 208
+        call hrepl
+        ret
+
+; hpcore: hprune's choosing, on the r3 entries already at LB (a worker's copy of the list): r0 how many
+; kept, LB's front then the list hrepl writes. Uses r8-r15 (saved), r0-r7, r16-r37.
+hpcore: save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        mov  r1, r8
+        ld.64 r2, r58, 216
+        call hrowto                        ; Q2: its vector
+        mov  r1, r8
+        call hrec
+        addi r16, r1, 4
+        ldx.32 r12, r0, r16                ; its norm
+        li   r13, 0                        ; scored
+        li   r14, 0
+hp_f:   lt   r16, r14, r10
+        jz   r16, hp_n
+        ld.64 r16, r58, 208
+        li   r17, 2
+        shl  r17, r14, r17
+        ldx.32 r1, r16, r17
+        li   r3, 0
+        mov  r4, r13
+        call hlive
+        add  r13, r13, r0
+        addi r14, r14, 1
+        jmp  hp_f
+hp_n:   ld.64 r16, r58, 112                ; r4 last, its norm the query's
+        li   r17, 2
+        shl  r17, r13, r17
+        stx.32 r16, r11, r17
+        ld.64 r16, r58, 232
+        ld.64 r18, r58, 88
+        stx.32 r16, r18, r17
+        addi r1, r13, 1
+        ld.64 r2, r58, 216
+        mov  r3, r12
+        call hscoa
+        li   r13, 0                        ; PK in the list's order, then r4
+        li   r14, 0
+        ld.64 r15, r58, 224
+hp_p:   lt   r16, r14, r10
+        jz   r16, hp_l
+        ld.64 r16, r58, 208
+        li   r17, 2
+        shl  r17, r14, r17
+        ldx.32 r1, r16, r17
+        mov  r20, r1
+        li   r3, 0
+        li   r4, 255                       ; a slot hlive may write, unread
+        call hlive
+        jz   r0, hp_inf
+        ld.64 r16, r58, 136
+        li   r17, 3
+        shl  r17, r13, r17
+        ldx.64 r19, r16, r17
+        addi r13, r13, 1
+        jmp  hp_pw
+hp_inf: ldc  r19, 0x007FFFFF               ; -INF's key
+        li   r16, 32
+        shl  r19, r19, r16
+        ldc  r16, 0x7FFFFFFF
+        and  r20, r20, r16
+        or   r19, r19, r20
+hp_pw:  li   r16, 3
+        shl  r17, r14, r16
+        stx.64 r15, r19, r17
+        addi r14, r14, 1
+        jmp  hp_p
+hp_l:   ld.64 r16, r58, 136
+        li   r17, 3
+        shl  r17, r13, r17
+        ldx.64 r19, r16, r17
+        li   r17, 3
+        shl  r17, r10, r17
+        stx.64 r15, r19, r17
+        ld.64 r1, r58, 248                 ; PK's directory
+        addi r2, r10, 1
+        call hqs
+        ld.64 r16, r58, 40                 ; keep min(count + 1, capacity)
+        jz   r9, hp_c
+        ld.64 r16, r58, 32
+hp_c:   addi r12, r10, 1
+        ld.64 r1, r58, 248
+        mov  r2, r12
+        mov  r3, r16
+        call hheur
+        mov  r12, r0
+        jmp  hp_k
+        lt   r17, r16, r12
+        jz   r17, hp_k
+        mov  r12, r16                      ; the first min(count + 1, capacity) (HNSW_PNEAR, 0.9.0's)
+hp_k:   li   r14, 0
+        ld.64 r20, r58, 208
+        ldc  r21, 0x7FFFFFFF
+hp_kl:  lt   r16, r14, r12
+        jz   r16, hp_r
+        li   r17, 3
+        shl  r17, r14, r17
+        ldx.64 r18, r15, r17
+        and  r18, r18, r21
+        ne   r19, r18, r21
+        jnz  r19, hp_kw
+        li   r18, -1
+hp_kw:  li   r17, 2
+        shl  r17, r14, r17
+        stx.32 r20, r18, r17
+        addi r14, r14, 1
+        jmp  hp_kl
+hp_r:   mov  r0, r12
+        ret
+
+; hins: 0.9.0's hnsw_insert of node r1 (its row's vector): its level drawn, its norm, its own lists emptied; the
+; first node becomes the entry; else a greedy descent to its level, then at each level from min(its, top) down an
+; ef_construction search, the candidates qsorted, M (M_max0 at level 0) chosen by the HNSW paper's selection (hheur;
+; 0.9.0 took the first M) and linked both ways (a full list pruned), the best the next
+; entry; then the top. r0 0, or -1 when the handle or the engine's memory is out.
+; Uses r8-r15 (saved), r0-r7, r16-r37.
+hins:   save r8, r15
+        mov  r8, r1
+        ld.64 r1, r59, 40
+        ld.32 r2, r59, 4
+        call n_hlevel                      ; 0.9.0's sample_level, the state advanced (flog.tasm)
+        st.64 r59, r1, 40
+        mov  r9, r0                        ; its level
+        mov  r1, r8
+        call hrec
+        mov  r10, r0
+        mov  r11, r1
+        stx.8 r10, r9, r11
+        li   r12, 0                        ; its norm: 0 without a row
+        ld.64 r16, r58, 24
+        lt   r17, r8, r16
+        jz   r17, hi_n
+        mov  r1, r8
+        ld.64 r2, r58, 80
+        call hrowto
+        ld.64 r1, r58, 80
+        call hnorm
+        mov  r12, r0
+hi_n:   st.64 r58, r12, 88
+        addi r16, r11, 4
+        stx.32 r10, r12, r16
+        addi r16, r11, 2
+        li   r17, 0
+        stx.8 r10, r17, r16                ; count 0
+        mov  r30, r10
+        addi r31, r11, 12
+        ld.64 r32, r58, 256
+        li   r33, 0
+        ld.64 r34, r58, 40
+        li   r16, 2
+        shl  r34, r34, r16
+        copy r30, r32, r34                 ; its level-0 list -1
+        li   r16, 1
+        lt   r17, r9, r16
+        jnz  r17, hi_e
+        addi r16, r11, 8
+        ldx.32 r17, r10, r16
+        jnz  r17, hi_e                     ; a block there is kept (0.9.0's grow_higher)
+        mov  r1, r9
+        call hbnew
+        jz   r0, hi_no
+        mov  r1, r8
+        mov  r14, r0
+        call hrec
+        addi r16, r1, 8
+        stx.32 r0, r14, r16
+hi_e:   ld.32 r13, r59, 32                 ; the entry
+        li   r16, 0
+        lt   r17, r13, r16
+        jz   r17, hi_g
+        st.32 r59, r8, 32
+        st.32 r59, r9, 36
+        jmp  hi_cnt
+hi_g:   ld.32 r14, r59, 36                 ; greedy from the top down to its level + 1
+hi_gl:  lt   r16, r9, r14
+        jz   r16, hi_l
+        mov  r1, r14
+        mov  r2, r13
+        call hgreedy
+        mov  r13, r0
+        addi r14, r14, -1
+        jmp  hi_gl
+hi_l:   ld.32 r14, r59, 36
+        lt   r16, r9, r14
+        jz   r16, hi_ll
+        mov  r14, r9                       ; min(its level, top)
+hi_ll:  li   r16, 0
+        lt   r17, r14, r16
+        jnz  r17, hi_top
+        mov  r1, r14
+        mov  r2, r13
+        ld.64 r3, r58, 48
+        call hsef
+        jz   r0, hi_nl
+        mov  r15, r0
+        ld.64 r1, r58, 192
+        mov  r2, r15
+        call hqs
+        ld.64 r16, r58, 40
+        jz   r14, hi_mu
+        ld.64 r16, r58, 32
+hi_mu:  st.64 r58, r16, 272                ; M_use
+        ld.64 r17, r58, 192
+        ld.64 r17, r17, 0
+        ld.64 r13, r17, 0
+        ldc  r17, 0x7FFFFFFF
+        and  r13, r13, r17                 ; the next entry: the best, before the selection
+        ld.64 r1, r58, 192
+        mov  r2, r15
+        mov  r3, r16
+        call hheur
+        mov  r15, r0
+        jmp  hi_ns
+        lt   r17, r16, r15
+        jz   r17, hi_ns
+        mov  r15, r16                      ; n_select: the first M_use (HNSW_NEAR, 0.9.0's)
+hi_ns:  li   r12, 0
+hi_sl:  lt   r16, r12, r15
+        jz   r16, hi_nx
+        ld.64 r16, r58, 192
+        ld.64 r16, r16, 0                  ; CA's first chunk: i < M_use <= 126
+        li   r17, 3
+        shl  r17, r12, r17
+        ldx.64 r16, r16, r17
+        ldc  r17, 0x7FFFFFFF
+        and  r16, r16, r17
+        st.64 r58, r16, 280                ; the neighbour
+        mov  r1, r8
+        mov  r2, r14
+        mov  r3, r16
+        call happ
+        ld.64 r1, r58, 280
+        mov  r2, r14
+        call hcount
+        ld.64 r16, r58, 272
+        lt   r17, r0, r16
+        jz   r17, hi_pr
+        ld.64 r1, r58, 280
+        mov  r2, r14
+        mov  r3, r8
+        call happ
+        jmp  hi_sn
+hi_pr:  ld.64 r1, r58, 280
+        mov  r2, r14
+        mov  r3, r0
+        mov  r4, r8
+        call hprune
+hi_sn:  addi r12, r12, 1
+        jmp  hi_sl
+hi_nx:
+hi_nl:  addi r14, r14, -1
+        jmp  hi_ll
+hi_top: ld.32 r14, r59, 36
+        lt   r16, r14, r9
+        jz   r16, hi_cnt
+        st.32 r59, r8, 32
+        st.32 r59, r9, 36
+hi_cnt: ld.32 r16, r59, 20
+        addi r16, r16, 1
+        st.32 r59, r16, 20
+        ld.64 r16, r58, 104
+        jnz  r16, hi_no
+        li   r0, 0
+        ret
+hi_no:  li   r0, -1
+        ret

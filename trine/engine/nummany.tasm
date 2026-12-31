@@ -1,0 +1,348 @@
+; ---- INSERTS with its numbers read as they are written -------------------------------------------------
+; insmany.tasm's routine, its note included (what it says of a line's rows, the chunks and the registers holds here),
+; but for the field: a sign, digits and one point here, anything else by nread. A field that is no number for its
+; column refuses the line, and nothing of it is the table's. r52 to r56 are free while the rows are read.
+nv_inserts: ld.64 r17, r51, 104                 ; the old reading: insmany.tasm's
+        jnz  r17, nb_old
+        ldd  r1, s_inserts
+        li   r2, 8
+        call lmatch
+        jz   r0, nb_bad
+        ldc  r16, 65534                    ; the wire keeps no more of any line: one this long may have been cut,
+        lt   r17, r41, r16                 ; and a cut row would be stored as it stands
+        jz   r17, nb_lg
+        li   r42, 8
+        call pnum
+        jnz  r1, nb_bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, nb_bad
+        mov  r2, r0
+        call sksp
+        mov  r1, r8
+        li   r3, 1
+        call sqtabw                        ; table; one with rules is refused (sqlidx.tasm)
+        jz   r0, nb_bad
+        ld.32 r9, r47, 0
+        jz   r9, nb_sh
+        li   r16, 16
+        lt   r17, r16, r9
+        jnz  r17, nb_sh
+        ldc  r19, 28800                    ; a composite (cxn)
+        ldx.32 r19, r47, r19
+        jnz  r19, nb_sh
+        mov  r24, r9
+        li   r5, 128                       ; a column's base
+        li   r23, 2
+nb_y:   addi r19, r5, 68
+        ldx.32 r19, r47, r19
+        ltu  r19, r19, r23                 ; INT or FLOAT: 8-byte cells, 8,191 a chunk (store.tasm, cr_cs)
+        jz   r19, nb_sh
+        addi r5, r5, 384
+        addi r24, r24, -1
+        jnz  r24, nb_y
+        jz   r48, nb_go
+        li   r16, -1                       ; inside a transaction: its handle, as INSERT's
+        eq   r17, r49, r16
+        jnz  r17, nb_th
+        eq   r17, r49, r8
+        jnz  r17, nb_th
+        ldd  r1, s_cross
+        li   r2, 22
+        call out_lit
+        tail finish
+nb_th:  call txhid
+nb_go:  ld.32 r10, r47, 4
+        ld.32 r11, r47, 8
+        li   r12, 0
+        li   r16, 3
+        shl  r14, r9, r16
+        ldd  r28, s_row
+        li   r5, 216                       ; the first column's running sum (128 + 88)
+        li   r25, 128                      ; its copy beside the slots
+        addi r29, r14, 128
+nb_ls:  ldx.64 r20, r47, r5
+        stx.64 r28, r20, r25
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r19, r25, r29
+        jnz  r19, nb_ls
+; the row r10's chunks: asked for when they are not there (a refusal here has changed nothing of the table's),
+; then each column's reference into its slot
+nb_ch:  li   r55, 0
+        li   r53, 128
+        li   r54, 0
+nb_cn:  mov  r1, r53
+        mov  r2, r10
+        call chunks
+        add  r55, r55, r0
+        addi r53, r53, 384
+        addi r54, r54, 8
+        lt   r16, r54, r14
+        jnz  r16, nb_cn
+        jz   r55, nb_cw
+        mov  r1, r55
+        call take
+        jz   r0, nb_fin
+nb_cw:  li   r53, 128
+        li   r54, 0
+nb_cl:  mov  r1, r53
+        mov  r2, r10
+        call cellw
+        mov  r13, r1                       ; the row's place: the same in every column
+        ldd  r16, s_row
+        stx.64 r16, r0, r54
+        addi r53, r53, 384
+        addi r54, r54, 8
+        lt   r16, r54, r14
+        jnz  r16, nb_cl
+        mov  r3, r13
+        ldd  r28, s_row
+        mov  r16, r40                      ; the line
+        mov  r26, r42                      ; q, the place read
+        mov  r4, r41                       ; the line's end
+        ldd  r6, n_p10                     ; 1, 10, ... as doubles (numshow.tasm)
+        li   r25, 0
+nb_kk:  li   r24, 10
+        li   r22, 45                       ; '-'
+        li   r23, -4                       ; ',' - '0'
+        li   r27, 11                       ; ';' - '0'
+        ldc  r15, 65528                    ; a chunk's end: 8,191 cells of 8 bytes
+        jnz  r25, nb_col                   ; back from nb_sl in the middle of a row
+nb_row: li   r25, 0                        ; the slot
+nb_col: li   r17, 0                        ; the digits as a whole number
+        li   r18, 0                        ; the sign
+        mov  r2, r26                       ; the field's first byte
+        mov  r7, r26                       ; its first digit
+        li   r5, 0                         ; 1 when a ',' ends it
+        lt   r19, r26, r4
+        jz   r19, nb_v
+        ldx.8 r20, r16, r26
+        ne   r19, r20, r22
+        jnz  r19, nb_d
+        li   r18, 1
+        addi r26, r26, 1
+        mov  r7, r26
+nb_d:   lt   r19, r26, r4
+        jz   r19, nb_v
+        ldx.8 r20, r16, r26
+        addi r20, r20, -48                 ; '0'
+        ltu  r19, r20, r24
+        jz   r19, nb_k
+        mul  r17, r17, r24
+        add  r17, r17, r20
+        addi r26, r26, 1
+        jmp  nb_d
+nb_k:   eq   r5, r20, r23
+        jnz  r5, nb_v
+        ne   r19, r20, r27
+        jnz  r19, nb_pt
+nb_v:   sub  r19, r26, r7                  ; its digits: 1 to 9 here
+        jz   r19, nb_mt
+        li   r20, 9
+        lt   r20, r20, r19
+        jnz  r20, nb_sl
+nb_vp:  jz   r18, nb_p
+        neg  r17, r17
+nb_p:   i2f  r17, r17
+nb_st:  ldx.64 r19, r28, r25               ; the column's chunk
+        stx.64 r19, r17, r3
+        addi r20, r25, 128
+        ldx.64 r19, r28, r20               ; its sum so far
+        fadd r19, r17, r19
+        stx.64 r28, r19, r20
+        add  r26, r26, r5                  ; past the ','
+        addi r25, r25, 8
+        lt   r19, r25, r14
+        jnz  r19, nb_col
+        jmp  nb_x
+nb_mt:  jz   r18, nb_p                     ; an empty field: 0; a '-' alone: no number
+        jmp  nb_sl
+nb_pt:  li   r19, -2                       ; '.': the digits after it, when all are 15 at most and the column is a
+        ne   r19, r20, r19                 ; FLOAT
+        jnz  r19, nb_sl
+        li   r19, 48
+        mul  r19, r25, r19
+        addi r19, r19, 196                 ; the column's type (a slot is 8 bytes, a column 384)
+        ldx.32 r20, r47, r19
+        jz   r20, nb_sl
+        addi r19, r19, 312                 ; +380: its sum is added up
+        stx.32 r47, r20, r19
+        addi r26, r26, 1
+        mov  r29, r26
+nb_g:   lt   r19, r26, r4
+        jz   r19, nb_h
+        ldx.8 r20, r16, r26
+        addi r20, r20, -48
+        ltu  r19, r20, r24
+        jz   r19, nb_gk
+        mul  r17, r17, r24
+        add  r17, r17, r20
+        addi r26, r26, 1
+        jmp  nb_g
+nb_gk:  eq   r5, r20, r23
+        jnz  r5, nb_h
+        ne   r19, r20, r27
+        jnz  r19, nb_sl
+nb_h:   sub  r20, r26, r7                  ; the digits and the point
+        li   r19, 2
+        lt   r19, r20, r19
+        jnz  r19, nb_sl
+        li   r19, 16
+        lt   r19, r19, r20
+        jnz  r19, nb_sl
+        jz   r18, nb_hp
+        neg  r17, r17
+nb_hp:  i2f  r17, r17
+        sub  r20, r26, r29
+        jz   r20, nb_st
+        li   r19, 3
+        shl  r20, r20, r19
+        ldx.64 r20, r6, r20
+        fdiv r17, r17, r20
+        jmp  nb_st
+; any other field: to its ',' or ';', then nread and nput (numread.tasm); refused, nothing is the table's yet
+nb_sl:  mov  r52, r3
+        mov  r54, r25
+        mov  r55, r2
+        li   r19, 44
+        li   r20, 59
+nb_s1:  lt   r5, r2, r4
+        jz   r5, nb_s2
+        ldx.8 r17, r40, r2
+        eq   r5, r17, r19
+        jnz  r5, nb_s2                     ; r5 1: a ','
+        eq   r17, r17, r20
+        jnz  r17, nb_s2
+        addi r2, r2, 1
+        jmp  nb_s1
+nb_s2:  mov  r53, r2                       ; where it ends
+        mov  r56, r5
+        mov  r1, r55
+        mov  r3, r2
+        call nread
+        jnz  r1, nb_no
+        li   r16, 48
+        mul  r5, r54, r16
+        addi r5, r5, 128                   ; the column's base
+        call nput
+        jnz  r1, nb_no
+        ldd  r28, s_row
+        mov  r3, r52
+        mov  r25, r54
+        ldx.64 r19, r28, r25
+        stx.64 r19, r0, r3
+        addi r20, r25, 128
+        ldx.64 r19, r28, r20
+        fadd r19, r0, r19
+        stx.64 r28, r19, r20
+        add  r26, r53, r56
+        addi r25, r25, 8
+        mov  r16, r40
+        mov  r4, r41
+        ldd  r6, n_p10
+        lt   r19, r25, r14
+        jnz  r19, nb_kk
+        li   r24, 10                       ; the row's last column: what the rows after it read
+        li   r22, 45
+        li   r23, -4
+        li   r27, 11
+        ldc  r15, 65528
+        jmp  nb_x
+nb_no:  li   r16, 3
+        shr  r11, r54, r16
+        jmp  badnum
+nb_x:   lt   r19, r26, r4                  ; what is left of the row, to its ';'
+        jz   r19, nb_end
+        ldx.8 r20, r16, r26
+        addi r26, r26, 1
+        addi r20, r20, -48
+        ne   r19, r20, r27
+        jnz  r19, nb_x
+        addi r12, r12, 1                   ; a ';': another row follows
+        addi r10, r10, 1
+        addi r3, r3, 8
+        ne   r19, r3, r15
+        jnz  r19, nb_row
+        mov  r42, r26                      ; the next row begins a chunk
+        jmp  nb_ch
+nb_end: addi r12, r12, 1
+        addi r10, r10, 1
+        mov  r42, r26
+        jz   r48, nb_cm
+        li   r1, 12                        ; inside a transaction: the undo entry of the run and the line
+        li   r2, 7                         ; together, or neither (host/req.c, RANGE)
+        mov  r3, r8
+        ld.32 r4, r47, 80                  ; the table
+        mov  r5, r11
+        mov  r6, r12
+        li   r7, 0
+        host 4115
+        jz   r0, nb_tf
+nb_cm:  st.32 r47, r10, 4                  ; now the rows are the table's: the count, the next id, the sums
+        add  r16, r11, r12
+        st.32 r47, r16, 8
+        ldd  r28, s_row
+        li   r5, 216
+        li   r25, 128
+        addi r29, r14, 128
+nb_ws:  ldx.64 r20, r28, r25
+        stx.64 r47, r20, r5
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r19, r25, r29
+        jnz  r19, nb_ws
+        li   r52, 0
+nb_ev:  add  r1, r11, r52                  ; the feed: I, each new row
+        li   r2, 1
+        call logev
+        addi r52, r52, 1
+        lt   r16, r52, r12
+        jnz  r16, nb_ev
+        jnz  r48, nb_ok
+        li   r16, 61                       ; the log, when the host wants lines (logev's reading)
+        shr  r16, r39, r16
+        li   r17, 1
+        and  r16, r16, r17
+        jz   r16, nb_ok
+        host 4108                          ; LOGLINE: the line, once
+nb_ok:  ldd  r1, s_okspace
+        li   r2, 4
+        call bn_mok
+        mov  r1, r11
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        li   r1, 32
+        call out_b
+        mov  r1, r12
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit
+        tail finish
+nb_tf:  ldd  r1, s_txfull
+        li   r2, 14
+        call out_lit
+        tail finish
+nb_nf:  li   r45, 0                        ; (take's refusal)
+        ldd  r1, s_full
+        li   r2, 18
+        call out_lit
+        tail finish
+nb_fin: tail finish
+nb_bad: tail bad
+nb_old: tail v_inserts
+nb_lg:  ldd  r1, s_toolong
+        li   r2, 20
+        call out_lit
+        tail finish
+nb_sh:  ldd  r1, s_bmshape
+        li   r2, 53
+        call out_lit
+        tail finish

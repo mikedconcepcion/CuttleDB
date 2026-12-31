@@ -1,0 +1,360 @@
+; ---- a number column's least and greatest value, kept as rows are written --------------------------
+; A table's slab holds a record a column from +32,768 (32 bytes; the column at base b has (b - 128) / 12 + 32,768):
+;   (b - 128) / 12 is taken as (b - 128) * 43,691 >> 19, exact for every column's base: a division costs more
+;   +0 i64 the least value, +8 i64 the greatest: keys of the total order, as gdirect.tasm's gd_mm makes them
+;   +16 u32 W: the rows the two cover   +20 u32 1: a covered row was changed or deleted since W was 0
+;   +24 u32 the slab of the column's chunk directory (whose record this is)
+; The rule: W is at most the table's rows, and every value in rows 0 to W - 1 lies between the two. A new slab is
+; zero: W 0. Every writer here runs inside a write verb; the reader (bn_try) writes nothing.
+; Why here: no instruction before this file changes but the targets of eight calls and one jump (rule 10).
+; Every way out of this file into older code is a tail, never a jump: to Trine's planner a jump back is a loop
+; around everything between, and fourteen of them moved its three cached references off r21 (rule 11; found at
+; the batch's pad scan: both joins 9% to 20% slower at every pad). At the top level a tail is a jump.
+
+; bn_cu: the table r47's number columns catch up to r21 rows, r22 spans a column at most. Uses r16-r35.
+bn_cu:
+        ld.32 r23, r47, 0                  ; columns left
+        ldc  r24, 128                      ; the column's base
+        ldc  r25, 32768                    ; its record
+        ldc  r35, 0x7FFFFFFFFFFFFFFF
+bc_col: jz   r23, bc_end
+        addi r16, r24, 68
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        eq   r18, r17, r16
+        jnz  r18, bc_nx                    ; a string
+        li   r16, 3
+        eq   r18, r17, r16
+        jnz  r18, bc_nx                    ; a vector
+        addi r16, r24, 84
+        ldx.32 r26, r47, r16               ; the directory's slab
+        addi r19, r25, 16
+        ldx.32 r27, r47, r19               ; W
+        addi r16, r25, 24
+        ldx.32 r17, r47, r16
+        eq   r18, r17, r26
+        jnz  r18, bc_t
+        stx.32 r47, r26, r16
+        li   r27, 0                        ; another column's record: begun again
+bc_t:   lt   r18, r21, r27
+        jz   r18, bc_w
+        li   r27, 0                        ; W past the rows: cannot be; begun again
+bc_w:   jnz  r27, bc_ld
+        mov  r28, r35                      ; nothing covered: the order's two ends
+        ldc  r29, -9223372036854775808
+        addi r16, r25, 20
+        li   r17, 0
+        stx.32 r47, r17, r16
+        jmp  bc_sc
+bc_ld:  ldx.64 r28, r47, r25
+        addi r16, r25, 8
+        ldx.64 r29, r47, r16
+bc_sc:  mov  r34, r22                      ; spans left
+        jz   r26, bc_st                    ; no directory yet: no cells
+        addi r16, r24, 100
+        ldx.32 r33, r47, r16               ; cells a chunk
+        li   r16, 16
+        shl  r26, r26, r16
+        add  r26, r26, r50                 ; the directory
+bc_sp:  lt   r16, r27, r21
+        jz   r16, bc_st
+        jz   r34, bc_st
+        div  r17, r27, r33                 ; W's chunk
+        mul  r18, r17, r33
+        sub  r18, r27, r18                 ; and its row in it
+        add  r16, r17, r17
+        ldx.16 r30, r26, r16
+        li   r16, 16
+        shl  r30, r30, r16
+        add  r30, r30, r50
+        li   r16, 3
+        shl  r31, r18, r16                 ; r30, r31: the span
+        sub  r32, r33, r18                 ; cells to the chunk's end
+        sub  r16, r21, r27
+        lt   r17, r16, r32
+        jz   r17, bc_n
+        mov  r32, r16
+bc_n:   vmin.f64 r20, r30, r32
+        li   r16, 63
+        sar  r17, r20, r16
+        and  r17, r17, r35
+        xor  r20, r20, r17                 ; bits to key (gd_mm's)
+        lt   r16, r20, r28
+        jz   r16, bc_x
+        mov  r28, r20
+bc_x:   vmax.f64 r20, r30, r32
+        li   r16, 63
+        sar  r17, r20, r16
+        and  r17, r17, r35
+        xor  r20, r20, r17
+        lt   r16, r29, r20
+        jz   r16, bc_a
+        mov  r29, r20
+bc_a:   add  r27, r27, r32
+        addi r34, r34, -1
+        jmp  bc_sp
+bc_st:  stx.64 r47, r28, r25
+        addi r16, r25, 8
+        stx.64 r47, r29, r16
+        addi r16, r25, 16
+        stx.32 r47, r27, r16
+bc_nx:  addi r23, r23, -1
+        addi r24, r24, 384
+        addi r25, r25, 32
+        jmp  bc_col
+bc_end: ret
+
+; bn_ilg: INSERT's call of logev (insert.tasm, in_done; r10 the rows with the new one). Every 64th row the columns
+; catch up to the rows before this one: a refused INSERT in a transaction takes its row back (unins), and W must
+; not be left past the rows. Then logev, its r1 and r2 untouched.
+bn_ilg: li   r16, 63
+        and  r16, r10, r16
+        jz   r16, bi_c
+        tail logev
+bi_c:   li   r22, 4
+        addi r21, r10, -1
+        call bn_cu
+        tail logev
+
+; bn_mok: INSERTS' first call of out_lit after its rows are the table's (insmany.tasm, bm_ok).
+bn_mok: ld.32 r21, r47, 4
+        li   r22, 4
+        call bn_cu
+        tail out_lit
+
+; bn_lok: LOAD's call of ok_int (save.tasm, ld_end): every table's columns, whole.
+bn_lok: ld.32 r36, r46, 8                  ; tables
+        li   r37, 64
+bl_t:   jz   r36, bl_e
+        ldx.32 r16, r46, r37
+        jz   r16, bl_n
+        li   r17, 16
+        shl  r47, r16, r17
+        add  r47, r47, r50
+        ld.32 r21, r47, 4
+        ldc  r22, 0x7FFFFFFF
+        call bn_cu
+bl_n:   addi r37, r37, 4
+        addi r36, r36, -1
+        jmp  bl_t
+bl_e:   tail ok_int
+
+; A changed cell: the bounds widen to hold the new value, and the record is marked. Each is a call of xadd's:
+; bn_uxa numset's (update.tasm: r12 the column, r2 the value), bn_rxa deser's (tx.tasm: r13, r1), bn_bxa the
+; rollback of an UPDATE's (tx.tasm: r12, r1). They write r17-r20 only: xadd's own r19 and r20, and r17 and r18,
+; which each of the three callers sets again before it reads them. (A save and its restore cost more than the
+; rest of the routine: measured, UPDR 3.7% with them.)
+bn_uxa:
+        mov  r17, r12
+        mov  r18, r2
+        jmp  bn_wid
+bn_rxa:
+        mov  r17, r13
+        mov  r18, r1
+        jmp  bn_wid
+bn_bxa:
+        mov  r17, r12
+        mov  r18, r1
+bn_wid: addi r17, r17, -128
+        ldc  r19, 43691
+        mul  r17, r17, r19
+        li   r19, 19
+        shr  r17, r17, r19
+        ldc  r19, 32768
+        add  r17, r17, r19                 ; the record
+        addi r19, r17, 20
+        li   r20, 1
+        stx.32 r47, r20, r19
+        li   r19, 63
+        sar  r20, r18, r19
+        ldc  r19, 0x7FFFFFFFFFFFFFFF
+        and  r20, r20, r19
+        xor  r18, r18, r20                 ; the value's key
+        ldx.64 r19, r47, r17
+        lt   r20, r18, r19
+        jz   r20, bw_g
+        stx.64 r47, r18, r17
+bw_g:   addi r17, r17, 8
+        ldx.64 r19, r47, r17
+        lt   r20, r19, r18
+        jz   r20, bw_e
+        stx.64 r47, r18, r17
+bw_e:   tail xadd
+
+; A deleted row (delrow, agg.tasm: r12 the column, r10 the row, r11 the last row, which moves into the place): a
+; call of xsub's. The last row covered: every covered value stays covered and W is the rows that will be left.
+; Else the place under W: an uncovered value comes there, and W comes down to it. bn_oxs is the order-keeping
+; delete's (a test's): every row after the place moves. They write r18-r23 only (delrow's own scratch, set
+; again before each use; r17, the sum's place, is kept).
+bn_dxs:
+        addi r23, r12, -128
+        ldc  r18, 43691
+        mul  r23, r23, r18
+        li   r18, 19
+        shr  r23, r23, r18
+        ldc  r18, 32768
+        add  r23, r23, r18
+        addi r18, r23, 16
+        ldx.32 r21, r47, r18               ; W
+        lt   r22, r11, r21
+        jz   r22, bd_p
+        stx.32 r47, r11, r18
+        jmp  bd_m
+bn_oxs: addi r23, r12, -128
+        ldc  r18, 43691
+        mul  r23, r23, r18
+        li   r18, 19
+        shr  r23, r23, r18
+        ldc  r18, 32768
+        add  r23, r23, r18
+        addi r18, r23, 16
+        ldx.32 r21, r47, r18
+bd_p:   lt   r22, r10, r21
+        jz   r22, bd_e
+        stx.32 r47, r10, r18
+bd_m:   addi r18, r23, 20
+        li   r21, 1
+        stx.32 r47, r21, r18
+bd_e:   tail xsub
+
+; bn_try: GROUPBY's jump to gd_try (group.tasm, wv_f1; r13 the key column, r9 the rows). The record's range, then
+; the rows from W's chunk to the end as gd_mm reads them, then gd_rng. A marked record's range is used only when
+; both ends are whole numbers and it gives 3,276 slots or fewer; what cannot be used goes to gd_try as before.
+bn_try: jz   r9, bt_wf
+bn_tw:  addi r16, r13, 100
+        ldx.32 r56, r47, r16               ; cells a chunk
+        addi r16, r13, 84
+        ldx.32 r57, r47, r16
+        addi r17, r13, -128
+        ldc  r18, 43691
+        mul  r17, r17, r18
+        li   r18, 19
+        shr  r17, r17, r18
+        ldc  r18, 32768
+        add  r17, r17, r18                 ; the record
+        addi r16, r17, 24
+        ldx.32 r18, r47, r16
+        ne   r16, r18, r57
+        jnz  r16, bt_old                   ; another column's record
+        addi r16, r17, 16
+        ldx.32 r27, r47, r16               ; W
+        jz   r27, bt_old
+        lt   r16, r9, r27
+        jnz  r16, bt_old                   ; (cannot be)
+        ldc  r36, 0x7FFFFFFFFFFFFFFF
+        ldx.64 r58, r47, r17
+        addi r16, r17, 8
+        ldx.64 r59, r47, r16
+        li   r37, 16
+        shl  r57, r57, r37
+        add  r57, r57, r50                 ; the key column's directory
+bt_fl:  addi r16, r17, 20
+        ldx.32 r29, r47, r16
+        jz   r29, bt_tl
+        li   r16, 63                       ; marked: the range may be wider than the rows
+        sar  r18, r58, r16
+        and  r18, r18, r36
+        xor  r30, r58, r18                 ; the least's bits
+        sar  r18, r59, r16
+        and  r18, r18, r36
+        xor  r31, r59, r18                 ; the greatest's
+        ldc  r18, 0x4340000000000000       ; gd_rng's tests, before an f2i that would trap
+        and  r29, r30, r36
+        lt   r16, r18, r29
+        jnz  r16, bt_old
+        and  r29, r31, r36
+        lt   r16, r18, r29
+        jnz  r16, bt_old
+        f2i  r60, r30
+        i2f  r29, r60
+        ne   r16, r29, r30
+        jnz  r16, bt_old
+        f2i  r61, r31
+        i2f  r29, r61
+        ne   r16, r29, r31
+        jnz  r16, bt_old
+        sub  r61, r61, r60
+        ldc  r16, 3275
+        lt   r29, r16, r61
+        jnz  r29, bt_old
+bt_tl:
+        div  r27, r27, r56                 ; W's chunk: from its first row to the table's end
+        mul  r28, r27, r56
+        sub  r28, r9, r28
+        call bn_mm
+bt_rng:
+        tail gd_rng
+bt_old: tail gd_try                        ; what the record cannot give: the scan, as before
+bt_wf:  tail wf_row
+; A test's check refuses the line when the rule does not hold: the record's bounds over rows 0 to W - 1
+; (bt_chk), then the range gd_rng is given over every row (bt_ck2).
+bt_chk: mov  r60, r58
+        mov  r61, r59
+        mov  r18, r27
+        mov  r58, r36
+        ldc  r59, -9223372036854775808
+        mov  r28, r27
+        li   r27, 0
+        call bn_mm
+        lt   r16, r58, r60
+        jnz  r16, bad
+        lt   r16, r61, r59
+        jnz  r16, bad
+        mov  r58, r60
+        mov  r59, r61
+        mov  r27, r18
+        addi r17, r13, -128                ; the record again: bn_mm wrote r17
+        ldc  r18, 43691
+        mul  r17, r17, r18
+        li   r18, 19
+        shr  r17, r17, r18
+        ldc  r18, 32768
+        add  r17, r17, r18
+        jmp  bt_fl
+bt_ck2: mov  r60, r58
+        mov  r61, r59
+        mov  r58, r36
+        ldc  r59, -9223372036854775808
+        li   r27, 0
+        mov  r28, r9
+        call bn_mm
+        lt   r16, r58, r60
+        jnz  r16, bad
+        lt   r16, r61, r59
+        jnz  r16, bad
+        mov  r58, r60
+        mov  r59, r61
+        tail gd_rng
+
+; bn_mm: gd_mm's loop: the keys of r28 rows from chunk r27's first into r58 (least) and r59 (greatest). r57 the
+; directory, r56 cells a chunk, r36 and r37 as gd_try sets them. Uses r1, r16, r17, r29-r31.
+bn_mm:  li   r31, 0
+bm2_l:  jz   r28, bm2_e
+        add  r16, r27, r27
+        ldx.16 r17, r57, r16
+        shl  r17, r17, r37
+        add  r30, r17, r50
+        mov  r29, r56
+        lt   r16, r28, r29
+        jz   r16, bm2_1
+        mov  r29, r28
+bm2_1:  vmin.f64 r1, r30, r29
+        li   r16, 63
+        sar  r17, r1, r16
+        and  r17, r17, r36
+        xor  r1, r1, r17
+        lt   r16, r1, r58
+        jz   r16, bm2_2
+        mov  r58, r1
+bm2_2:  vmax.f64 r1, r30, r29
+        li   r16, 63
+        sar  r17, r1, r16
+        and  r17, r17, r36
+        xor  r1, r1, r17
+        lt   r16, r59, r1
+        jz   r16, bm2_3
+        mov  r59, r1
+bm2_3:  sub  r28, r28, r29
+        addi r27, r27, 1
+        jmp  bm2_l
+bm2_e:  ret

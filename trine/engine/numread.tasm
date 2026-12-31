@@ -1,0 +1,589 @@
+; ---- numbers read as they are written ---------------------------------------------
+; Joined after everything (LAST); the callers before it changed only the targets of calls and jumps. The old reading
+; (s_scr + 104 not 0: 0.9.0's 32-bit parse and its printing) is for the lines of a log written before
+; 1.1.0, and for the checks against 0.9.0.
+
+; nm_verb: main's first jump, with the host's word for the old reading in r1.
+nm_verb: st.64 r51, r1, 104                 ; (not an object of its own: through r16 it cost INSERT 8%)
+        li   r16, 5
+        lt   r16, r41, r16
+        jnz  r16, nm_old
+        ld.32 r16, r40, 0
+        ldc  r17, 0x204C5153               ; "SQL " (sqlex.tasm)
+        eq   r16, r16, r17
+        jnz  r16, nm_sql
+nm_old: tail m_verb                        ; a way out into older code is a tail: to Trine's planner a jump back is
+                                           ; a loop around everything between (plan_slots.py)
+
+nm_sql: tail sq_verb
+
+; nread: the field of the line from byte r1 to r3 (not its ending ',', ';' or ' '): r0 its bits, r1 0 when it is a
+; number or empty (+0), else 1. Spaces around it; a sign, digits, a point, an exponent; all of it used; finite; -0 is
+; 0. Uses r0-r7, r16-r31.
+nread:  li   r18, 32
+nr_a:   lt   r16, r1, r3
+        jz   r16, nr_mt
+        ldx.8 r17, r40, r1
+        ne   r16, r17, r18
+        jnz  r16, nr_b
+        addi r1, r1, 1
+        jmp  nr_a
+nr_b:   addi r16, r3, -1
+        ldx.8 r17, r40, r16
+        ne   r17, r17, r18
+        jnz  r17, nr_c
+        mov  r3, r16
+        jmp  nr_b
+nr_c:   mov  r4, r1                        ; no byte but a number's (strtod also reads nan, inf and 0x10)
+        li   r5, 0
+        li   r18, 10
+nr_d:   ldx.8 r17, r40, r4
+        and  r17, r17, r38
+        addi r16, r17, -48
+        ltu  r16, r16, r18
+        or   r5, r5, r16
+        jnz  r16, nr_e
+        li   r16, 43                       ; '+'
+        eq   r19, r17, r16
+        li   r16, 45                       ; '-'
+        eq   r16, r17, r16
+        or   r19, r19, r16
+        li   r16, 46                       ; '.'
+        eq   r16, r17, r16
+        or   r19, r19, r16
+        li   r16, 32
+        or   r17, r17, r16
+        li   r16, 101                      ; 'e', 'E'
+        eq   r16, r17, r16
+        or   r19, r19, r16
+        jz   r19, nr_no
+nr_e:   addi r4, r4, 1
+        lt   r16, r4, r3
+        jnz  r16, nr_d
+        jz   r5, nr_no                     ; not one digit
+        save r8, r8
+        mov  r2, r1
+        sub  r3, r3, r1
+        mov  r8, r3
+        mov  r1, r40
+        call fp_read64
+        ne   r16, r1, r8
+        jnz  r16, nr_no
+        ldc  r16, 0x7FF0000000000000       ; 1e999
+        and  r17, r0, r16
+        eq   r16, r17, r16
+        jnz  r16, nr_no
+        li   r16, 1                        ; -0
+        shl  r16, r0, r16
+        jz   r16, nr_mt
+        li   r1, 0
+        ret
+nr_mt:  li   r0, 0
+        li   r1, 0
+        ret
+nr_no:  li   r0, 0
+        li   r1, 1
+        ret
+
+; nput: may the number r0 go into the column at base r5? r1 0 yes, 1 no (an INT that is not whole, or is 2^53 or
+; more). A number that is not whole, or is 2^31 or more, marks the column (+380): its sum is added up (colsum).
+; r0 and r5 kept; uses r1, r16-r19.
+nput:   li   r1, 0
+        ldc  r16, 0x7FFFFFFFFFFFFFFF
+        and  r16, r0, r16                  ; the magnitude's bits
+        ldc  r17, 0x4340000000000000       ; 2^53
+        li   r19, 0                        ; whole and under 2^53
+        lt   r18, r16, r17
+        jz   r18, np_t
+        f2i  r18, r0
+        i2f  r18, r18
+        feq  r19, r18, r0
+        ldc  r17, 0x41E0000000000000       ; 2^31
+        lt   r18, r16, r17
+        and  r18, r18, r19
+        jz   r18, np_t
+        ret
+np_t:   addi r16, r5, 68
+        ldx.32 r16, r47, r16
+        jnz  r16, np_m
+        jz   r19, np_no
+np_m:   addi r16, r5, 380
+        li   r17, 1
+        stx.32 r47, r17, r16
+        ret
+np_no:  li   r1, 1
+        ret
+
+; badnum: "-ERR bad number: column <r11>".
+badnum: li   r45, 0
+        ldd  r1, s_badn
+        li   r2, 24
+        call out_lit
+        mov  r1, r11
+        call oint
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit
+        tail finish
+
+; nfast: INSERT's call in the place of infast (insfast.tasm): its contract and its table, the numbers read as they are
+; written. Digits with at most one point, 15 at most: the digits as a whole number, exact, and one division by a power
+; of ten, exact too, so rounded once. r0 0 for anything else, nothing stored, and then nchk has looked at the line.
+nfast:  ld.64 r17, r51, 104                    ; the old reading: infast, and pint after it
+        jz   r17, nu_go
+        tail infast
+nu_go:  jz   r9, nu_sl
+        li   r16, 16
+        lt   r17, r16, r9
+        jnz  r17, nu_sl
+        mov  r24, r9
+        li   r5, 196                       ; the first column's type (128 + 68)
+        li   r23, 2
+nu_y:   ldx.32 r19, r47, r5
+        ltu  r19, r19, r23                 ; INT or FLOAT
+        jz   r19, nu_sl
+        addi r5, r5, 384
+        addi r24, r24, -1
+        jnz  r24, nu_y
+        ldc  r19, 28800
+        ldx.32 r19, r47, r19
+        jnz  r19, nu_sl
+        ldc  r17, 8191
+        div  r2, r10, r17
+        mul  r3, r2, r17
+        sub  r3, r10, r3                   ; the row's place in its chunk
+        add  r2, r2, r2
+        li   r27, 3
+        shl  r3, r3, r27
+        shl  r29, r9, r27
+        ldd  r28, s_row
+        mov  r16, r47
+        li   r5, 128
+        li   r25, 0
+        li   r26, 16
+nu_c:   addi r19, r5, 100
+        ldx.32 r19, r16, r19
+        ne   r19, r19, r17
+        jnz  r19, nu_sl
+        addi r19, r5, 88
+        ldx.64 r20, r16, r19
+        feq  r19, r20, r20
+        jz   r19, nu_sl
+        addi r19, r5, 368
+        ldx.32 r19, r16, r19
+        jnz  r19, nu_sl
+        addi r19, r5, 84
+        ldx.32 r19, r16, r19
+        jz   r19, nu_sl
+        shl  r19, r19, r26
+        add  r18, r19, r50
+        ldx.16 r19, r18, r2
+        jz   r19, nu_sl
+        shl  r19, r19, r26
+        add  r19, r19, r50
+        stx.64 r28, r19, r25
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r18, r25, r29
+        jnz  r18, nu_c
+        sub  r19, r41, r42
+        ldc  r20, 768                      ; s_row: +0 the chunks, +128 the sums, +256 the line
+        lt   r20, r20, r19
+        jnz  r20, nu_sl
+        li   r26, 256
+        add  r4, r26, r19
+        jz   r19, nu_e
+        mov  r0, r28
+        li   r1, 256
+        mov  r6, r40
+        mov  r7, r42
+        copy r0, r6, r19
+nu_e:   li   r5, 196                       ; the column's type; its sum 20 bytes on
+        li   r25, 0
+        li   r24, 10
+        li   r22, 45
+        li   r23, -4                       ; ',' - '0'
+nu_s:   li   r17, 0
+        li   r18, 0
+        li   r6, 0
+        mov  r7, r26
+        lt   r19, r26, r4
+        jz   r19, nu_v
+        ldx.8 r20, r28, r26
+        ne   r19, r20, r22
+        jnz  r19, nu_d
+        li   r18, 1
+        addi r26, r26, 1
+        mov  r7, r26
+nu_d:   lt   r19, r26, r4
+        jz   r19, nu_v
+        ldx.8 r20, r28, r26
+        addi r20, r20, -48
+        ltu  r19, r20, r24
+        jz   r19, nu_k
+        mul  r17, r17, r24
+        add  r17, r17, r20
+        addi r26, r26, 1
+        jmp  nu_d
+nu_k:   eq   r19, r20, r23
+        jnz  r19, nu_v
+        addi r20, r20, 2                   ; '.' - '0' is -2
+        jnz  r20, nu_sl
+        ldx.32 r19, r16, r5
+        jz   r19, nu_sl                    ; an INT column: 7.0 or 2.75, the long way says which
+        addi r26, r26, 1
+        mov  r6, r26
+nu_g:   lt   r19, r26, r4
+        jz   r19, nu_h
+        ldx.8 r20, r28, r26
+        addi r20, r20, -48
+        ltu  r19, r20, r24
+        jz   r19, nu_gk
+        mul  r17, r17, r24
+        add  r17, r17, r20
+        addi r26, r26, 1
+        jmp  nu_g
+nu_gk:  ne   r19, r20, r23
+        jnz  r19, nu_sl
+nu_h:   sub  r6, r26, r6                   ; digits after the point
+        addi r7, r7, 1
+        eq   r19, r26, r7                  ; a '.' alone
+        jnz  r19, nu_sl
+nu_v:   sub  r19, r26, r7                  ; its digits
+        li   r20, 9
+        lt   r20, r20, r19
+        jnz  r20, nu_lg
+nu_lb:  addi r26, r26, 1                   ; past the ',' (past the end: lt says so)
+        jnz  r19, nu_n
+        jnz  r18, nu_sl                    ; a '-' alone
+nu_n:   jz   r18, nu_p
+        neg  r17, r17
+nu_p:   i2f  r17, r17
+        jz   r6, nu_st
+        addi r20, r5, 312                  ; +380: the column may hold more than small whole numbers
+        stx.32 r16, r27, r20
+        ldd  r20, n_p10
+        shl  r6, r6, r27
+        ldx.64 r20, r20, r6
+        fdiv r17, r17, r20
+nu_st:  ldx.64 r19, r28, r25
+        stx.64 r19, r17, r3                ; past the table's rows until the row counts: nobody reads it
+        addi r19, r5, 20
+        ldx.64 r20, r16, r19
+        fadd r20, r17, r20
+        addi r19, r25, 128
+        stx.64 r28, r20, r19
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r19, r25, r29
+        jnz  r19, nu_s
+        li   r5, 216
+        li   r25, 128
+        addi r29, r29, 128
+nu_w:   ldx.64 r20, r28, r25               ; every field was a number: the sums
+        stx.64 r16, r20, r5
+        addi r5, r5, 384
+        addi r25, r25, 8
+        lt   r19, r25, r29
+        jnz  r19, nu_w
+        mov  r42, r41
+        li   r0, 1
+        ret
+nu_lg:  li   r20, 15
+        lt   r20, r20, r19
+        jnz  r20, nu_sl
+        addi r20, r5, 312
+        stx.32 r16, r27, r20
+        jmp  nu_lb
+nu_sl:
+        call nchk
+nu_no:  li   r0, 0
+        ret
+
+; nchk: every number field of the line's row, before anything is stored: refused here, or its value left in s_row
+; for inum. The other fields are passed as the general path passes them. r8 the place, r9 s_row, r10 the column's
+; type's place, r11 its number, r12 the last number column's, r13 the type, r14 the field's end.
+nchk:   jz   r9, nc_q
+        save r8, r14
+        li   r12, 0
+        li   r10, 196
+        li   r24, 2
+        li   r25, 384
+        mul  r25, r25, r9
+        add  r25, r25, r10                 ; the end of the types
+        mov  r5, r10
+nc_t:   ldx.32 r18, r47, r5                ; any type but STRING and VEC is a number: 0.9.0 takes 7 or 255 as one
+        addi r18, r18, -2
+        ltu  r18, r18, r24
+        jnz  r18, nc_u
+        mov  r12, r5
+nc_u:   addi r5, r5, 384
+        lt   r18, r5, r25
+        jnz  r18, nc_t
+        ldd  r9, s_row
+        mov  r8, r42
+        li   r11, 0
+nc_l:   lt   r16, r12, r10
+        jnz  r16, nc_q
+        ldx.32 r13, r47, r10
+        li   r16, 2
+        eq   r17, r13, r16
+        jnz  r17, nc_s
+        li   r16, 3
+        eq   r17, r13, r16
+        jnz  r17, nc_v
+        li   r0, 0                         ; digits alone, nine at most: here
+        mov  r14, r8
+        addi r2, r8, 10
+        lt   r16, r41, r2
+        jz   r16, nc_d
+        mov  r2, r41
+nc_d:   lt   r16, r14, r2
+        jz   r16, nc_de
+        ldx.8 r17, r40, r14
+        addi r17, r17, -48
+        li   r18, 10
+        ltu  r16, r17, r18
+        jz   r16, nc_dk
+        mul  r0, r0, r18
+        add  r0, r0, r17
+        addi r14, r14, 1
+        jmp  nc_d
+nc_de:  lt   r16, r14, r41
+        jnz  r16, nc_f                     ; ten digits, or more line
+        sub  r16, r14, r8
+        li   r17, 10
+        lt   r16, r16, r17
+        jz   r16, nc_f
+        jmp  nc_i
+nc_dk:  li   r18, -4                       ; ','
+        ne   r16, r17, r18
+        jnz  r16, nc_f
+nc_i:   i2f  r0, r0
+        jmp  nc_n
+nc_f:   li   r18, 44                       ; the long way: to the ','
+nc_g:   lt   r16, r14, r41
+        jz   r16, nc_h
+        ldx.8 r17, r40, r14
+        eq   r16, r17, r18
+        jnz  r16, nc_h
+        addi r14, r14, 1
+        jmp  nc_g
+nc_h:   li   r16, 4
+        ne   r16, r13, r16
+        jnz  r16, nc_r
+        mov  r1, r8                        ; a datetime: ISO 8601, or a number; the general path reads it again
+        sub  r2, r14, r8
+        call iso
+        jnz  r0, nc_n
+nc_r:   mov  r1, r8
+        mov  r3, r14
+        call nread
+        jnz  r1, badnum
+        addi r5, r10, -68
+        call nput
+        jnz  r1, badnum
+nc_n:   li   r17, 3
+        shl  r17, r11, r17
+        stx.64 r9, r0, r17
+        mov  r8, r14
+        jmp  nc_a
+nc_s:   mov  r1, r8
+        call nskip
+        mov  r8, r0
+        jmp  nc_a
+nc_v:   addi r16, r10, 28                  ; a vector, passed as n_vecparse does (num.tasm): no cells, or dim elements
+        ldx.32 r16, r47, r16
+        jz   r16, nc_a
+        addi r16, r10, 4
+        ldx.32 r17, r47, r16
+        li   r18, 44
+        li   r19, 124
+nc_w:   addi r21, r8, 63                   ; an element: to its '|' (passed too), 63 bytes at most
+nc_x:   lt   r16, r8, r41
+        jz   r16, nc_a
+        ldx.8 r16, r40, r8
+        jz   r16, nc_a
+        eq   r20, r16, r18
+        jnz  r20, nc_a
+        eq   r20, r16, r19
+        jnz  r20, nc_y
+        eq   r20, r8, r21
+        jnz  r20, nc_z
+        addi r8, r8, 1
+        jmp  nc_x
+nc_y:   addi r8, r8, 1
+nc_z:   addi r17, r17, -1
+        jnz  r17, nc_w
+nc_a:   lt   r16, r8, r41
+        jz   r16, nc_b
+        ldx.8 r17, r40, r8
+        li   r18, 44
+        ne   r16, r17, r18
+        jnz  r16, nc_b
+        addi r8, r8, 1
+nc_b:   addi r11, r11, 1
+        addi r10, r10, 384
+        jmp  nc_l
+nc_q:   ret
+
+; nskip: skstr (insert.tasm), eight bytes at a step where none of them is a ',' or a '\'.
+nskip:  ldc  r20, 0x2C2C2C2C2C2C2C2C
+        ldc  r21, 0x5C5C5C5C5C5C5C5C
+        ldc  r22, 0x0101010101010101
+        ldc  r23, 0x8080808080808080
+        addi r24, r41, -8
+ns_l:   lt   r16, r24, r1
+        jnz  r16, ns_b
+        ldx.64 r17, r40, r1
+        xor  r18, r17, r20
+        sub  r19, r18, r22
+        not  r18, r18
+        and  r18, r18, r19
+        xor  r16, r17, r21
+        sub  r19, r16, r22
+        not  r16, r16
+        and  r16, r16, r19
+        or   r16, r16, r18
+        and  r16, r16, r23
+        jnz  r16, ns_b
+        addi r1, r1, 8
+        jmp  ns_l
+ns_b:   tail skstr
+
+; inum: the general path's number, column r11 at base r12, its field from r1: r0 its bits, as nchk left them.
+inum:   ld.64 r17, r51, 104
+        jnz  r17, im_o
+        ldd  r18, s_row
+        li   r17, 3
+        shl  r17, r11, r17
+        ldx.64 r0, r18, r17
+        ret
+im_f:   mov  r3, r42                       ; only a test comes here
+        call nread
+        jnz  r1, badnum
+        mov  r5, r12
+        call nput
+        jnz  r1, badnum
+        ret
+im_o:   call pint
+        i2f  r0, r0
+        ret
+
+; tnum: a limit or a value at p, to the next ' ' or the line's end: r0 its bits, r1 1 when it is no number; p moves.
+tnum:   li   r6, 0
+tn_a:   ld.64 r17, r51, 104
+        jz   r17, tn_g
+        call pnum
+        i2f  r0, r0
+        ret
+tn_g:   mov  r3, r42                       ; a sign and at most nine digits: here
+        li   r1, 0
+        li   r18, 10
+        lt   r16, r3, r41
+        jz   r16, tn_f
+        ldx.8 r17, r40, r3
+        li   r16, 45                       ; '-'
+        eq   r19, r17, r16
+        add  r3, r3, r19
+        mov  r5, r3
+        addi r4, r3, 9
+tn_d:   lt   r16, r3, r41
+        jz   r16, tn_de
+        ldx.8 r17, r40, r3
+        addi r17, r17, -48
+        ltu  r16, r17, r18
+        jz   r16, tn_dk
+        lt   r16, r3, r4
+        jz   r16, tn_f
+        mul  r1, r1, r18
+        add  r1, r1, r17
+        addi r3, r3, 1
+        jmp  tn_d
+tn_dk:  li   r16, -16                      ; ' ' - '0'
+        ne   r16, r17, r16
+        jnz  r16, tn_f
+tn_de:  eq   r16, r3, r5
+        jnz  r16, tn_f
+        jz   r19, tn_i
+        neg  r1, r1
+tn_i:   i2f  r0, r1
+        li   r1, 0
+        mov  r42, r3
+        ret
+tn_f:   jnz  r6, nl_f                      ; the long way
+        mov  r1, r42
+        mov  r3, r42
+        li   r18, 32
+tn_l:   lt   r16, r3, r41
+        jz   r16, tn_e
+        ldx.8 r17, r40, r3
+        eq   r16, r17, r18
+        jnz  r16, tn_e
+        addi r3, r3, 1
+        jmp  tn_l
+tn_e:   mov  r42, r3
+        eq   r16, r1, r3
+        jnz  r16, tn_no
+        tail nread
+tn_no:  li   r1, 1
+        ret
+tn_c:   call nread
+        f2i  r0, r0
+        i2f  r0, r0
+        ret
+
+; nval: UPDATE's and UPDR's value for the column r10, at p: tnum, but what is no number is badnum's.
+nval:   li   r6, 1                         ; (the old reading: the caller's "-ERR bad")
+        jmp  tn_a
+nl_f:   li   r6, 0
+        call tn_f
+        jz   r1, nl_q
+        mov  r11, r10
+        jmp  badnum
+nl_q:   ret
+
+; nupd: the value r11 into the column r10 at base r12: nput once a line, or badnum. The old reading: nothing.
+nupd:   ld.64 r17, r51, 104
+        jnz  r17, nd_q
+        mov  r0, r11
+        mov  r5, r12
+        call nput
+        jz   r1, nd_q
+        mov  r11, r10
+        jmp  badnum
+nd_q:   ret
+
+; nthr: UPDATE's call in the place of thrkey: the set column's test, then thrkey (r1 the limit's bits).
+nthr:   save r8, r8
+        mov  r8, r1
+        call nupd
+        mov  r1, r8
+        call thrkey
+        ret
+
+; nrck: UPDR's call in the place of rcheck: and, for a number column, the value's test.
+nrck:   call rcheck
+        jz   r0, nk_q
+        ldc  r16, 0x7FFFFFFFFFFFFFFF       ; a whole number under 2^31: any number column takes it unmarked
+        and  r16, r11, r16
+        ldc  r17, 0x41E0000000000000
+        lt   r18, r16, r17
+        jz   r18, nk_t
+        f2i  r18, r11
+        i2f  r18, r18
+        feq  r18, r18, r11
+        jnz  r18, nk_q                     ; (r0 is 1)
+nk_t:
+        addi r16, r12, 68
+        ldx.32 r16, r47, r16
+        addi r16, r16, -2
+        li   r17, 2
+        ltu  r17, r16, r17
+        jnz  r17, nk_y
+        call nupd
+nk_y:   li   r0, 1
+nk_q:   ret
+
+.data s_badn
+.ascii "-ERR bad number: column "

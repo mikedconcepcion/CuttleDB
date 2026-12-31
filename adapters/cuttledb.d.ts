@@ -45,6 +45,27 @@ export type Row = string[];
  *  descending. */
 export interface KnnHit { rowId: number; score: number; }
 
+/** A value sent beside a SQL statement. An array of numbers is a vector, a Date a DATETIME. */
+export type SqlValue = null | undefined | string | number | bigint | boolean | Date | number[] | Float32Array | Float64Array;
+
+/** What a SQL statement answered: a SELECT's rows, or what a write changed. */
+export class SqlResult implements Iterable<any[]> {
+    /** The columns' names; none for a statement without rows. */
+    columns: string[];
+    /** ColType numbers; 5 for a column that is NULL alone. */
+    types: number[];
+    /** A row is an array: number, string, null, or number[] for a vector. A DATETIME is ISO 8601 text. */
+    rows: any[][];
+    /** Rows inserted, updated or deleted. */
+    changed: number;
+    /** The last id an INSERT gave; 0 when the table has no INTEGER PRIMARY KEY. */
+    lastId: number;
+    /** The rows as objects, by column name. */
+    objects(): Record<string, any>[];
+    readonly length: number;
+    [Symbol.iterator](): Iterator<any[]>;
+}
+
 /** Aggregation function for `groupBy`. */
 export type AggFn = "count" | "sum" | "min" | "max" | "avg";
 
@@ -94,6 +115,22 @@ export interface LogResult {
 /** Generic key=value INFO/STATS response. */
 export type InfoMap = Record<string, string>;
 
+export type FileFormat = "csv" | "json" | "jsonl";
+export interface ImportOptions {
+    /** A column's SQL type where the guess would be wrong. */
+    types?: Record<string, string>;
+    /** Take these columns and leave the others. */
+    only?: string[];
+    /** CSV: the names of the columns, for a file without a header line. */
+    columns?: string[];
+    /** CSV: seen from the header line when not given. */
+    delimiter?: string;
+    /** CSV: a text that stands for no value, beside the empty cell. */
+    null?: string;
+}
+export interface FileOptions { format?: FileFormat; encoding?: string }
+export interface ExportOptions { delimiter?: string; null?: string }
+
 export class CuttleDB {
     constructor(options: CuttleDBOptions);
 
@@ -131,6 +168,24 @@ export class CuttleDB {
     rollback(): Promise<number>;
     /** Run fn inside a tx; commits on success, rolls back on throw. */
     transaction<T>(fn: (db: CuttleDB) => Promise<T>): Promise<T>;
+
+    // ── SQL ──
+    /** One SQL statement; `values` for its `?`. Throws the server's reason. */
+    sql(hid: number, statement: string, values?: SqlValue[]): Promise<SqlResult>;
+    /** The same statement once for each of `rows`, sent together: how many rows were changed in all. */
+    sqlMany(hid: number, statement: string, rows: Iterable<SqlValue[]>): Promise<number>;
+
+    // ── CSV and JSON (docs/FILES.md) ──
+    /** Load CSV or JSON from a string into a table, which is made when it is not there. All rows go in or none;
+     *  the error names the line. Runs in a transaction of its own: await it before the next command. */
+    importText(hid: number, table: string, text: string, format: FileFormat, options?: ImportOptions): Promise<number>;
+    /** The same from a file, in Node. The format follows the name. */
+    importFile(hid: number, table: string, path: string, options?: ImportOptions & FileOptions): Promise<number>;
+    /** A table, or the answer of a SELECT, as CSV or JSON in one string. */
+    exportText(hid: number, what: string, format?: FileFormat, options?: ExportOptions): Promise<string>;
+    /** The same into a file, in Node: how many rows. */
+    exportFile(hid: number, what: string, path: string,
+        options?: ExportOptions & { format?: FileFormat }): Promise<number>;
     /** Find row IDs where col == value (uses the index if present). */
     find(hid: number, tid: number, col: number, value: string): Promise<number[]>;
     /** Composite point lookup: row IDs where every `cols[i] === values[i]`.

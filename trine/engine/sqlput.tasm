@@ -1,0 +1,424 @@
+; ---- SQL: INSERT's rules, and its rows stored -----------------------------------------------------------
+; sqistore: S+240 rows of values kept (sqlins.tasm) into the table r47 of the handle r8. r9 its columns, r10 its rows,
+; r11 the row at hand, r12 the values kept, r13 the column, r14 bytes of text, r15 the column's base.
+sqistore: call sqiauto
+        li   r16, @sqiget
+        st.64 r52, r16, 504
+        li   r16, 0
+        st.64 r52, r16, 512
+        li   r14, 0
+        li   r11, 0
+sqst_r:  li   r13, 0
+        li   r15, 128
+sqst_c:  mov  r1, r11
+        mov  r2, r13
+        call sqiget
+        call sqicheck
+        addi r15, r15, 384
+        addi r13, r13, 1
+        lt   r16, r13, r9
+        jnz  r16, sqst_c
+        addi r11, r11, 1
+        ld.64 r16, r52, 240
+        lt   r16, r11, r16
+        jnz  r16, sqst_r
+        call sqiuniq                       ; sqluniq.tasm
+        ld.32 r10, r47, 4
+        ld.64 r12, r52, 240
+        li   r1, 1
+        call txck
+        jz   r0, sqfinx
+        call sqineed
+        mov  r1, r0
+        jz   r1, sqst_go
+        call take
+        jz   r0, sqfinx
+sqst_go: jz   r48, sqst_st
+        call h_drop                        ; as INSERT does in a transaction (insert.tasm, in_tx)
+        call b_drop
+        call txhid
+        li   r1, 12                        ; the undo entry of the rows and the line, together or neither
+        li   r2, 7
+        mov  r3, r8
+        ld.32 r4, r47, 80
+        ld.32 r5, r47, 8
+        mov  r6, r12
+        li   r7, 0
+        host 4115
+        jnz  r0, sqst_st
+        ldd  r1, s_txfull
+        li   r2, 14
+        call out_lit
+        tail finish
+sqst_st: li   r11, 0
+sqst_w:  call sqirow
+        addi r11, r11, 1
+        lt   r16, r11, r12
+        jnz  r16, sqst_w
+        jnz  r48, sqst_ok
+        sub  r13, r10, r12                 ; the graphs and the words, before the line: a snapshot has all or none
+sqst_h:  mov  r1, r13
+        call h_ins
+        mov  r1, r13
+        call b_ins
+        addi r13, r13, 1
+        lt   r16, r13, r10
+        jnz  r16, sqst_h
+        host 4108                          ; LOGLINE
+sqst_ok: li   r2, 0
+        ldc  r16, 28876                    ; the last id given
+        ldx.32 r2, r47, r16
+        jz   r2, sqst_id
+        addi r1, r2, -1
+        call colbase
+        mov  r1, r0
+        addi r2, r10, -1
+        call cellr
+        ldx.64 r1, r0, r1
+        f2i  r2, r1
+sqst_id: mov  r1, r12
+        tail sqok
+
+; sqicheck: the value r0-r3 against the rules of column r13 (base r15); r14 the texts' bytes so far. Uses r16-r28.
+sqicheck: addi r16, r15, 68
+        ldx.32 r5, r47, r16
+        jnz  r0, sqx_v
+        li   r16, 3
+        eq   r16, r5, r16
+        jnz  r16, sqx_ve
+        ldc  r16, 28840
+        add  r16, r16, r13
+        ldx.8 r16, r47, r16
+        li   r17, 1
+        and  r16, r16, r17
+        jnz  r16, sqx_nn
+        ret
+sqx_v:  li   r16, 2
+        ne   r16, r0, r16
+        jnz  r16, sqf_q
+        eq   r16, r5, r0
+        jz   r16, sqx_vec
+        add  r14, r14, r3
+        mov  r4, r1
+        mov  r1, r15
+        call vcheck                        ; MAX= and PREFIX= of a table CREATE made
+        jnz  r0, sqx_mx
+        ret
+sqx_vec: mov r1, r2                        ; a vector's text: read once now, stored later
+        add  r2, r2, r3
+        li   r3, 0
+        addi r16, r15, 72
+        ldx.32 r4, r47, r16
+        tail sqvec
+sqx_ve: ldd  r1, m_vnull
+        mov  r2, r15
+        tail sqeco
+sqx_nn: ldd  r1, m_null
+        mov  r2, r15
+        tail sqeco
+sqx_mx: ldd  r1, m_max
+        mov  r2, r15
+        tail sqeco
+
+; sqvec: the vector written in r40 from r1 to r2, "[1, 2.5, -3]" or "1|2.5|-3", of r4 numbers: into object r3 from r5
+; as binary32 (r3 0: only looked at). An error names the column at base r15. Uses r0-r7, r16-r31.
+sqvec:  save r8, r13
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        mov  r12, r5
+sqv_a:  lt   r16, r8, r9                   ; '[' and spaces before it; ']' and spaces after it
+        jz   r16, sqv_no
+        ldx.8 r16, r40, r8
+        addi r8, r8, 1
+        li   r17, 32
+        eq   r17, r16, r17
+        jnz  r17, sqv_a
+        li   r17, 91
+        eq   r17, r16, r17
+        jnz  r17, sqv_z
+        addi r8, r8, -1
+sqv_z:  lt   r16, r8, r9
+        jz   r16, sqv_no
+        addi r9, r9, -1
+        ldx.8 r16, r40, r9
+        li   r17, 32
+        eq   r17, r16, r17
+        jnz  r17, sqv_z
+        li   r17, 93
+        eq   r17, r16, r17
+        jnz  r17, sqv_n
+        addi r9, r9, 1
+sqv_n:  mov  r13, r8                       ; one number, to its ',' or '|'
+sqv_l:  lt   r16, r13, r9
+        jz   r16, sqv_e
+        ldx.8 r16, r40, r13
+        li   r17, 44
+        eq   r17, r16, r17
+        jnz  r17, sqv_e
+        li   r17, 124
+        eq   r17, r16, r17
+        jnz  r17, sqv_e
+        addi r13, r13, 1
+        jmp  sqv_l
+sqv_e:  jz   r11, sqv_no                   ; one too many
+        mov  r1, r8
+sqv_s:  lt   r16, r1, r13                  ; (nread takes an empty field for 0: here it is an error)
+        jz   r16, sqv_no
+        ldx.8 r16, r40, r1
+        addi r1, r1, 1
+        li   r17, 32
+        eq   r16, r16, r17
+        jnz  r16, sqv_s
+        mov  r1, r8
+        mov  r3, r13
+        call nread
+        jnz  r1, sqv_no
+        f2s  r0, r0
+        s2f  r1, r0
+        ldc  r16, 0x7FF0000000000000
+        ldc  r17, 0x7FFFFFFFFFFFFFFF
+        and  r1, r1, r17
+        eq   r16, r1, r16                  ; too large for binary32
+        jnz  r16, sqv_no
+        jz   r10, sqv_x
+        stx.32 r10, r0, r12
+        addi r12, r12, 4
+sqv_x:  addi r11, r11, -1
+        addi r8, r13, 1
+        lt   r16, r13, r9
+        jnz  r16, sqv_n
+        jnz  r11, sqv_no
+        ret
+sqv_no: ldd  r1, m_vec
+        mov  r2, r15
+        tail sqeco
+
+; sqineed: r0 the slabs that r12 rows more need: the cells, the texts (r14 bytes), the indexes.
+sqineed: save r13, r15
+        li   r13, 0
+        li   r15, 128
+        mov  r4, r9
+        jz   r14, sqe_c
+        ldc  r16, 32764                    ; texts: a slab is left when the next does not fit
+        div  r13, r14, r16
+        addi r13, r13, 1
+sqe_c:  li   r16, 1
+        ne   r16, r12, r16
+        jnz  r16, sqe_m
+        mov  r1, r15
+        mov  r2, r10
+        call chunks
+        add  r13, r13, r0
+        jmp  sqe_n
+sqe_m:  addi r16, r15, 100
+        ldx.32 r16, r47, r16
+        jz   r16, sqe_n
+        div  r16, r12, r16
+        add  r13, r13, r16
+        addi r13, r13, 2
+sqe_n:  addi r15, r15, 384
+        addi r4, r4, -1
+        jnz  r4, sqe_c
+        mov  r1, r12
+        li   r2, -1
+        call ixneed
+        add  r0, r0, r13
+        ret
+
+; sqiauto: the table's INTEGER PRIMARY KEY: a NULL becomes the greatest so far and one.
+sqiauto: ldc r16, 28876
+        ldx.32 r16, r47, r16
+        jz   r16, sqd_q
+        save r11, r15
+        addi r13, r16, -1
+        call sqamax
+        mov  r14, r0
+        li   r11, 0
+sqz_r:  mov  r1, r11
+        mov  r2, r13
+        call sqiget
+        jz   r4, sqz_n                     ; (cannot be: it always has a place)
+        jnz  r0, sqz_m
+        ldc  r16, 0x3FF0000000000000
+        feq  r17, r14, r14
+        jnz  r17, sqz_p
+        li   r14, 0                        ; the first row of all: 1
+sqz_p:  fadd r14, r14, r16
+        li   r16, 1
+        stx.64 r4, r16, r5
+        addi r5, r5, 8
+        stx.64 r4, r14, r5
+        ldc  r16, 0x4340000000000000
+        lt   r16, r14, r16
+        jz   r16, sqz_f
+        jmp  sqz_n
+sqz_m:  fle  r16, r1, r14
+        jnz  r16, sqz_n
+        mov  r14, r1
+sqz_n:  addi r11, r11, 1
+        ld.64 r16, r52, 240
+        lt   r16, r11, r16
+        jnz  r16, sqz_r
+        st.64 r52, r14, 232                ; the greatest once they are in (sqirow)
+        ret
+sqz_f:  ldd  r1, m_ids
+        tail sqer0
+
+; sqamax: r0 the greatest value of the numbering column r13 of r47 (a NaN without rows), kept at +28,880 (r47 is
+; lent to be changed).
+sqamax: ldc  r16, 28888
+        ldx.32 r16, r47, r16
+        ld.32 r17, r47, 4
+        addi r17, r17, 1
+        ne   r16, r16, r17
+        jnz  r16, sqmx_s
+        ldc  r16, 28880
+        ldx.64 r0, r47, r16
+        ret
+sqmx_s:  save r8, r10
+        mov  r1, r13
+        call colbase
+        mov  r8, r0
+        li   r9, 0
+        ldc  r10, 0x7FF8000000000000
+sqmx_l:  ld.32 r16, r47, 4
+        lt   r16, r9, r16
+        jz   r16, sqmx_e
+        mov  r1, r8
+        mov  r2, r9
+        call cellr
+        ldx.64 r16, r0, r1
+        fle  r17, r16, r10
+        jnz  r17, sqmx_n
+        mov  r10, r16
+sqmx_n:  addi r9, r9, 1
+        jmp  sqmx_l
+sqmx_e:  ldc  r16, 28880
+        stx.64 r47, r10, r16
+        ldc  r16, 28888
+        ld.32 r17, r47, 4
+        addi r17, r17, 1
+        stx.32 r47, r17, r16
+        mov  r0, r10
+        ret
+
+; (for a test, SQ_PART: a refused INSERT keeps its first row)
+
+; sqirow: the r11-th row of values stored as the table's row r10; r10 one more. INSERT's order (insert.tasm, in_done):
+; the cells, the column's own index, the counts, the event, the composites.
+sqirow: save r12, r15
+        li   r13, 0
+        li   r15, 128
+sqr_c:  mov  r1, r11
+        mov  r2, r13
+        call sqiget
+        call sqcell
+        addi r15, r15, 384
+        addi r13, r13, 1
+        lt   r16, r13, r9
+        jnz  r16, sqr_c
+        ldc  r16, 28876
+        ldx.32 r16, r47, r16
+        jz   r16, sqr_1
+        ldc  r16, 28880
+        ld.64 r17, r52, 232
+        stx.64 r47, r17, r16
+        addi r16, r16, 8
+        addi r17, r10, 2
+        stx.32 r47, r17, r16
+sqr_1:  ld.32 r14, r47, 8
+        addi r16, r14, 1
+        st.32 r47, r16, 8
+        addi r10, r10, 1
+        st.32 r47, r10, 4
+        mov  r1, r14
+        li   r2, 1
+        call bn_ilg
+        addi r1, r10, -1
+        call cxins
+        ret
+
+; sqcell: the value r0-r3 into the new row r10 of column r13 (base r15). Uses r0-r7, r12, r14, r16-r37.
+sqcell: addi r16, r15, 68
+        ldx.32 r5, r47, r16
+        li   r16, 3
+        eq   r16, r5, r16
+        jnz  r16, sqb_v
+        li   r16, 2
+        eq   r16, r5, r16
+        jnz  r16, sqb_t
+        jz   r0, sqb_nn
+        mov  r12, r1
+        mov  r0, r1
+        mov  r5, r15
+        call nput
+        addi r14, r15, 88
+        ldx.64 r2, r47, r14
+        mov  r1, r12
+        call xadd
+        stx.64 r47, r0, r14
+        jmp  sqb_w
+sqb_tn: mov  r16, r15                      ; a NULL text
+        call sqnulf
+        ldc  r12, 0x10000
+        jmp  sqb_x
+sqb_nn: ldc  r12, 0x7FF8000000000000       ; NULL, and the column's sum is added up from now on (colsum)
+        addi r16, r15, 380
+        li   r17, 1
+        stx.32 r47, r17, r16
+        mov  r16, r15
+        call sqnulf                        ; sqlnul.tasm
+sqb_w:  mov  r1, r15
+        mov  r2, r10
+        call cellw
+        stx.64 r0, r12, r1
+        ret
+sqb_t:  jz   r0, sqb_tn
+        li   r12, 0
+        jz   r3, sqb_x
+        mov  r14, r3
+        mov  r4, r1
+        mov  r5, r2
+        mov  r1, r3
+        call heap
+        mov  r12, r2
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r4
+        mov  r23, r5
+        copy r20, r22, r14
+sqb_x:  mov  r1, r15
+        mov  r2, r10
+        call cellw
+        stx.64 r0, r12, r1
+        addi r16, r15, 368
+        ldx.32 r1, r47, r16
+        jz   r1, sqd_q
+        mov  r2, r12
+        mov  r3, r10
+        tail sadd
+sqb_v:  mov  r12, r2
+        mov  r14, r3
+        mov  r1, r15
+        mov  r2, r10
+        call cellw
+        mov  r5, r1
+        mov  r3, r0
+        mov  r1, r12
+        add  r2, r12, r14
+        addi r16, r15, 72
+        ldx.32 r4, r47, r16
+        tail sqvec
+
+.data m_null
+.ascii "NULL is not allowed here"
+.data m_vnull
+.ascii "a vector needs a value"
+.data m_max
+.ascii "a text this column does not take"
+.data m_vec
+.ascii "not a vector of this column's size, as '[1, 2.5, -3]'"
+.data m_ids
+.ascii "no numbers are left for new rows"

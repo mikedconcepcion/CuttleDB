@@ -57,7 +57,10 @@ def slow_log_server():
     proc = subprocess.Popen(
         [BINARY, "--cuttledb", str(port),
          "--slow-log-ms", "1",
-         "--slow-log-file", d],
+         "--slow-log-file", d,
+         # CuttleDB on Trine keeps SAVE and LOAD to a data folder (difference 55);
+         # these tests save to the system's temporary folder. 0.9.0 passes the option over.
+         "--file-paths", "any"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     if not _wait_listening(port):

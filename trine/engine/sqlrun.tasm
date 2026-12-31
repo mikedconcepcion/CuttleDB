@@ -1,0 +1,490 @@
+; ---- SQL: a SELECT run ----------------------------------------------------------------------------------
+; The tables are walked one inside the other (jl), each found as sqplan says; a row of all of them goes to S+336: to a
+; group (sqlgrp.tasm), to the sort (sqlsort.tasm) or into the answer. State: S+344 the group at hand, S+352 1 when
+; there are groups, S+392 DISTINCT's keys, S+400 1 when a part of the answer is out, S+496 the conditions that name no
+; table.
+
+sqrun:  ld.64 r16, r52, 96
+        ld.64 r17, r52, 288
+        or   r16, r16, r17
+        li   r17, 0
+        ne   r16, r16, r17
+        st.64 r52, r16, 352
+        jnz  r16, sqru_p
+        ld.64 r16, r52, 280
+        lt   r16, r16, r17
+        jnz  r16, sqru_p
+        ldd  r1, m_having
+        tail sqer0
+sqru_p: li   r16, 0
+        st.64 r52, r16, 392
+        call sqplan
+        ld.64 r16, r52, 320                ; DISTINCT and GROUP BY make keys
+        ld.64 r17, r52, 288
+        or   r16, r16, r17
+        jz   r16, sqru_o
+        ldc  r1, 65504
+        call sqmem
+        st.64 r52, r0, 376
+        ld.64 r16, r52, 320
+        jz   r16, sqru_o
+        call ksnew
+        st.64 r52, r0, 392
+sqru_o: call soinit                        ; sqlsort.tasm
+        call sqtop                         ; sqlscn.tasm
+        li   r1, @sk_row
+        ld.64 r16, r52, 352
+        jz   r16, sqru_s
+        call grinit                        ; sqlgrp.tasm
+        li   r1, @sk_grp
+sqru_s: st.64 r52, r1, 336
+        call bigrep
+        call sehead
+        ld.64 r16, r52, 304
+        jz   r16, sefin                    ; LIMIT 0
+        ld.64 r1, r52, 496
+        call sqtrue
+        jz   r0, sqru_g
+        call sqwalk                        ; jl, from the first table (sqlscn.tasm)
+sqru_g: ld.64 r16, r52, 352
+        jz   r16, sqru_e
+        call grend
+sqru_e: ld.64 r16, r52, 296
+        jz   r16, sefin
+        call soend
+        tail sefin
+
+; sqtrue: r0 1 when every condition of the list r1 (the first one's place, 0 none) is true. Uses what ev uses.
+sqtrue: li   r0, 1
+        jz   r1, jlp_q0
+        save r8, r8
+        mov  r8, r1
+sqtr_l: ldx.64 r1, r52, r8
+        call ev
+        jz   r0, jlp_q0                     ; NULL is not true
+        li   r0, 0
+        feq  r16, r1, r0
+        jnz  r16, jlp_q0
+        addi r16, r8, 8
+        ldx.64 r8, r52, r16
+        jnz  r8, sqtr_l
+        li   r0, 1
+jlp_q0:  ret
+
+; jl: the rows of table r1 for the rows at hand of those before it: r0 1 when nobody wants more.
+; r8 its record at S+1,024, r9 the one at S+2,048, r10 the row, r11 1 once one matched, r12 the next table's number,
+; or 0 at the last one, r13 the function that takes the row, r14, r15 the way's own.
+jl:     save r8, r15
+        li   r16, 6
+        shl  r8, r1, r16
+        addi r9, r8, 2047
+        addi r9, r9, 1
+        addi r8, r8, 1024
+        li   r11, 0
+        addi r12, r1, 1
+        ld.64 r13, r52, 336
+        ld.64 r16, r52, 192
+        jz   r16, jlp_one                   ; no table at all: one row
+        lt   r16, r12, r16
+        jnz  r16, jlp_go
+        li   r12, 0
+jlp_go:  addi r16, r8, 8
+        ldx.64 r16, r52, r16
+        jnz  r16, jlp_ix
+        addi r16, r8, 40                   ; ranges: only the rows in them
+        ldx.64 r16, r52, r16
+        jz   r16, jlp_a0
+        addi r16, r9, 32
+        ldx.64 r14, r52, r16
+        li   r10, 0
+        ld.64 r16, r52, 488
+        li   r17, 1
+        and  r16, r16, r17
+        jnz  r16, jlp_b
+jlp_fl: call sqnext
+        mov  r10, r0
+        lt   r16, r10, r14
+        jz   r16, jlp_end
+        call jbody
+        jnz  r0, jlp_q0
+        addi r10, r10, 1
+        jmp  jlp_fl
+jlp_b:  mov  r10, r14                      ; from the last row back
+jlp_bl: addi r10, r10, -1
+        call sqprev
+        mov  r10, r0
+        li   r16, 0
+        lt   r16, r10, r16
+        jnz  r16, jlp_end
+        call jbody
+        jnz  r0, jlp_q0
+        jmp  jlp_bl
+jlp_a0:  addi r16, r9, 32
+        ldx.64 r14, r52, r16               ; all the rows
+        li   r10, 0
+jlp_al:  lt   r16, r10, r14
+        jz   r16, jlp_end
+        call jbody
+        jnz  r0, jlp_q0
+        addi r10, r10, 1
+        jmp  jlp_al
+jlp_ix:  li   r17, 3
+        lt   r18, r17, r16
+        jnz  r18, jlp_m
+        eq   r16, r16, r17
+        jnz  r16, jlp_h
+jlp_is: call sqseek                        ; r15 the first row's node, r14 the one at hand
+        mov  r15, r0
+        mov  r14, r0
+        jz   r0, jlp_end
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, jlp_a0                    ; the index cannot say
+jlp_xl:  mov  r1, r14
+        call nref
+        ldx.32 r10, r0, r1
+        addi r1, r1, 4
+        ldx.32 r14, r0, r1
+        call jbody
+        jnz  r0, jlp_q0
+        ne   r16, r14, r15
+        jnz  r16, jlp_xl
+        jmp  jlp_end
+jlp_id: call sqbyid                        ; by its number: one row, or the index says
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, jlp_is
+        mov  r10, r0
+        addi r16, r8, 8
+        ldx.64 r16, r52, r16
+        li   r17, 6
+        eq   r16, r16, r17
+        jnz  r16, jlp_i6
+        call jbody
+        jnz  r0, jlp_q0
+        jmp  jlp_end
+jlp_i6: li   r11, 1                        ; nothing more to ask of it, but WHERE of a LEFT JOIN's
+        addi r16, r9, 24
+        stx.64 r52, r10, r16
+        addi r16, r9, 48
+        ldx.64 r16, r52, r16
+        jnz  r16, jbd_w
+        jmp  jbd_n
+jlp_m:   li   r17, 4
+        lt   r16, r17, r16
+        jnz  r16, jlp_id
+        li   r14, 0                        ; a MATCH's hits, or the nearest rows (sqlnear.tasm)
+jlp_ml:  addi r16, r8, 56
+        ldx.64 r16, r52, r16
+        lt   r16, r14, r16
+        jz   r16, jlp_end
+        addi r16, r8, 40
+        ldx.64 r1, r52, r16
+        jz   r1, jlp_mk
+        addi r1, r1, 56
+        stx.64 r52, r14, r1
+jlp_mk:  addi r16, r8, 48
+        ldx.64 r1, r52, r16
+        mov  r2, r14
+        call ent
+        ldc  r16, 0x7FFFFFFF
+        and  r10, r0, r16
+        addi r14, r14, 1
+        addi r16, r9, 32
+        ldx.64 r16, r52, r16
+        lt   r16, r10, r16
+        jz   r16, jlp_ml
+        call jbody
+        jnz  r0, jlp_q0
+        jmp  jlp_ml
+jlp_h:   call jhash                         ; r15 the table, r10 the first row + 1
+        mov  r10, r0
+jlp_hl:  jz   r10, jlp_end
+        addi r10, r10, -1
+        call jbody
+        jnz  r0, jlp_q0
+        ld.64 r1, r15, 8
+        mov  r2, r10
+        call a32
+        ldx.32 r10, r0, r1
+        jmp  jlp_hl
+jlp_end: li   r0, 0
+        jnz  r11, jlp_q0
+        addi r16, r9, 48
+        ldx.64 r16, r52, r16
+        jz   r16, jlp_q0
+        li   r10, -1                       ; LEFT JOIN: no row matched, one of NULLs
+        call jbd_w
+        ret
+jlp_one: callx r13
+        ret
+
+; jbody: the row r10 of jl's table: its conditions, then the next table or the end. r0 1: no more. (jl's registers)
+jbody:  addi r16, r9, 24
+        stx.64 r52, r10, r16
+        addi r16, r8, 24
+        ldx.64 r1, r52, r16
+        jz   r1, jbd_m
+        call sqtrue
+        jz   r0, jlp_q0
+jbd_m:   li   r11, 1
+jbd_w:   addi r16, r9, 24
+        stx.64 r52, r10, r16
+        addi r16, r8, 32
+        ldx.64 r1, r52, r16
+        jz   r1, jbd_n
+        call sqtrue
+        jz   r0, jlp_q0
+jbd_n:   jz   r12, jbd_l
+        mov  r1, r12
+        call jl
+        ret
+jbd_l:   callx r13
+        ret
+
+; sqseek: the index of the record r8 asked for its sides: r0 its first row's node, or 0. A NULL finds nothing. Below 0:
+; the key is longer than an index of several columns holds: a rule refuses such a row, another index leaves it out.
+; Uses r0-r7, r16-r23.
+sqseek: save r8, r15
+        addi r16, r8, 40
+        ldx.64 r9, r52, r16                ; the sides
+        addi r16, r8, 48
+        ldx.64 r10, r52, r16               ; the root
+        addi r16, r8, 56
+        ldx.64 r11, r52, r16               ; how many
+        addi r16, r8, 8
+        ldx.64 r15, r52, r16
+        li   r16, 2
+        eq   r15, r15, r16                 ; 1: the text as it is
+        li   r12, 0
+        li   r13, 1024
+sqsk_l: jz   r12, sqsk_1
+        call kbuf
+        li   r16, 31
+        stx.8 r0, r16, r13
+        addi r13, r13, 1
+sqsk_1: mov  r1, r9
+        li   r16, 4
+        shl  r2, r12, r16
+        call sideval
+        jz   r0, jlp_q0
+        li   r16, 2
+        eq   r16, r0, r16
+        jnz  r16, sqsk_t
+        li   r16, 0
+        fadd r1, r1, r16
+        call cnum
+        mov  r3, r0
+        mov  r1, r51
+        li   r2, 0
+sqsk_t: jnz  r15, sqsk_g
+        ldc  r16, 2047
+        add  r17, r13, r3
+        lt   r16, r16, r17
+        jnz  r16, sqsk_no
+        jz   r3, sqsk_n
+        mov  r4, r1
+        mov  r5, r2
+        call kbuf
+        mov  r20, r0
+        mov  r21, r13
+        mov  r22, r4
+        mov  r23, r5
+        copy r20, r22, r3
+        add  r13, r13, r3
+sqsk_n: addi r12, r12, 1
+        lt   r16, r12, r11
+        jnz  r16, sqsk_l
+        call kbuf
+        mov  r1, r0
+        li   r2, 1024
+        addi r3, r13, -1024
+sqsk_g: mov  r11, r1
+        mov  r12, r2
+        mov  r13, r3
+        call ixhash
+        mov  r5, r0
+        mov  r1, r10
+        mov  r2, r11
+        mov  r3, r12
+        mov  r4, r13
+        call ixget
+        jz   r0, jlp_q0
+        mov  r1, r0
+        call nref
+        addi r1, r1, 8
+        ldx.32 r0, r0, r1
+        ret
+sqsk_no: ldc r16, 65000
+        ldx.32 r16, r10, r16
+        li   r0, 0
+        jnz  r16, jlp_q0
+        li   r0, -1
+        ret
+
+; jhash: the record r8's table of values (made at the first call): r15 it, r0 the first row + 1 whose value hashes as
+; the side's does, or 0. The state: +0 the heads (a32), +8 each row's next, +16 the mask.
+jhash:  addi r16, r8, 48
+        ldx.64 r15, r52, r16
+        jnz  r15, jh_go
+        call jhmake
+jh_go:  addi r16, r8, 40
+        ldx.64 r1, r52, r16
+        li   r2, 0
+        call sideval
+        jz   r0, jlp_q0
+        call vhash
+        ld.64 r16, r15, 16
+        and  r2, r0, r16
+        ld.64 r1, r15, 0
+        call a32
+        ldx.32 r0, r0, r1
+        ret
+
+; vhash: r0 a hash of the value r0-r3. Uses r16-r23.
+vhash:  li   r16, 1
+        ne   r16, r0, r16
+        jnz  r16, sqixhx
+        li   r16, 0
+        fadd r1, r1, r16
+        li   r17, 32
+        shr  r16, r1, r17
+        xor  r1, r1, r16
+        ldc  r16, 0x9E3779B97F4A7C15
+        mul  r1, r1, r16
+        shr  r0, r1, r17
+        ret
+
+; jhmake: r15 the table of the values of the column at +56 of record r8, of the rows of record r9.
+jhmake: save r10, r14
+        li   r1, 24
+        call sqmem
+        mov  r15, r0
+        addi r16, r8, 48
+        stx.64 r52, r15, r16
+        addi r16, r9, 32
+        ldx.64 r10, r52, r16               ; rows
+        ldx.64 r47, r52, r9
+        addi r16, r8, 56
+        ldx.64 r11, r52, r16               ; the column's base
+        li   r12, 16
+jhm_p:  lt   r16, r12, r10
+        jz   r16, jhm_a
+        add  r12, r12, r12
+        jmp  jhm_p
+jhm_a:  mov  r1, r12
+        li   r2, 2
+        call anew
+        jz   r0, sqmem_no
+        st.64 r15, r0, 0
+        addi r12, r12, -1
+        st.64 r15, r12, 16
+        mov  r1, r10
+        li   r2, 2
+        call anew
+        jz   r0, sqmem_no
+        st.64 r15, r0, 8
+jhm_l:  jz   r10, jlp_q0                    ; from the last row, so a list goes upwards
+        addi r10, r10, -1
+        mov  r1, r11
+        mov  r2, r10
+        call cellr
+        ldx.64 r1, r0, r1
+        addi r16, r11, 68
+        ldx.32 r16, r47, r16
+        li   r17, 2
+        eq   r16, r16, r17
+        jnz  r16, jhm_t
+        feq  r16, r1, r1
+        jz   r16, jhm_l
+        li   r0, 1
+        jmp  jhm_h
+jhm_t:  ldc  r16, 0x10000
+        eq   r16, r1, r16
+        jnz  r16, jhm_l
+        call cellt
+jhm_h:  call vhash
+        ld.64 r16, r15, 16
+        and  r2, r0, r16
+        ld.64 r1, r15, 0
+        call a32
+        mov  r13, r0
+        mov  r14, r1
+        ldx.32 r3, r13, r14
+        addi r16, r10, 1
+        stx.32 r13, r16, r14
+        ld.64 r1, r15, 8
+        mov  r2, r10
+        call a32
+        stx.32 r0, r3, r1
+        jmp  jhm_l
+
+; cellt: the text cell r1 (not NULL's) as a value: r0 2, r1 its object, r2 where, r3 its length. Uses r16, r17.
+cellt:  li   r0, 2
+        mov  r16, r1
+        li   r17, 32
+        shr  r3, r16, r17
+        mov  r1, r40
+        li   r2, 0
+        jz   r3, jlp_q0
+        ldc  r17, 0xFFFF
+        and  r1, r16, r17
+        li   r17, 16
+        shr  r2, r16, r17
+        shl  r1, r1, r17
+        ldc  r17, 0xFFFF
+        and  r2, r2, r17
+        add  r1, r1, r50
+        ret
+
+; sk_row: the row (or the group) at hand, for the answer: DISTINCT, then the sort, or OFFSET, LIMIT and out it goes.
+sk_row: ld.64 r16, r52, 392
+        jz   r16, skr_s
+        call skdist
+        jz   r0, jlp_q0
+skr_s:  ld.64 r16, r52, 296
+        jnz  r16, so_row
+        jmp  emrow
+
+; skdist: r0 1 when no row before had the same values.
+skdist: save r8, r10
+        ld.64 r8, r52, 200
+        ldc  r9, 9472
+        li   r10, 0
+skr_d:  ldx.64 r1, r52, r9
+        call ev
+        mov  r5, r10
+        call kvput
+        mov  r10, r5
+        addi r9, r9, 32
+        addi r8, r8, -1
+        jnz  r8, skr_d
+        ld.64 r1, r52, 392
+        ld.64 r2, r52, 376
+        mov  r3, r10
+        call ksput
+        mov  r0, r1
+        ret
+
+; emrow: the row at hand into the answer, past OFFSET, until LIMIT.
+emrow:  ld.64 r16, r52, 312
+        jz   r16, emr_l
+        addi r16, r16, -1
+        st.64 r52, r16, 312
+        li   r0, 0
+        ret
+emr_l:  call serow
+        ld.64 r16, r52, 304
+        li   r0, 0
+        li   r17, 0
+        lt   r17, r16, r17
+        jnz  r17, jlp_q0
+        addi r16, r16, -1
+        st.64 r52, r16, 304
+        eq   r0, r16, r0
+        ret
+
+.func sk_row
+.func sk_grp
+.data m_having
+.ascii "HAVING needs GROUP BY or an aggregate"

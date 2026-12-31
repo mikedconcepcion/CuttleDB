@@ -5,23 +5,18 @@ surface is correspondingly focused, and this doc is short on purpose.
 
 ## What this repo contains
 
-CuttleDB ships as one self-contained binary plus client adapters
-(Python, JS/TS, WASM). This repository contains everything that a
-user of CuttleDB interacts with: the adapters, the wire-protocol
-reference (`PROTOCOL.md`), the docs, examples, demos, benchmarks,
-tests, and the CI pipeline that runs them.
+CuttleDB ships as one self-contained binary plus clients for Python
+and JavaScript. This repository holds the clients with their tests,
+the wire-protocol reference (`PROTOCOL.md`), the docs and examples,
+and, since 1.1.0, the server's whole source in
+[`trine/`](trine): the engine, written in the assembly language of
+[Trine](https://github.com/mikedconcepcion/Trine), and the C program
+around it. [`trine/README.md`](trine/README.md) says how to build and
+check it. Up to 0.9.0 the server's source was not published.
 
-The server binary itself is built from a separate code base
-maintained by the same author. Each GitHub Release ships pre-built,
-sigstore-signed binaries for Linux, macOS, and Windows — see the
-README's install section, or `SECURITY.md` for the verification
-recipe. This open-core split is the v0.x model and isn't changing
-for this release series; if it ever opens further, the change would
-land here first.
-
-If you're trying to debug server-side behavior beyond what `bench/`
-and the test suite cover, open a discussion. We'd rather hear what
-you're working on than have you reverse-engineer from logs.
+Each GitHub Release ships pre-built, sigstore-signed binaries for
+Linux and Windows — see the README's install section, or
+`SECURITY.md` for the verification recipe.
 
 ## How to ask a question
 
@@ -46,7 +41,6 @@ python -m venv .venv
 .venv/bin/activate                      # POSIX
 # .venv\Scripts\activate                # Windows PowerShell
 pip install -e 'adapters/python[test]'  # adapter + pytest
-pip install numpy                       # only needed for ML wire-verb tests
 
 # 2. Get a cuttledb-server binary: download from the latest GitHub
 #    Release (see README), put on PATH or set:
@@ -87,9 +81,9 @@ These are loose but real:
 3. Run `pytest adapters/python/tests/ -v` against a live
    `cuttledb-server` — it must pass on your machine before you push.
 4. Open the PR. Use the PR template's checklist.
-5. CI runs adapter lint + tests across Linux + macOS + Windows × Py
-   3.10 and 3.12 (see `.github/workflows/ci.yml`). It needs to pass
-   before review.
+5. CI builds the server from source on Linux and Windows and runs
+   the adapters' tests against it (see `.github/workflows/ci.yml`).
+   It needs to pass before review.
 6. If your change is user-facing, add an entry to `CHANGELOG.md`
    under `[Unreleased]`.
 7. Reviewers may ask for scope reduction; CuttleDB stays small on
@@ -97,17 +91,19 @@ These are loose but real:
 
 ## What we say no to (so you don't waste a PR)
 
-- **Server-side changes** can't be reviewed here (no C source in
-  this repo). Open a discussion describing what you'd want; we can
-  consider it for the next release.
-- **SQL parser**. CuttleDB intentionally uses a Redis-style line
-  protocol. We won't add a SQL surface.
-- **Built-in inference / LLM hosting**. CuttleDB is the substrate
-  for agents, not a model host.
+- **Large engine changes without a discussion first.** Fixes with a
+  test are welcome; for a new verb or a rewrite, open a discussion
+  describing what you'd want before you write it.
+- **All of SQL.** CuttleDB's SQL is small on purpose
+  ([`docs/SQL.md`](docs/SQL.md) is the exact list). A statement that
+  many programs need is worth a discussion; full compatibility with
+  another database is not the aim.
+- **Built-in inference / LLM hosting**. CuttleDB keeps and searches
+  the vectors you give it. It does not make them.
 - **Adapters in new languages**: open a discussion first. Maintaining
   an adapter long-term is a real commitment.
-- **Premature optimization on the read path** without a bench
-  number. `bench/` is where perf claims earn the right to be made.
+- **Optimization without a number.** Say what you measured, before
+  and after, and how.
 
 ## License of contributions
 
@@ -116,9 +112,8 @@ submitting a contribution (issue comment, pull request, or
 otherwise), you agree that your contribution is provided under the
 same Apache 2.0 license, with the patent grant that license
 includes. We don't currently require a separate Contributor License
-Agreement (CLA); the inbound = outbound Apache-2.0 model covers the
-v0.x series. If that changes (e.g. for a future commercial
-sub-license), we'd ask for explicit consent before applying any
+Agreement (CLA); the inbound = outbound Apache-2.0 model covers
+this project. If that changes, we'd ask for explicit consent before applying any
 different terms to past contributions.
 
 ## Code of Conduct

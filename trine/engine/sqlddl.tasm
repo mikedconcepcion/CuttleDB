@@ -1,0 +1,626 @@
+; ---- SQL: which statement it is, and CREATE TABLE ------------------------------------------------------
+; What SQL adds to a table's slab (r47), zero in a table that has none of it:
+;   +28,840 u8 x 32 a column's flags: 1 NOT NULL, 2 it has a DEFAULT, 4 of the PRIMARY KEY, 8 a NULL was in it
+;   +28,872 u32 1: a column or an index holds a rule, so the older writing commands are refused
+;   +28,876 u32 the INTEGER PRIMARY KEY's column + 1   +28,880 f64 its greatest value   +28,888 u32 the table's rows
+;     + 1 when that was so (any other number: it is not known: a row went by another way)
+;   +28,896 f64 x 32 the numbers of DEFAULT   +29,152 u8 x 32 the texts' lengths   +40,960 the texts, 256 bytes each
+;   +29,184 64 bytes x 32 the name of the column's HNSW or BM25 index, its length in the last of them
+; (from +32,768 the bounds of gbound.tasm). An index's root slab: +65,000 u32 1 UNIQUE, 2 PRIMARY KEY, +65,008 u32 the
+; name's length, +65,016 the name.
+
+sqstmt: li   r16, 504                      ; a statement makes at most a node a byte: most fit the small objects
+        ldd  r53, s_sqn
+        ldc  r17, 16352
+        lt   r18, r16, r41
+        jz   r18, sqs_sm
+        addi r17, r41, 8
+        li   r16, 5
+        shl  r17, r17, r16
+        ldc  r16, 65504
+        lt   r18, r16, r17
+        jz   r18, sqs_al
+        mov  r17, r16
+sqs_al: alloc.arena r53, r17
+        alloc.arena r16, r17
+        st.64 r52, r16, 224
+        jmp  sqs_go
+sqs_sm: ldd  r16, s_sqs
+        st.64 r52, r16, 224
+sqs_go: st.64 r52, r17, 216                ; the nodes' end; S+224 the operands' object
+        li   r54, 0
+        li   r16, 0
+        st.64 r52, r16, 96
+        st.64 r52, r16, 160
+        st.64 r52, r16, 168
+        st.64 r52, r16, 176
+        st.64 r52, r16, 184
+        st.64 r52, r16, 192
+        st.64 r52, r16, 2560               ; no objects for texts yet
+        st.64 r52, r16, 2568
+        st.64 r52, r16, 2576
+        st.64 r52, r16, 2584
+        st.64 r52, r16, 2592
+        st.64 r52, r16, 2600
+        st.64 r52, r16, 2608
+        st.64 r52, r16, 2616
+        st.64 r52, r16, 2624
+        st.64 r52, r16, 2632
+        st.64 r52, r16, 2664
+        st.64 r52, r16, 2672
+        st.64 r52, r16, 2680
+        st.64 r52, r16, 352
+                                           ; the parts a SELECT has (sqlfrom.tasm): none, whatever the last one had
+        li   r16, -1
+        st.64 r52, r16, 272
+        st.64 r52, r16, 280
+        st.64 r52, r16, 304
+        st.64 r52, r16, 312
+        li   r16, 0
+        st.64 r52, r16, 288
+        st.64 r52, r16, 296
+        st.64 r52, r16, 320
+        st.64 r52, r16, 328
+        st.64 r52, r16, 360
+        st.64 r52, r16, 376
+        st.64 r52, r16, 384
+        ldc  r1, 0x5443454C4553            ; "SELECT"
+        call acw
+        jnz  r0, sq_sel
+        ldc  r1, 0x545245534E49            ; "INSERT"
+        call acw
+        jnz  r0, sq_ins
+        ldc  r1, 0x455441455243            ; "CREATE"
+        call acw
+        jnz  r0, sq_crea
+        ldc  r1, 0x455441445055            ; "UPDATE"
+        call acw
+        jnz  r0, sq_upd
+        ldc  r1, 0x4554454C4544            ; "DELETE"
+        call acw
+        jnz  r0, sq_del
+        ldc  r1, 0x504F5244                ; "DROP"
+        call acw
+        jnz  r0, sq_drop
+        ldc  r1, 0x5245544C41              ; "ALTER"
+        call acw
+        jnz  r0, sq_alt
+        ldc  r1, 0x574F4853                ; "SHOW"
+        call acw
+        jnz  r0, sq_show
+        ldc  r1, 0x4E49474542              ; "BEGIN"
+        call acw
+        jnz  r0, sq_begin
+        ldc  r1, 0x54494D4D4F43            ; "COMMIT"
+        call acw
+        jnz  r0, sq_comm
+        ldc  r1, 0x444E45                  ; "END"
+        call acw
+        jnz  r0, sq_comm
+        ldc  r1, 0x4B4341424C4C4F52        ; "ROLLBACK"
+        call acw
+        jnz  r0, sq_roll
+        ldc  r1, 0x5452415453              ; "START"
+        call acw
+        jnz  r0, sq_begin
+        ldd  r1, m_stmt
+        tail sqer
+
+; sqlend: the handle of the line lent, r1 1 to change it: r8 its number, r46 its slab 0.
+sqlend: ld.64 r8, r52, 112
+        mov  r2, r1
+        mov  r1, r8
+        call handle
+        jz   r0, sqh_no
+        ret
+sqh_no: ldd  r1, m_hand
+        tail sqer0
+
+; sqtab: the table named r1 (start | length << 32): r0 its number, r47 its slab; r0 -1 when there is none.
+; Uses r1-r7, r16-r19.
+sqtab:  save r8, r10
+        mov  r8, r1
+        ld.32 r10, r46, 8
+        li   r9, 0
+sqt_l:  lt   r16, r9, r10
+        jz   r16, sqt_no
+        li   r16, 2
+        shl  r16, r9, r16
+        addi r16, r16, 64
+        ldx.32 r1, r46, r16
+        jz   r1, sqt_n
+        call slab
+        mov  r2, r0
+        ld.32 r4, r2, 12
+        jz   r4, sqt_n
+        mov  r47, r2
+        mov  r1, r8
+        li   r3, 16
+        call nmeq
+        jnz  r0, sqt_y
+sqt_n:  addi r9, r9, 1
+        jmp  sqt_l
+sqt_y:  mov  r0, r9
+        ret
+sqt_no: li   r0, -1
+        ret
+
+; sqok: the reply "+OK <r1> <r2>", rows changed and the last id.
+sqok:   mov  r8, r1
+        mov  r9, r2
+        li   r45, 0
+        ldd  r1, s_okspace
+        li   r2, 4
+        call out_lit
+        mov  r1, r8
+        call oint
+        li   r1, 32
+        call out_b
+        mov  r1, r9
+        call oint
+        tail se_crlf
+
+; sqeco: the error r1 (an object's text) about the column at base r2 of r47: "-ERR sql: <text>: <column>".
+sqeco:  mov  r8, r1
+        mov  r9, r2
+        call bigrep
+        li   r45, 0
+        ldd  r1, m_err
+        li   r2, 10
+        call out_lit
+        mov  r1, r8
+        rlen r2, r1
+        call out_lit
+        li   r1, 58
+        call out_b
+        li   r1, 32
+        call out_b
+        addi r16, r9, 64
+        ldx.32 r2, r47, r16
+        mov  r1, r47
+        mov  r3, r9
+        call out_at
+        tail se_crlf
+
+; newname: a name for something new: letters, digits, '_', 63 bytes: r0 start | length << 32.
+newname: call name
+        li   r16, 63
+        lt   r16, r16, r2
+        jnz  r16, sqn_no
+        ldd  r16, s_cls
+        li   r17, 0
+sqn_l:  add  r18, r1, r17
+        ldx.8 r18, r40, r18
+        and  r18, r18, r38
+        ldx.8 r18, r16, r18
+        jz   r18, sqn_no
+        addi r17, r17, 1
+        lt   r18, r17, r2
+        jnz  r18, sqn_l
+        li   r16, 32
+        shl  r0, r2, r16
+        or   r0, r0, r1
+        ret
+sqn_no: mov  r3, r2
+        mov  r2, r1
+        ldd  r1, m_badnm
+        tail sqern
+
+; fitst: may an expression (first node r2, type r3) go into a column of type r1? A date written as text becomes one.
+; Uses r0-r3, r16-r37.
+fitst:  li   r16, 5
+        eq   r16, r3, r16
+        jnz  r16, sqf_q
+        li   r16, 2
+        lt   r17, r1, r16
+        jz   r17, sqf_t
+        lt   r16, r3, r16                  ; whole and real: a number
+        jz   r16, rt_bad
+sqf_q:  ret
+sqf_t:  eq   r17, r1, r16
+        jz   r17, sqf_v
+        ne   r16, r3, r16                  ; a text
+        jnz  r16, rt_bad
+        ret
+sqf_v:  li   r16, 4                        ; a date: itself, milliseconds, or its text; a vector: its text
+        eq   r17, r1, r16
+        jz   r17, sqf_c
+        eq   r17, r3, r16
+        jnz  r17, sqf_q
+        jz   r3, sqf_q
+sqf_c:  li   r16, 2
+        ne   r16, r3, r16
+        jnz  r16, rt_bad
+        ldx.32 r16, r53, r2                ; written in the statement, or a value
+        li   r17, @oc_text
+        ne   r16, r16, r17
+        jnz  r16, rt_bad
+        li   r16, 4
+        ne   r16, r1, r16
+        jnz  r16, sqf_q
+        mov  r1, r2
+        tail ndate
+
+; fitval: the value r0-r3 (as ev gives it) in a whole-number or a date column: whole and under 2^53: r4 0 yes, 1 no.
+; r5 the column's type. Uses r16-r18.
+fitval: li   r4, 0
+        li   r16, 4
+        eq   r16, r5, r16
+        jnz  r16, ftv_d
+        jnz  r5, sqf_q
+ftv_d:  jz   r0, sqf_q
+        ldc  r16, 0x7FFFFFFFFFFFFFFF
+        and  r16, r16, r1
+        ldc  r17, 0x4340000000000000
+        li   r4, 1
+        lt   r18, r16, r17
+        jz   r18, sqf_q
+        f2i  r16, r1
+        i2f  r16, r16
+        feq  r16, r16, r1
+        li   r17, 1
+        xor  r4, r16, r17
+        ret
+
+; ---- CREATE TABLE ------------------------------------------------------------------------------------------------
+; The columns while it is read: 64 bytes each from S+9,472: +0 the name, +8 the type, +16 dimensions, +24 flags,
+; +32 DEFAULT's kind (0 NULL, 1 a number, 2 a text), +40 its first node, then its bits or place, +48 its length. The
+; keys: 48 bytes each from S+11,520: +0 u8 x 32 the columns, +32 how many, +40 1 UNIQUE, 2 PRIMARY KEY.
+; r8 columns, r9 the one at hand, r10 keys, r12 1 IF NOT EXISTS, r13 the table's name, r14 the PRIMARY KEY was seen.
+sq_crea: ldc r1, 0x454C424154              ; "TABLE"
+        call acw
+        jz   r0, sq_cix                    ; sqlidx.tasm
+sqc_t:  li   r8, 0
+        li   r10, 0
+        li   r12, 0
+        li   r14, 0
+        ldc  r1, 0x4649                    ; "IF"
+        call acw
+        jz   r0, sqc_n
+        ldc  r1, 0x544F4E                  ; "NOT"
+        call needw
+        ldc  r1, 0x535453495845            ; "EXISTS"
+        call needw
+        li   r12, 1
+sqc_n:  call newname
+        mov  r13, r0
+        li   r1, 40
+        call needs
+sqc_l:  ldc  r1, 0x49415254534E4FC3        ; "CONSTRAINT"
+        call acw
+        jz   r0, sqc_k
+        call name
+sqc_k:  ldc  r1, 0x5952414D495250          ; "PRIMARY"
+        call acw
+        jnz  r0, sqc_pk
+        ldc  r1, 0x455551494E55            ; "UNIQUE"
+        call acw
+        jnz  r0, sqc_uq
+        call sqnock
+        call sqcol
+        jmp  sqc_x
+sqc_pk: ldc  r1, 0x59454B                  ; "KEY"
+        call needw
+        jnz  r14, sqc_2pk
+        li   r14, 1
+        li   r15, 2
+        jmp  sqc_kl
+sqc_uq: li   r15, 1
+sqc_kl: call sqkey
+sqc_x:  li   r1, 44
+        call acs
+        jnz  r0, sqc_l
+        li   r1, 41
+        call needs
+        ldc  r1, 0x544349525453            ; "STRICT"
+        call acw
+        call sqend
+        jz   r8, ac_syn
+        tail sqcmake
+sqc_2pk: ldd r1, m_twopk
+        tail sqer0
+
+; sqnock: the rules this has not.
+sqnock: ldc  r1, 0x4B43454843              ; "CHECK"
+        call isw
+        jnz  r0, sqk_no
+        ldc  r1, 0x4E474945524F46          ; "FOREIGN"
+        call isw
+        jnz  r0, sqk_no
+        ldc  r1, 0x434E4552454645D2        ; "REFERENCES"
+        call isw
+        jnz  r0, sqk_no
+        ldc  r1, 0x4554414C4C4F43          ; "COLLATE"
+        call isw
+        jnz  r0, sqk_no
+        ldc  r1, 0x45544152454E45C7        ; "GENERATED"
+        call isw
+        jnz  r0, sqk_no
+        ret
+sqk_no: ldd  r1, m_nock
+        tail sqer
+
+; sqnewk: a key of kind r15 begun: r11 its record. Uses r16-r18.
+sqnewk: li   r16, 8
+        lt   r16, r10, r16
+        jz   r16, sqk_mn
+        li   r16, 48
+        mul  r11, r10, r16
+        ldc  r16, 11520
+        add  r11, r11, r16
+        addi r10, r10, 1
+        li   r17, 0
+        addi r16, r11, 32
+        stx.64 r52, r17, r16
+        addi r16, r11, 40
+        stx.64 r52, r15, r16
+        ret
+sqk_mn: ldd  r1, m_keys
+        tail sqer0
+
+; sqputk: the column r1 joins the key r11. Uses r16-r19.
+sqputk: addi r16, r11, 32
+        ldx.64 r17, r52, r16
+        li   r18, 0                        ; once each
+sqp_l:  lt   r19, r18, r17
+        jz   r19, sqp_a
+        add  r19, r11, r18
+        ldx.8 r19, r52, r19
+        eq   r19, r19, r1
+        jnz  r19, sqp_no
+        addi r18, r18, 1
+        jmp  sqp_l
+sqp_a:  add  r18, r11, r17
+        stx.8 r52, r1, r18
+        addi r17, r17, 1
+        stx.64 r52, r17, r16
+        li   r16, 2                        ; of the PRIMARY KEY: never NULL
+        ne   r16, r15, r16
+        jnz  r16, sqf_q
+        li   r16, 6
+        shl  r16, r1, r16
+        ldc  r17, 9496
+        add  r16, r16, r17
+        ldx.64 r17, r52, r16
+        li   r18, 5
+        or   r17, r17, r18
+        stx.64 r52, r17, r16
+        ret
+sqp_no: ldd  r1, m_twice
+        tail sqer0
+
+; sqkey: (a, b, ...): a key of kind r15 over columns named before.
+sqkey:  call sqnewk
+        li   r1, 40
+        call needs
+sqy_l:  call name
+        li   r16, 32
+        shl  r3, r2, r16
+        or   r1, r3, r1
+        call sqfcol
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqy_no
+        mov  r1, r0
+        call sqputk
+        li   r1, 44
+        call acs
+        jnz  r0, sqy_l
+        li   r1, 41
+        call needs
+        ret
+sqy_no: ldd  r1, m_nocol
+        tail sqer0
+
+; sqfcol: r0 the place of the new table's column named r1, or -1. Uses r1-r7, r16-r19.
+sqfcol: save r8, r10
+        mov  r10, r8                       ; how many
+        mov  r9, r1
+        li   r8, 0
+sqg_l:  lt   r16, r8, r10
+        jz   r16, sqt_no
+        li   r16, 6
+        shl  r16, r8, r16
+        ldc  r17, 9472
+        add  r16, r16, r17
+        ldx.64 r3, r52, r16
+        mov  r1, r9
+        mov  r2, r40
+        li   r16, 32
+        shr  r4, r3, r16
+        ldc  r16, 0xFFFFFFFF
+        and  r3, r3, r16
+        call nmeq
+        jnz  r0, sqg_y
+        addi r8, r8, 1
+        jmp  sqg_l
+sqg_y:  mov  r0, r8
+        ret
+
+; sqcol: a column: its name, its type, its rules.
+sqcol:  li   r16, 32
+        lt   r16, r8, r16
+        jz   r16, sqo_mn
+        call newname
+        mov  r11, r0
+        mov  r1, r0
+        call sqfcol
+        li   r16, 0
+        lt   r16, r0, r16
+        jz   r16, sqo_two
+        li   r16, 6
+        shl  r9, r8, r16
+        ldc  r16, 9472
+        add  r9, r9, r16
+        stx.64 r52, r11, r9
+        addi r8, r8, 1
+        li   r17, 0
+        addi r16, r9, 16
+        stx.64 r52, r17, r16
+        addi r16, r9, 24
+        stx.64 r52, r17, r16
+        addi r16, r9, 32
+        stx.64 r52, r17, r16
+        li   r16, 1                        ; the type
+        ne   r16, r55, r16
+        jnz  r16, sqo_ty
+        ldd  r16, s_types
+        li   r17, 0
+        rlen r18, r16
+sqo_tl: ldx.64 r19, r16, r17
+        eq   r19, r19, r58
+        jnz  r19, sqo_tf
+        addi r17, r17, 16
+        lt   r19, r17, r18
+        jnz  r19, sqo_tl
+sqo_ty: ldd  r1, m_type
+        tail sqer
+sqo_tf: addi r17, r17, 8
+        ldx.64 r11, r16, r17
+        addi r16, r9, 8
+        stx.64 r52, r11, r16
+        call tok
+        ldc  r1, 0x4F495349434552D0        ; "PRECISION"
+        call acw
+        ldc  r1, 0x474E4959524156          ; "VARYING"
+        call acw
+        li   r1, 40                        ; (n), (n, m): a vector's dimensions; else read and left
+        call acs
+        jz   r0, sqo_nd
+        li   r16, 3
+        ne   r16, r55, r16
+        jnz  r16, ac_syn
+        mov  r1, r58
+        call cast
+        i2f  r16, r0
+        feq  r16, r16, r58
+        mul  r0, r0, r16                   ; 2.5: none
+        addi r16, r9, 16
+        stx.64 r52, r0, r16
+        call tok
+        li   r1, 44
+        call acs
+        jz   r0, sqo_pc
+        call tok
+sqo_pc: li   r1, 41
+        call needs
+sqo_nd: li   r16, 3
+        ne   r16, r11, r16
+        jnz  r16, sqo_r
+        addi r16, r9, 16
+        ldx.64 r16, r52, r16
+        addi r16, r16, -1
+        ldc  r17, 16382
+        ltu  r16, r16, r17
+        jz   r16, sqo_dm
+sqo_r:  ldc  r1, 0x544F4E                    ; the rules: "NOT"
+        call acw
+        jnz  r0, sqo_nn
+        ldc  r1, 0x4C4C554E                ; "NULL"
+        call acw
+        jnz  r0, sqo_r
+        ldc  r1, 0x5952414D495250          ; "PRIMARY"
+        call acw
+        jnz  r0, sqo_pk
+        ldc  r1, 0x455551494E55            ; "UNIQUE"
+        call acw
+        jnz  r0, sqo_uq
+        ldc  r1, 0x544C5541464544          ; "DEFAULT"
+        call acw
+        jnz  r0, sqo_df
+        ldc  r1, 0x49415254534E4FC3        ; "CONSTRAINT"
+        call acw
+        jnz  r0, sqo_cn
+        tail sqnock
+sqo_cn: call name
+        jmp  sqo_r
+sqo_nn: ldc  r1, 0x4C4C554E                ; "NULL"
+        call needw
+        li   r1, 1
+        jmp  sqo_fl
+sqo_pk: ldc  r1, 0x59454B                  ; "KEY"
+        call needw
+        ldc  r1, 0x435341                  ; "ASC"
+        call acw
+        ldc  r1, 0x52434E494F5455C1        ; "AUTOINCREMENT"
+        call isw
+        jnz  r0, sqo_ai
+        jnz  r14, sqc_2pk
+        li   r14, 1
+        li   r15, 2
+        jmp  sqo_k
+sqo_uq: li   r15, 1
+sqo_k:  call sqnewk
+        addi r1, r8, -1
+        call sqputk
+        jmp  sqo_r
+sqo_df: mov  r11, r54
+        call px_un
+        li   r1, @oc_end
+        call emit
+        addi r16, r9, 40
+        stx.64 r52, r11, r16
+        li   r1, 2
+sqo_fl: addi r16, r9, 24
+        ldx.64 r17, r52, r16
+        or   r17, r17, r1
+        stx.64 r52, r17, r16
+        jmp  sqo_r
+sqo_ai: ldd  r1, m_auto
+        tail sqer0
+sqo_dm: ldd  r1, m_dim
+        tail sqer0
+sqo_two: ldd r1, m_twocol
+        tail sqer0
+sqo_mn: ldd  r1, m_cols
+        tail sqer0
+
+; the types' words
+.data s_types
+.i64 0x52454745544E49, 0                   ; "INTEGER"
+.i64 0x544E49, 0                           ; "INT"
+.i64 0x544E49474942, 0                     ; "BIGINT"
+.i64 0x544E494C4C414D53, 0                 ; "SMALLINT"
+.i64 0x544E49594E4954, 0                   ; "TINYINT"
+.i64 0x4E41454C4F4F42, 0                   ; "BOOLEAN"
+.i64 0x4C4F4F42, 0                         ; "BOOL"
+.i64 0x4C414552, 1                         ; "REAL"
+.i64 0x54414F4C46, 1                       ; "FLOAT"
+.i64 0x454C42554F44, 1                     ; "DOUBLE"
+.i64 0x434952454D554E, 1                   ; "NUMERIC"
+.i64 0x4C414D49434544, 1                   ; "DECIMAL"
+.i64 0x54584554, 2                         ; "TEXT"
+.i64 0x52414843524156, 2                   ; "VARCHAR"
+.i64 0x52414843, 2                         ; "CHAR"
+.i64 0x45544341524148C3, 2                 ; "CHARACTER"
+.i64 0x474E49525453, 2                     ; "STRING"
+.i64 0x524F54434556, 3                     ; "VECTOR"
+.i64 0x454D495445544144, 4                 ; "DATETIME"
+.i64 0x4D415453454D49D4, 4                 ; "TIMESTAMP"
+.data m_stmt
+.ascii "not a statement this takes"
+.data m_hand
+.ascii "no such handle"
+.data m_badnm
+.ascii "a new name takes letters, digits and _, 63 at most"
+.data m_twopk
+.ascii "more than one PRIMARY KEY"
+.data m_nock
+.ascii "CHECK, FOREIGN KEY, REFERENCES, COLLATE and GENERATED are not supported"
+.data m_keys
+.ascii "more than 8 keys and indexes"
+.data m_twice
+.ascii "a column twice in one key"
+.data m_type
+.ascii "a column needs a type: INTEGER, REAL, TEXT, DATETIME or VECTOR(n)"
+.data m_auto
+.ascii "AUTOINCREMENT is not supported (INTEGER PRIMARY KEY gives the next number itself)"
+.data m_dim
+.ascii "VECTOR(n) takes 1 to 16382 dimensions"
+.data m_twocol
+.ascii "two columns with one name"
+.data m_cols
+.ascii "more than 32 columns"
+; the nodes of a statement of up to 504 bytes
+.data s_sqn
+.zero 16384

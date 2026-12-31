@@ -1,0 +1,474 @@
+; ---- INSERT <hid> <tid> <v0>,<v1>,... ---------------------------------------------
+; The loop runs over the table's columns, not the values: a missing value is the type's default, extra values are
+; ignored. A string column with MAX= or PREFIX= makes the whole line be checked first (raw bytes, escapes counted),
+; so a refused line changes nothing. Then the slabs the row needs are asked for, so a full handle changes nothing
+; either. Registers: r8 hid, r9 columns, r10 the row, r11 the column, r12 its base, r13 its type, r14 a field's
+; start, r15 a cell, r52 a flag, r53 vp, r54 a value's start, r55 slabs needed, r56 any string column,
+; r57 the decoded string, r58 its length, r59 its cell, r60 1 when infast stored the row.
+v_insert: ldd r1, s_insert
+        li   r2, 7
+        call lmatch
+        jz   r0, nv_inserts                 ; not "INSERT ": INSERTS (insmany.tasm), or bad
+        li   r42, 7
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r2, r0
+        call sksp
+        mov  r1, r8
+        li   r3, 1
+        call sqtabw                        ; table; one with rules is refused (sqlidx.tasm)
+        jz   r0, bad
+        ld.32 r9, r47, 0
+        ld.32 r10, r47, 4
+        call nfast                         ; a table of numbers: the row parsed and stored in place
+        mov  r60, r0                       ;, and neither index hook after it
+        jnz  r0, in_done
+        li   r11, 0                        ; any constraint?
+        li   r52, 0
+in_hc:  lt   r16, r11, r9
+        jz   r16, in_hcd
+        mov  r1, r11
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        li   r18, 2
+        ne   r19, r17, r18
+        jnz  r19, in_hcn
+        addi r16, r0, 76
+        ldx.32 r17, r47, r16
+        addi r16, r0, 80
+        ldx.32 r18, r47, r16
+        or   r17, r17, r18
+        jnz  r17, in_hcy
+in_hcn: addi r11, r11, 1
+        jmp  in_hc
+in_hcy: li   r52, 1
+in_hcd: jz   r52, in_need
+        mov  r53, r42                      ; the check walks a copy of p
+        li   r11, 0
+in_pc:  lt   r16, r11, r9
+        jz   r16, in_need
+        mov  r1, r11
+        call colbase
+        mov  r12, r0
+        mov  r54, r53
+        mov  r1, r53
+        call skstr
+        mov  r53, r0
+        addi r16, r12, 68
+        ldx.32 r17, r47, r16
+        li   r18, 2
+        ne   r19, r17, r18
+        jnz  r19, in_pcn
+        mov  r1, r12
+        mov  r2, r54
+        sub  r3, r53, r54
+        mov  r4, r40
+        call vcheck
+        jnz  r0, in_err
+in_pcn: lt   r16, r53, r41
+        jz   r16, in_pci
+        ldx.8 r17, r40, r53
+        li   r18, 44                       ; ','
+        ne   r16, r17, r18
+        jnz  r16, in_pci
+        addi r53, r53, 1
+in_pci: addi r11, r11, 1
+        jmp  in_pc
+in_err: mov  r52, r0                       ; "-ERR col <name> exceeds MAX=<n>" or "... body must start ..."
+        li   r45, 0
+        ldd  r1, s_colerr
+        li   r2, 9
+        call out_lit
+        addi r16, r12, 64
+        ldx.32 r2, r47, r16
+        mov  r1, r47
+        mov  r3, r12
+        call out_at
+        li   r16, 1
+        ne   r17, r52, r16
+        jnz  r17, in_epf
+        ldd  r1, s_exceeds
+        li   r2, 13
+        call out_lit
+        addi r16, r12, 76
+        ldx.32 r1, r47, r16
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit
+        jmp  finish
+in_epf: ldd  r1, s_prefix
+        li   r2, 41
+        call out_lit
+        jmp  finish
+in_need: li  r55, 0                        ; the slabs this row adds
+        li   r56, 0
+        li   r11, 0
+in_nl:  lt   r16, r11, r9
+        jz   r16, in_nd
+        mov  r1, r11
+        call colbase
+        mov  r12, r0
+        mov  r1, r12
+        mov  r2, r10
+        call chunks
+        add  r55, r55, r0
+        addi r16, r12, 68
+        ldx.32 r17, r47, r16
+        li   r18, 2
+        eq   r19, r17, r18
+        or   r56, r56, r19                 ; one string heap slab at most: the line is under one slab
+        addi r11, r11, 1
+        jmp  in_nl
+in_nd:  li   r1, 1                         ; and what the indexes need for one row
+        li   r2, -1
+        call ixneed
+        add  r1, r55, r56
+        add  r1, r1, r0
+        jz   r1, in_go
+        call take
+        jz   r0, finish
+in_go:  sub  r16, r41, r42                  ; one scratch object for every string field's decoded bytes
+        li   r17, 1
+        lt   r18, r16, r17
+        jz   r18, in_sa
+        mov  r16, r17
+in_sa:  ldc  r17, 4096                     ; up to 4 KiB: a data item (main.tasm), only written before it is read
+        lt   r18, r17, r16
+        jnz  r18, in_sz
+        ldd  r57, s_ins
+        jmp  in_s0
+in_sz:  alloc.arena r57, r16
+in_s0:  li   r11, 0
+in_col: lt   r16, r11, r9
+        jz   r16, in_done
+        mov  r1, r11
+        call colbase
+        mov  r12, r0
+        addi r16, r12, 68
+        ldx.32 r13, r47, r16
+        mov  r14, r42
+        li   r16, 3
+        eq   r17, r13, r16
+        jnz  r17, in_vec
+        li   r16, 2
+        eq   r17, r13, r16
+        jnz  r17, in_str
+        call scanc
+        li   r16, 4
+        eq   r17, r13, r16
+        jnz  r17, in_dt
+        mov  r1, r14                       ; a number: as nchk read it (numread.tasm)
+        call inum
+        mov  r15, r0
+        jmp  in_num
+in_dt:  mov  r1, r14                       ; a datetime: ISO 8601, or failing that strtod from here on
+        sub  r2, r42, r14
+        call iso
+        jz   r0, in_dts
+        i2f  r15, r1
+        jmp  in_num
+in_dts: mov  r1, r14
+        call n_strtod                      ; (num.tasm)
+        mov  r15, r0
+in_num: mov  r1, r12
+        mov  r2, r10
+        call cellw
+        stx.64 r0, r15, r1
+        addi r16, r12, 88
+        ldx.64 r2, r47, r16
+        mov  r1, r15
+        call xadd                          ; the running sum, 0.9's cached_sum += d: x86's NaN, d the first operand
+        stx.64 r47, r0, r16
+        jmp  in_next
+in_vec: addi r16, r12, 96
+        ldx.32 r17, r47, r16
+        jz   r17, in_next                  ; no cells (dim <= 0): nothing read, p stays
+        mov  r1, r12
+        mov  r2, r10
+        call cellw
+        mov  r3, r0                        ; the chunk's reference
+        mov  r4, r1
+        mov  r1, r42
+        addi r16, r12, 72
+        ldx.32 r2, r47, r16
+        call n_vecparse                    ; 0.9's loop, its strtofs, into the cell (num.tasm)
+        mov  r42, r0
+        jmp  in_next
+in_str: mov  r1, r57
+        call decode
+        mov  r58, r0
+        li   r59, 0                        ; the empty string's cell
+        jz   r58, in_sc
+        mov  r1, r58
+        call heap
+        mov  r59, r2
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r57
+        li   r23, 0
+        copy r20, r22, r58
+in_sc:  mov  r1, r12
+        mov  r2, r10
+        call cellw
+        stx.64 r0, r59, r1
+        addi r16, r12, 368                 ; the column's string index adds the row now, before the
+        ldx.32 r1, r47, r16                ; transaction's checks (a refused INSERT leaves it: 0.9.0's phantom)
+        jz   r1, in_next
+        mov  r2, r59
+        mov  r3, r10
+        call sadd
+in_next: call atp
+        li   r17, 44
+        ne   r16, r0, r17
+        jnz  r16, in_nx
+        addi r42, r42, 1
+in_nx:  addi r11, r11, 1
+        jmp  in_col
+in_done: ld.32 r16, r47, 8                 ; the id is next_id; then next_id + 1, rows + 1
+        addi r17, r16, 1
+        st.32 r47, r17, 8
+        addi r10, r10, 1
+        st.32 r47, r10, 4
+        mov  r11, r16                      ; the id
+        mov  r1, r16
+        li   r2, 1
+        call bn_ilg                        ; the feed: I, the new row
+        jnz  r48, in_txw                   ; txrow.tasm, or in_tx below
+        addi r1, r10, -1                   ; the composites add the row
+        call cxins
+        li   r0, 1                         ; No LOGLINE when the host wants none (logev's reading
+        li   r16, 61                       ; is in r39, bit 61 above it): as on its answer 1
+        shr  r16, r39, r16
+        li   r17, 1
+        and  r16, r16, r17
+        jz   r16, in_lg0
+        host 4108                          ; LOGLINE: 2 when it made a checkpoint due
+in_lg0: li   r16, 2
+        eq   r16, r0, r16
+        jnz  r16, in_dfr
+        jnz  r60, in_ok                    ; a table of numbers has neither index
+        addi r1, r10, -1                   ; then each HNSW index (0.9.0's order: the log, then the graphs)
+        call h_ins
+        addi r1, r10, -1                   ; then each BM25 index
+        call b_ins
+in_ok:  mov  r1, r11
+        call ok_int
+        jmp  finish
+; 0.9.0 takes the checkpoint inside its log write, before its graphs add the row: its snapshot has the row, not the
+; node. The host takes it after the line, so it holds the add (DEFER) and runs it after the checkpoint (v_hadd).
+in_dfr: li   r1, 0
+        ld.32 r2, r47, 80                  ; the table
+        addi r3, r10, -1
+        host 4121                          ; DEFER
+        jmp  in_ok
+; Inside a transaction 0.9 checks after the row is in, its event logged and its sum added: another
+; handle, or no room for the undo entry and the line, takes back rows and next_id, and replies the error. Not 0.9's:
+; the row leaves the string indexes too (0.9 left it there), room is asked for both the entry and
+; the line first (0.9's entry stayed, with handle, table and row 0, when the line did not fit), and the
+; composites keep the row (0.9 dropped them all, for good).
+; Three instructions that never run (the block above ends in a jump). They put the code after here where
+; check/layout.py's panel found it: without them GROUPBY of 100 groups ran 6% to 9% slower with the same
+; instructions, with one or two SELGT 13% slower, with four as with none.
+        mov  r16, r16
+        mov  r16, r16
+        mov  r16, r16
+in_tx:
+        jnz  r60, in_txn                   ; A table of numbers has neither index (r60: infast stored it)
+        call h_drop                        ; any INSERT in a transaction drops its HNSW indexes, for good
+        call b_drop                        ; and its BM25 indexes
+in_txn: li   r16, -1
+        eq   r17, r49, r16
+        jnz  r17, in_tx1
+        eq   r17, r49, r8
+        jnz  r17, in_tx2                   ; The transaction's handle already: no request
+        call sunrow
+        call unins
+        ldd  r1, s_cross
+        li   r2, 22
+        call out_lit
+        jmp  finish
+in_tx1:
+        call txhid
+in_tx2: addi r16, r63, 2
+        li   r17, 4096
+        lt   r18, r17, r16
+        jnz  r18, in_full
+        li   r1, 3
+        li   r2, 0                         ; UNDO_INS
+        mov  r3, r8
+        ld.32 r4, r47, 80                  ; the table
+        mov  r5, r11
+        li   r6, 0
+        li   r7, 0
+        host 4115
+        jz   r0, in_full
+        host 4108                          ; LOGLINE: the line buffered, or 0 at the cap
+        jz   r0, in_zap
+        addi r1, r10, -1
+        call cxins
+        mov  r1, r11
+        call ok_int
+        jmp  finish
+in_zap: li   r1, 5
+        host 4115                          ; ZAP
+in_full:
+        call sunrow
+        call unins
+        ldd  r1, s_txfull
+        li   r2, 14
+        call out_lit
+        jmp  finish
+
+; sunrow: the new row (r10 rows, already counted) leaves each string index of the table r47 (difference
+; 46). It was added last, so it is its list's last entry. Uses r1-r3, r16-r30.
+sunrow: save r8, r9
+        li   r8, 0
+su_lp:  ld.32 r16, r47, 0
+        lt   r17, r8, r16
+        jz   r17, su_end
+        mov  r1, r8
+        call colbase
+        addi r16, r0, 368
+        ldx.32 r9, r47, r16
+        jz   r9, su_nx
+        mov  r1, r0
+        addi r2, r10, -1
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r9
+        addi r3, r10, -1
+        call srem
+su_nx:  addi r8, r8, 1
+        jmp  su_lp
+su_end: ret
+
+; unins: rows and next_id of the table r47 less one (0.9's refused INSERT in a transaction).
+unins:  ld.32 r16, r47, 4
+        addi r16, r16, -1
+        st.32 r47, r16, 4
+        ld.32 r16, r47, 8
+        addi r16, r16, -1
+        st.32 r47, r16, 8
+        ret
+
+; out_at: append r2 bytes of object r1 from offset r3 to a short reply.
+out_at: mov  r20, r43
+        mov  r21, r45
+        mov  r22, r1
+        mov  r23, r3
+        copy r20, r22, r2
+        add  r45, r45, r2
+        ret
+
+; scanc: move p to the next ',' or the end.
+scanc:  lt   r16, r42, r41
+        jz   r16, sc_end
+        ldx.8 r17, r40, r42
+        li   r18, 44
+        eq   r16, r17, r18
+        jnz  r16, sc_end
+        addi r42, r42, 1
+        jmp  scanc
+sc_end: ret
+
+; skstr: 0.9's wire_skip_str from offset r1: to the first ',' not after a '\'; r0 where it stopped.
+skstr:  mov  r0, r1
+        li   r18, 44
+        li   r19, 92                       ; '\'
+ss_lp:  lt   r16, r0, r41
+        jz   r16, ss_end
+        ldx.8 r17, r40, r0
+        eq   r16, r17, r18
+        jnz  r16, ss_end
+        addi r0, r0, 1
+        ne   r16, r17, r19
+        jnz  r16, ss_lp
+        lt   r16, r0, r41                  ; '\' and a byte after it: skip both
+        jz   r16, ss_lp
+        addi r0, r0, 1
+        jmp  ss_lp
+ss_end: ret
+
+; decode: 0.9's wire_str_decode at p into object r1: "\r" CR, "\n" LF, "\x" x, a last '\' itself; to the first
+; unescaped ',' or the end; p moves; r0 the bytes written.
+decode: li   r0, 0
+        li   r18, 44
+        li   r19, 92
+dd_lp:  lt   r16, r42, r41
+        jz   r16, dd_end
+        ldx.8 r17, r40, r42
+        eq   r16, r17, r18
+        jnz  r16, dd_end
+        ne   r16, r17, r19
+        jnz  r16, dd_put
+        addi r20, r42, 1
+        lt   r16, r20, r41
+        jz   r16, dd_put
+        ldx.8 r17, r40, r20
+        addi r42, r42, 1
+        li   r21, 114                      ; 'r'
+        ne   r16, r17, r21
+        jnz  r16, dd_n
+        li   r17, 13
+dd_n:   li   r21, 110                      ; 'n'
+        ne   r16, r17, r21
+        jnz  r16, dd_put
+        li   r17, 10
+dd_put: stx.8 r1, r17, r0
+        addi r0, r0, 1
+        addi r42, r42, 1
+        jmp  dd_lp
+dd_end: ret
+
+; vcheck: 0.9's validate_str_constraints for the column at base r1 and the value at offset r2 of object r4 (the
+; line for INSERT's raw fields, a decoded copy for UPDRS/UPDATES), r3 bytes: r0 0 fine, 1 longer than MAX=, 2 no
+; prefix matches.
+vcheck: addi r16, r1, 76
+        ldx.32 r17, r47, r16
+        jz   r17, vc_pfx
+        lt   r18, r17, r3
+        li   r0, 1
+        jnz  r18, vc_end
+vc_pfx: addi r16, r1, 80
+        ldx.32 r24, r47, r16               ; prefixes
+        li   r0, 0
+        jz   r24, vc_end
+        li   r25, 0
+vc_lp:  lt   r16, r25, r24
+        jz   r16, vc_no
+        add  r16, r1, r25
+        addi r16, r16, 360
+        ldx.8 r26, r47, r16                ; its length
+        jz   r26, vc_nx
+        lt   r16, r3, r26
+        jnz  r16, vc_nx
+        li   r16, 5
+        shl  r27, r25, r16
+        add  r27, r27, r1
+        addi r27, r27, 104                 ; its bytes
+        li   r28, 0
+vc_cmp: lt   r16, r28, r26
+        jz   r16, vc_yes
+        add  r16, r2, r28
+        ldx.8 r17, r4, r16
+        add  r16, r27, r28
+        ldx.8 r18, r47, r16
+        ne   r16, r17, r18
+        jnz  r16, vc_nx
+        addi r28, r28, 1
+        jmp  vc_cmp
+vc_yes: li   r0, 0
+        ret
+vc_nx:  addi r25, r25, 1
+        jmp  vc_lp
+vc_no:  li   r0, 2
+vc_end: ret

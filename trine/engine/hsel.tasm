@@ -1,0 +1,91 @@
+; ---- HNSW: the HNSW paper's neighbour selection ------------------------------------
+; hheur: over the r2 entries of the key list whose directory is r1 (chunks of 4,096 u64, sorted best-first against a
+; base node), the HNSW paper's selection (Algorithm 4, without extending or keeping pruned candidates), as the
+; oracle's oracle_heur:
+;   - an entry whose key is -INF's (a dead or rowless list entry, in a prune) is skipped, as is one past the rows;
+;   - one that any chosen entry scores above (0.9.0's cosine_sim_pre between the two stored vectors; C's '>', false
+;     when either side is a NaN, whose key is 0) is skipped; a tie keeps it;
+;   - at most r3 are chosen, compacted to the list's front in order.
+; r0 how many. The chosen are listed at IDS (rows) and NB (norms) while it runs, each candidate after the first
+; scored against them with one vdot.f32x16 each (hscore) from its vector in Q2.
+; Uses r8-r15 (saved), r0-r7, r16-r37; IDS, NB, KEYS, DST, CV and Q2.
+hheur:  save r8, r15
+        mov  r8, r1                        ; the directory
+        mov  r9, r2                        ; entries
+        mov  r10, r3                       ; the cap
+        li   r11, 0                        ; chosen
+        li   r12, 0                        ; the entry looked at
+hz_lp:  lt   r16, r12, r9
+        jz   r16, hz_end
+        lt   r16, r11, r10
+        jz   r16, hz_end
+        li   r16, 12
+        shr  r17, r12, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r18, r8, r17                ; its chunk
+        ldc  r16, 4095
+        and  r17, r12, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r13, r18, r17               ; the entry
+        li   r16, 32
+        shr  r17, r13, r16
+        ldc  r16, 0x007FFFFF
+        eq   r17, r17, r16
+        jnz  r17, hz_nx                    ; -INF: skipped
+        ldc  r16, 0x7FFFFFFF
+        and  r14, r13, r16                 ; its row
+        ld.64 r16, r58, 24
+        ltu  r17, r14, r16
+        jz   r17, hz_nx                    ; past the rows: skipped
+        mov  r1, r14
+        call hrec
+        addi r16, r1, 4
+        ldx.32 r15, r0, r16                ; its norm
+        jz   r11, hz_take                  ; the first is always chosen
+        mov  r1, r14
+        ld.64 r2, r58, 216
+        call hrowto                        ; Q2: its vector
+        mov  r1, r11
+        ld.64 r2, r58, 216
+        mov  r3, r15
+        call hscoa                         ; KEYS: the chosen scored against it
+        ld.64 r20, r58, 136
+        li   r16, 32
+        shr  r21, r13, r16                 ; its own score's key
+        jz   r21, hz_take                  ; a NaN: no score is above it
+        li   r22, 0
+hz_ck:  lt   r16, r22, r11
+        jz   r16, hz_take
+        li   r16, 3
+        shl  r17, r22, r16
+        ldx.64 r18, r20, r17
+        li   r16, 32
+        shr  r18, r18, r16                 ; a chosen one's score's key (0: a NaN, never above)
+        jz   r18, hz_cn
+        ltu  r16, r21, r18
+        jnz  r16, hz_nx
+hz_cn:  addi r22, r22, 1
+        jmp  hz_ck
+hz_take: li  r16, 12
+        shr  r17, r11, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r18, r8, r17
+        ldc  r16, 4095
+        and  r17, r11, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        stx.64 r18, r13, r17               ; the entry to the front
+        ld.64 r16, r58, 112
+        li   r17, 2
+        shl  r17, r11, r17
+        stx.32 r16, r14, r17               ; IDS: its row
+        ld.64 r16, r58, 232
+        stx.32 r16, r15, r17               ; NB: its norm
+        addi r11, r11, 1
+hz_nx:  addi r12, r12, 1
+        jmp  hz_lp
+hz_end: mov  r0, r11
+        ret

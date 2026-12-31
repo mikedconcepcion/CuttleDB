@@ -14,7 +14,7 @@ process over TCP or WebSocket. Get the server binary from
 or pull the official Docker image:
 
 ```bash
-docker run --rm -p 7780:7780 ghcr.io/mikedconcepcion/cuttledb-server:latest
+docker run --rm -p 127.0.0.1:7780:7780 ghcr.io/mikedconcepcion/cuttledb-server:latest
 ```
 
 ## Quickstart
@@ -36,6 +36,25 @@ await db.insert(hid, tid, ["hello world", new Array(768).fill(0.1)]);
 const hits = await db.knn(hid, tid, 1, 5, new Array(768).fill(0.1));
 console.log(hits);  // [{ rowId: 0, score: 1.0 }]
 ```
+
+## SQL
+
+```js
+const { rows } = await db.sql(hid, "SELECT id, name FROM people WHERE age > ?", [30]);
+```
+
+Values travel apart from the statement, so what a user typed never becomes a command. What the SQL takes is
+listed in [docs/SQL.md](https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/SQL.md).
+
+## CSV and JSON
+
+```js
+await db.importFile(hid, "people", "people.csv");           // makes the table when it is not there
+await db.exportFile(hid, "SELECT name, age FROM people", "people.json");
+```
+
+All rows go in, or none and the error names the line. In a browser, `importText` and `exportText` do the same with
+strings. The options are in [docs/FILES.md](https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/FILES.md).
 
 ## Browser (WebSocket)
 
@@ -68,7 +87,7 @@ for await (const evt of stream) {
 
 ## CuttleSearch client (optional)
 
-If you also run [CuttleSearch](https://github.com/mikedconcepcion/CuttleDB) —
+If you also run [CuttleSearch](https://github.com/mikedconcepcion/CuttleSearch) —
 the read-only BM25 HTTP search service — this package ships a tiny client so
 you don't have to hand-roll `fetch` + JSON parsing. It's a *separate* service
 (HTTP, default port 8787), so it's a separate import, not a method on `CuttleDB`:
@@ -99,15 +118,16 @@ Errors surface as `CuttleSearchError` with `.status` and `.code` (e.g. `400`
 
 - Node ≥ 18
 - Browser: any with `WebSocket` + native `BigInt`
-- Server protocol: matches the cuttledb-server binary in the
-  same major.minor release. v0.8.x client works with v0.8.x server.
+- Server: take the client and the server of the same version. Numbers
+  with fractions and `sql()` need both at 1.1.0 or later.
 
 ## Links
 
 - Repository: https://github.com/mikedconcepcion/CuttleDB
 - Wire protocol: https://github.com/mikedconcepcion/CuttleDB/blob/main/PROTOCOL.md
 - Architecture: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/ARCHITECTURE.md
-- Roadmap: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/ROADMAP.md
+- SQL: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/SQL.md
+- CSV and JSON files: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/FILES.md
 - Security + signature verification: https://github.com/mikedconcepcion/CuttleDB/blob/main/SECURITY.md
 - Changelog: https://github.com/mikedconcepcion/CuttleDB/blob/main/CHANGELOG.md
 

@@ -1,0 +1,307 @@
+; ---- SQL: work memory: records, and sets of keys. All of it is the engine's own (galloc, rel.tasm). --------
+; A record store: a state of 48 bytes: +0 its directory (1,024 objects of 32,768 bytes), +8 a record's bytes (a multiple
+; of 8), +16 log2 of the records an object holds, +24 that less 1, +32 the records.
+; A key set: 48 bytes: +0 its slots (a64, rel.tasm), +8 the slots less 1, +16 its entries' store (24 bytes: +0 the key's
+; place in +24, +8 its bytes, +16 its hash), +24 the keys' bytes (hput). An entry's number is its place in the store.
+
+; sqmem: r0 a zeroed object of r1 bytes, or the statement ends. Uses r16, r17.
+sqmem:  call galloc
+        jz   r0, sqmem_no
+        ret
+sqmem_no: ldd r1, m_mem
+        tail sqer0
+
+; rsnew: r0 a new store of records of r1 bytes.
+rsnew:  save r8, r9
+        mov  r8, r1
+        li   r1, 48
+        call sqmem
+        mov  r9, r0
+        li   r1, 8192
+        call sqmem
+        st.64 r9, r0, 0
+        st.64 r9, r8, 8
+        li   r16, 0
+        ldc  r17, 32768
+rsn_l:  addi r16, r16, 1                   ; the most that fit, a power of 2
+        shl  r18, r8, r16
+        le   r18, r18, r17
+        jnz  r18, rsn_l
+        addi r16, r16, -1
+        st.64 r9, r16, 16
+        li   r17, 1
+        shl  r17, r17, r16
+        addi r17, r17, -1
+        st.64 r9, r17, 24
+        mov  r0, r9
+        ret
+
+; rsadd: a new record of the store r1, zero: r0 its object, r1 its place, r2 its number. Uses r16-r20.
+rsadd:  ld.64 r2, r1, 32
+        ld.64 r17, r1, 24
+        and  r17, r17, r2
+        jnz  r17, rsa_go
+        save r8, r9
+        mov  r8, r1
+        mov  r9, r2
+        ld.64 r16, r8, 16
+        shr  r16, r9, r16
+        li   r17, 1024
+        lt   r16, r16, r17
+        jz   r16, sqmem_no
+        ldc  r1, 32768
+        call sqmem
+        ld.64 r16, r8, 16
+        shr  r16, r9, r16
+        li   r17, 3
+        shl  r16, r16, r17
+        ld.64 r17, r8, 0
+        stx.64 r17, r0, r16
+        mov  r1, r8
+        mov  r2, r9
+rsa_go: addi r16, r2, 1
+        st.64 r1, r16, 32
+; rsat: record r2 of the store r1: r0 its object, r1 its place. Uses r16-r18.
+rsat:   ld.64 r16, r1, 16
+        ld.64 r17, r1, 24
+        ld.64 r18, r1, 8
+        and  r17, r2, r17
+        shr  r16, r2, r16
+        mul  r17, r17, r18
+        li   r18, 3
+        shl  r16, r16, r18
+        ld.64 r18, r1, 0
+        ldx.64 r0, r18, r16
+        mov  r1, r17
+        ret
+
+; ksnew: r0 a new, empty key set.
+ksnew:  save r8, r8
+        li   r1, 48
+        call sqmem
+        mov  r8, r0
+        li   r1, 1024
+        li   r2, 3
+        call anew
+        jz   r0, sqmem_no
+        st.64 r8, r0, 0
+        li   r16, 1023
+        st.64 r8, r16, 8
+        li   r1, 24
+        call rsnew
+        st.64 r8, r0, 16
+        call hnew
+        jz   r0, sqmem_no
+        st.64 r8, r0, 24
+        mov  r0, r8
+        ret
+
+; ksput: the r3 bytes of object r2 from 0 in the set r1: r0 its number, r1 1 when it is new. ksget: the same, but a key
+; that is not there stays out (r0 -1). Uses r4-r7, r16-r26.
+ksget:  li   r4, 0
+        jmp  ksp_go
+ksput:  li   r4, 1
+ksp_go: save r8, r15
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        mov  r15, r4
+        mov  r1, r9
+        li   r2, 0
+        call ixhash
+        mov  r11, r0
+        ld.64 r12, r8, 8
+        and  r12, r12, r11                 ; the slot
+ksp_l:  ld.64 r1, r8, 0
+        mov  r2, r12
+        call a64
+        ldx.64 r13, r0, r1                 ; hash << 32 | number + 1
+        jz   r13, ksp_new
+        li   r16, 32
+        shr  r16, r13, r16
+        ne   r16, r16, r11
+        jnz  r16, ksp_nx
+        ldc  r16, 0xFFFFFFFF
+        and  r13, r13, r16
+        addi r13, r13, -1
+        ld.64 r1, r8, 16
+        mov  r2, r13
+        call rsat
+        addi r16, r1, 8
+        ldx.64 r5, r0, r16
+        ne   r16, r5, r10
+        jnz  r16, ksp_nx
+        jz   r10, ksp_old
+        ldx.64 r2, r0, r1
+        ld.64 r1, r8, 24
+        call hget
+        mov  r3, r9
+        li   r4, 0
+        mov  r2, r1
+        mov  r1, r0
+        mov  r5, r10
+        call bcmp
+        jnz  r0, ksp_old
+ksp_nx: addi r12, r12, 1
+        ld.64 r16, r8, 8
+        and  r12, r12, r16
+        jmp  ksp_l
+ksp_old: mov r0, r13
+        li   r1, 0
+        ret
+ksp_new: jnz r15, ksp_add
+        li   r0, -1
+        li   r1, 0
+        ret
+ksp_add: ld.64 r1, r8, 24
+        mov  r2, r9
+        li   r3, 0
+        mov  r4, r10
+        call hput
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqmem_no
+        mov  r14, r0
+        ld.64 r1, r8, 16
+        call rsadd
+        mov  r13, r2
+        stx.64 r0, r14, r1
+        addi r1, r1, 8
+        stx.64 r0, r10, r1
+        addi r1, r1, 8
+        stx.64 r0, r11, r1
+        ld.64 r1, r8, 0
+        mov  r2, r12
+        call a64
+        li   r16, 32
+        shl  r16, r11, r16
+        or   r16, r16, r13
+        addi r16, r16, 1
+        stx.64 r0, r16, r1
+        ld.64 r16, r8, 8                   ; past three quarters: twice the slots
+        li   r17, 3
+        mul  r16, r16, r17
+        li   r17, 2
+        shr  r16, r16, r17
+        lt   r16, r16, r13
+        jz   r16, ksp_q
+        mov  r1, r8
+        call ksgrow
+ksp_q:  mov  r0, r13
+        li   r1, 1
+        ret
+
+ksgrow: save r8, r12
+        mov  r8, r1
+        ld.64 r9, r8, 8
+        add  r9, r9, r9
+        addi r9, r9, 1                     ; the new mask
+        addi r1, r9, 1
+        li   r2, 3
+        call anew
+        jz   r0, sqmem_no
+        st.64 r8, r0, 0
+        st.64 r8, r9, 8
+        li   r10, 0
+        ld.64 r16, r8, 16
+        ld.64 r11, r16, 32
+ksg_l:  lt   r16, r10, r11
+        jz   r16, ksg_q
+        ld.64 r1, r8, 16
+        mov  r2, r10
+        call rsat
+        addi r1, r1, 16
+        ldx.64 r12, r0, r1
+        and  r7, r12, r9
+ksg_s:  ld.64 r1, r8, 0
+        mov  r2, r7
+        call a64
+        ldx.64 r16, r0, r1
+        jz   r16, ksg_p
+        addi r7, r7, 1
+        and  r7, r7, r9
+        jmp  ksg_s
+ksg_p:  li   r16, 32
+        shl  r16, r12, r16
+        or   r16, r16, r10
+        addi r16, r16, 1
+        stx.64 r0, r16, r1
+        addi r10, r10, 1
+        jmp  ksg_l
+ksg_q:  ret
+
+; kvput: the value r0-r3 (as ev gives it) written at r5 of the key object S+376, so that two values have the same bytes
+; exactly when they are the same: r5 past it. Uses r16-r23.
+kvput:  ld.64 r20, r52, 376
+        ldc  r16, 65500
+        add  r17, r5, r3
+        lt   r16, r17, r16
+        jnz  r16, kvp_1
+        li   r16, 2
+        lt   r16, r0, r16                  ; (r3 says nothing of a number)
+        jz   r16, evn_no
+kvp_1:  stx.8 r20, r0, r5
+        addi r5, r5, 1
+        jz   r0, ksg_q
+        li   r16, 1
+        ne   r16, r0, r16
+        jnz  r16, kvp_t
+        li   r16, 0
+        fadd r1, r1, r16                   ; -0 is 0
+        stx.64 r20, r1, r5
+        addi r5, r5, 8
+        ret
+kvp_t:  stx.32 r20, r3, r5
+        addi r5, r5, 4
+        jz   r3, ksg_q
+        li   r16, 2
+        ne   r16, r0, r16
+        jnz  r16, kvp_v
+        mov  r21, r5
+        mov  r22, r1
+        mov  r23, r2
+        copy r20, r22, r3
+        add  r5, r5, r3
+        ret
+kvp_v:  ldd  r1, m_vkey
+        tail sqer0
+
+; sqkeep: the text r1, r2, r3 kept past the next expression when it was made on the way: r1, r2 where it stands now.
+; Uses r4, r16-r24.
+sqkeep: ld.64 r16, r52, 2624
+        ld.64 r17, r52, 2632
+        or   r16, r16, r17
+        jz   r16, ksg_q
+        jz   r3, ksg_q
+        save r8, r9
+        mov  r8, r3
+        mov  r4, r3
+        mov  r3, r2
+        mov  r2, r1
+        ld.64 r9, r52, 384
+        jnz  r9, skp_1
+        mov  r5, r2
+        mov  r6, r3
+        mov  r7, r4
+        call hnew
+        jz   r0, sqmem_no
+        mov  r9, r0
+        st.64 r52, r9, 384
+        mov  r2, r5
+        mov  r3, r6
+        mov  r4, r7
+skp_1:  mov  r1, r9
+        call hput
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqmem_no
+        mov  r2, r0
+        mov  r1, r9
+        call hget
+        mov  r2, r1
+        mov  r1, r0
+        mov  r3, r8
+        ret
+
+.data m_vkey
+.ascii "a vector cannot be grouped, sorted or compared so"

@@ -13,6 +13,7 @@ import pytest
 from cuttledb import (
     ColType,
     CuttleDB,
+    CuttleDBError,
     datetime_to_epoch_ms,
     epoch_ms_to_datetime,
 )
@@ -150,13 +151,16 @@ def test_datetime_min_max_aggregates(events_table):
     assert int(max_ms) == 1798675200000  # 2026-12-31T00:00:00Z
 
 
-def test_datetime_iso_invalid_falls_back_to_numeric(events_table):
-    """Malformed ISO falls through to numeric parse; non-numeric becomes 0."""
+def test_datetime_iso_invalid_is_a_number_or_refused(events_table):
+    """What is not ISO 8601 is read as epoch ms; what is no number either is refused (1.1.0; it became 1970 before)."""
     db, hid, tid = events_table
-    # "not-a-date" isn't valid ISO; strtod returns 0; should insert as epoch 0.
-    rid = db.insert(hid, tid, ["zero", "not-a-date"])
-    _, created = db.get(hid, tid, rid)
-    assert created == "1970-01-01T00:00:00Z"
+    rid = db.insert(hid, tid, ["ms", "1500"])
+    assert db.get(hid, tid, rid)[1] == "1970-01-01T00:00:01.500Z"
+    n = db.count(hid, tid)
+    for text in ("not-a-date", "2026-13-01"):
+        with pytest.raises(CuttleDBError, match="bad number: column 1"):
+            db.insert(hid, tid, ["bad", text])
+    assert db.count(hid, tid) == n
 
 
 def test_datetime_python_helpers_isolated():

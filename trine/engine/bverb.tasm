@@ -1,0 +1,289 @@
+; ---- BM25's verbs and hooks: INDEX ... BM25, LSEARCH, the lazy build, the row hooks --------
+
+; v_ibm: INDEX <hid> <tid> <col> BM25 [k1=<x>] [b=<x>], from v_index with r8 hid, r9 tid, r10 col,
+; r42 at "BM25", the transaction checked. Each value is at most 31 bytes, read by strtod and narrowed; one out of
+; range is ignored (k1 in (0, 100), b in [0, 1]); any other token is -ERR bad before the old index is touched.
+; Registers: r11 k1, r12 b (binary32 bits), r13 the column's base, r14 the old root, r15 the new.
+v_ibm:  addi r42, r42, 4
+        mov  r1, r10
+        call colbase
+        mov  r13, r0
+        addi r16, r13, 68
+        ldx.32 r17, r47, r16
+        and  r17, r17, r38
+        li   r16, 2
+        ne   r18, r17, r16
+        jnz  r18, bad                      ; not a string column
+        ldc  r11, 0x3FC00000               ; 1.5f
+        ldc  r12, 0x3F400000               ; 0.75f
+        call hsp
+vib_l:  call hend
+        jnz  r0, vib_go
+        ldd  r1, s_bk1
+        li   r2, 3
+        call lmatch
+        jz   r0, vib_b
+        addi r42, r42, 3
+        call bnum
+        s2f  r16, r0
+        li   r17, 0
+        flt  r18, r17, r16
+        jz   r18, vib_s
+        ldc  r17, 0x4059000000000000       ; 100.0
+        flt  r18, r16, r17
+        jz   r18, vib_s
+        mov  r11, r0
+        jmp  vib_s
+vib_b:  ldd  r1, s_bb
+        li   r2, 2
+        call lmatch
+        jz   r0, bad                       ; an unknown token
+        addi r42, r42, 2
+        call bnum
+        s2f  r16, r0
+        li   r17, 0
+        fle  r18, r17, r16
+        jz   r18, vib_s
+        ldc  r17, 0x3FF0000000000000
+        fle  r18, r16, r17
+        jz   r18, vib_s
+        mov  r12, r0
+vib_s:  call hsp
+        jmp  vib_l
+vib_go: addi r16, r13, 376
+        ldx.32 r14, r47, r16
+        jnz  r48, vib_n
+        jz   r14, vib_n
+        mov  r1, r14                       ; outside a transaction the old one goes first
+        call bdestroy
+vib_n:  addi r16, r13, 376
+        li   r17, 0
+        stx.32 r47, r17, r16
+        mov  r1, r10
+        mov  r2, r11
+        mov  r3, r12
+        call bbuild
+        jz   r0, vib_f
+        mov  r15, r0
+        addi r16, r13, 376
+        stx.32 r47, r15, r16
+        jz   r48, vib_ok
+        call txhid
+        li   r1, 3
+        li   r2, 6                         ; UNDO_INDEX: BM25 (row 2), the old one kept
+        mov  r3, r8
+        mov  r4, r9
+        li   r5, 2
+        mov  r6, r14
+        mov  r7, r10
+        host 4115
+vib_ok: host 4108                          ; LOGLINE (in a transaction buffered)
+        mov  r1, r15
+        call slab
+        ld.32 r1, r0, 28                   ; num_active
+        call ok_int
+        jmp  finish
+vib_f:  jz   r48, vib_fr
+        addi r16, r13, 376                 ; in a transaction the old one stays
+        stx.32 r47, r14, r16
+vib_fr: ldd  r1, s_bbf
+        li   r2, 24
+        call out_lit
+        jmp  finish
+
+; bnum: the value at p as INDEX ... BM25 reads one: at most 31 bytes up to a space, CR, LF, NUL or the end, by
+; strtod, narrowed to binary32: r0 its bits; p past those bytes. Uses r0-r2, r16-r18.
+bnum:   mov  r2, r42
+bnm_l:  sub  r16, r42, r2
+        li   r17, 31
+        lt   r16, r16, r17
+        jz   r16, bnm_e
+        lt   r16, r42, r41
+        jz   r16, bnm_e
+        ldx.8 r17, r40, r42
+        jz   r17, bnm_e
+        li   r18, 32
+        eq   r16, r17, r18
+        jnz  r16, bnm_e
+        li   r18, 13
+        eq   r16, r17, r18
+        jnz  r16, bnm_e
+        li   r18, 10
+        eq   r16, r17, r18
+        jnz  r16, bnm_e
+        addi r42, r42, 1
+        jmp  bnm_l
+bnm_e:  mov  r1, r2
+        sub  r2, r42, r2
+        call n_strtodn                     ; strtod of the token (num.tasm)
+        f2s  r0, r0
+        ret
+
+; bget: the BM25 index of column r1 of the table r47, built now with the default parameters when there is none
+; (0.9.0's lazy build): r0 its root's slab, or 0 with the reply "-ERR bm25_build_failed" written. Uses r8, r9
+; (saved), r0-r7, r16-r37.
+bget:   call bgetq
+        jnz  r0, bgt_r
+        li   r45, 0
+        ldd  r1, s_bbf
+        li   r2, 24
+        call out_lit
+        li   r0, 0
+bgt_r:  ret
+; bgetq: bget without the reply (SEARCH's and BSEARCH's: a failed build skips the stream). r0 0 when it failed.
+bgetq:  save r8, r9
+        mov  r8, r1
+        call colbase
+        addi r9, r0, 376
+        ldx.32 r0, r47, r9
+        jnz  r0, bgq_r
+        mov  r1, r8
+        ldc  r2, 0x3FC00000
+        ldc  r3, 0x3F400000
+        call bbuild
+        jz   r0, bgq_r
+        stx.32 r47, r0, r9
+bgq_r:  ret
+
+; ---- LSEARCH <hid> <tid> <col> <k> <query> -------------------------------------------------------
+; Four ints, each separator one space (the last optional); the table, the column (a string one) and k > 0, else
+; -ERR bad; the index built when there is none; the query the rest of the line, at most 1,023 bytes; KNN's reply
+; ("%d:%.4f"). k sizes nothing.
+v_lsearch: ldd r1, s_lsea
+        li   r2, 8
+        call lmatch
+        jz   r0, bad
+        li   r62, 0
+        li   r42, 8
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r11, r0
+        call sksp
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call table
+        jz   r0, bad
+        li   r16, 0
+        lt   r17, r10, r16
+        jnz  r17, bad
+        ld.32 r16, r47, 0
+        lt   r17, r10, r16
+        jz   r17, bad
+        mov  r1, r10
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        li   r16, 2
+        ne   r17, r17, r16
+        jnz  r17, bad
+        li   r16, 0
+        le   r17, r11, r16
+        jnz  r17, bad
+        mov  r1, r10
+        call bget
+        jz   r0, finish
+        mov  r1, r0
+        call slab
+        mov  r8, r0
+        ldc  r16, 1023
+        add  r3, r42, r16
+        lt   r16, r41, r3
+        jz   r16, vls_q
+        mov  r3, r41
+vls_q:  mov  r1, r40
+        mov  r2, r42
+        mov  r4, r11
+        li   r5, 0
+        call bsrch
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, kn_oom
+        mov  r11, r0
+        jmp  kn_out
+
+; b_ins: 0.9.0's bm25_add_row_all(row r1): each BM25 index of the table r47 adds the row's cell; one that cannot
+; (the handle full) is dropped. Keeps r8-r62.
+b_ins:  save r8, r62
+        mov  r9, r1
+        li   r13, -1
+        jmp  bh_go
+; b_del: 0.9.0's bm25_remove_row_all(r1 deleted, r2 the last row), after the swap, before the rows go down. Keeps
+; r8-r62.
+b_del:  save r8, r62
+        mov  r9, r1
+        mov  r13, r2
+bh_go:  ld.32 r14, r47, 0
+        li   r10, 0
+bh_lp:  lt   r16, r10, r14
+        jz   r16, bh_r
+        mov  r1, r10
+        call colbase
+        addi r11, r0, 376
+        ldx.32 r12, r47, r11
+        jz   r12, bh_nx
+        mov  r15, r0
+        mov  r1, r12
+        call slab
+        mov  r8, r0
+        li   r16, 0
+        lt   r17, r13, r16
+        jz   r17, bh_rm
+        mov  r1, r15
+        mov  r2, r9
+        call cellr
+        ldx.64 r2, r0, r1
+        mov  r1, r9
+        call bp_add                        ; badd (bpmark.tasm)
+        jmp  bh_ck
+bh_rm:  mov  r1, r9
+        mov  r2, r13
+        call bremove
+bh_ck:  jnz  r0, bh_nx
+        mov  r1, r12
+        call bdestroy
+        li   r17, 0
+        stx.32 r47, r17, r11
+bh_nx:  addi r10, r10, 1
+        jmp  bh_lp
+bh_r:   ret
+
+; b_drop: 0.9.0's bm25_invalidate_all: every BM25 index of the table r47 destroyed (an INSERT in a transaction).
+; Keeps r8-r62.
+b_drop: save r8, r62
+        ld.32 r9, r47, 0
+        li   r10, 0
+bdp_l:  lt   r16, r10, r9
+        jz   r16, bdp_r
+        mov  r1, r10
+        call colbase
+        addi r11, r0, 376
+        ldx.32 r1, r47, r11
+        jz   r1, bdp_n
+        li   r17, 0
+        stx.32 r47, r17, r11
+        call bdestroy
+bdp_n:  addi r10, r10, 1
+        jmp  bdp_l
+bdp_r:  ret
+
+.data s_lsea
+.ascii "LSEARCH "
+.data s_bk1
+.ascii "k1="
+.data s_bb
+.ascii "b="
+.data s_bbf
+.ascii "-ERR bm25_build_failed\r\n"

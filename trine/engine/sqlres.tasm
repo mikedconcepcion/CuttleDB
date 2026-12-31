@@ -1,0 +1,636 @@
+; ---- SQL: names found and types settled ------------------------------------------------------------------
+; rs walks an expression's nodes once, before anything runs: each name becomes a column, each sign learns its types,
+; a date written as text beside a DATETIME becomes a number. Every function-table entry oc_x (sqlev.tasm) is followed
+; by its rc_x here. Types: 0 whole, 1 real, 2 text, 3 vector, 4 date and time, 5 NULL alone.
+; r54 the node, r55 the operands' object, r56 the operands so far: 16 bytes each, +0 the type, +8 the first node.
+; The tables of FROM: S+192 how many; 64 bytes each from S+2,048: +0 its slab, +8 the name it goes by (start | length
+; << 32), +16 columns, +24 the row at hand (-1: LEFT JOIN's empty one), +32 rows, +40 its number, +48 1 LEFT.
+; S+2,640 1 inside an aggregate   S+2,656 its type   S+2,664 the last table a name led to, + 1
+
+; rs: the expression at r1: r0 its type.
+rs:     mov  r54, r1
+        ld.64 r55, r52, 224
+        li   r56, 0
+        li   r16, 0
+        st.64 r52, r16, 2640
+        ldx.32 r16, r53, r54
+        addi r16, r16, 1
+        tailx r16
+
+; rset: the operand at r1 takes the type r2, and so does the node; what follows it is used up; the next node.
+rset:   stx.64 r55, r2, r1
+        addi r56, r1, 16
+        addi r16, r54, 4
+        stx.32 r53, r2, r16
+rnext:  addi r54, r54, 32
+        ldx.32 r16, r53, r54
+        addi r16, r16, 1
+        tailx r16
+
+; rpush: a new operand of type r1.
+rpush:  addi r16, r56, 8
+        stx.64 r55, r54, r16
+        mov  r2, r1
+        mov  r1, r56
+        tail rset
+
+rc_num_2:
+rc_num_3:
+rc_num_4:
+rc_num_5:
+rc_num_6:
+rc_num: addi r16, r54, 4
+        ldx.32 r1, r53, r16
+        tail rpush
+rc_text: li  r1, 2
+        tail rpush
+rc_null: li  r1, 5
+        tail rpush
+
+rc_end: addi r56, r56, -16
+        ldx.64 r0, r55, r56
+        ld.64 r16, r52, 2640
+        jnz  r16, rd_ag
+        ret
+rd_ag:  li   r16, 0
+        st.64 r52, r16, 2640
+        st.64 r52, r0, 2656
+        tail rnext
+rc_skip: li  r16, 1
+        st.64 r52, r16, 2640
+        tail rnext
+
+; rc_agg: a its record; its value will stand at S+8,448, 32 bytes each.
+rc_agg: addi r16, r54, 8
+        ldx.64 r3, r53, r16
+        ldx.64 r4, r52, r3                 ; which
+        ld.64 r1, r52, 2656
+        addi r16, r3, 24
+        stx.64 r52, r1, r16
+        ldc  r17, -7168
+        add  r16, r3, r17
+        li   r17, 40
+        div  r16, r16, r17
+        li   r17, 32
+        mul  r16, r16, r17
+        ldc  r17, 8448
+        add  r16, r16, r17
+        addi r17, r54, 16
+        stx.64 r53, r16, r17
+        li   r16, 2
+        lt   r16, r4, r16
+        jz   r16, ra_v
+        li   r1, 0                         ; COUNT
+        tail rpush
+ra_v:   li   r16, 3
+        eq   r17, r1, r16
+        jnz  r17, rt_bad
+        li   r16, 4
+        lt   r16, r4, r16
+        jnz  r16, ra_s
+        tail rpush                         ; MIN, MAX: the value's own
+ra_s:   call rnum                          ; SUM, AVG: of numbers
+        li   r16, 3
+        ne   r16, r4, r16
+        jnz  r16, ra_q
+        li   r1, 1
+ra_q:   tail rpush
+
+; rnum: the type r1 is a number's (or NULL's); NULL's becomes 0.
+rnum:   li   r16, 2
+        ltu  r16, r1, r16
+        jnz  r16, rn_q
+        li   r16, 5
+        ne   r16, r1, r16
+        jnz  r16, rt_bad
+        li   r1, 0
+rn_q:   ret
+; rtext: the type r1 is a text's or NULL's.
+rtext:  li   r16, 2
+        eq   r16, r1, r16
+        jnz  r16, rn_q
+        li   r16, 5
+        eq   r16, r1, r16
+        jnz  r16, rn_q
+rt_bad: ldd  r1, m_types
+        tail sqer0
+
+; rend: r0 one past the last node of the operand at r1.
+rend:   addi r16, r1, 16
+        mov  r0, r54
+        lt   r17, r16, r56
+        jz   r17, rn_q
+        addi r16, r1, 24
+        ldx.64 r0, r55, r16
+        ret
+
+; uni: the operands at r1 and r2 can stand together: r0 their type.
+uni:    save r8, r9
+        mov  r8, r1
+        mov  r9, r2
+        ldx.64 r3, r55, r8
+        ldx.64 r0, r55, r9
+        li   r16, 3                        ; vectors: not by these signs
+        eq   r17, r3, r16
+        eq   r16, r0, r16
+        or   r16, r16, r17
+        jnz  r16, rt_bad
+        li   r16, 5
+        eq   r17, r3, r16
+        jnz  r17, un_q
+        eq   r17, r0, r16
+        jnz  r17, un_a
+        eq   r17, r0, r3
+        jnz  r17, un_q
+        or   r16, r0, r3
+        li   r17, 2
+        ltu  r17, r16, r17
+        jnz  r17, un_1
+        li   r17, 6                        ; a text and a date: 2 and 4
+        ne   r17, r16, r17
+        jnz  r17, rt_bad
+        li   r16, 2
+        mov  r1, r9
+        eq   r17, r0, r16
+        jnz  r17, un_d
+        mov  r1, r8
+un_d:   call rdate
+        li   r0, 4
+un_q:   ret
+un_a:   mov  r0, r3
+        ret
+un_1:   li   r0, 1
+        ret
+
+; rdate: the operand at r1 is a text written in the statement (or a value): it becomes the date it says.
+rdate:  save r8, r9
+        mov  r8, r1
+        call rend
+        addi r16, r8, 8
+        ldx.64 r9, r55, r16
+        addi r16, r9, 32
+        ne   r16, r16, r0
+        jnz  r16, rt_bad
+        ldx.32 r16, r53, r9
+        li   r17, @oc_text
+        ne   r16, r16, r17
+        jnz  r16, rt_bad
+        mov  r1, r9
+        call ndate
+        li   r16, 4
+        stx.64 r55, r16, r8
+        ret
+
+; sqiso: iso (iso.tasm), and strict: the whole text is read, the day is in its month, the zone under 24 hours. (The
+; older commands take 2023-02-29 for the day after the 28th, and pass over what follows.) Uses what iso does.
+sqiso:  call iso
+        jz   r0, sqis_q
+        lt   r16, r26, r25                 ; iso leaves its place in r26, the end in r25, month and day in r28, r29
+        jz   r16, sqis_d
+        ldx.8 r17, r40, r26
+        li   r16, 32
+        or   r17, r17, r16
+        li   r16, 122                      ; 'z', and nothing after it
+        ne   r16, r17, r16
+        jnz  r16, sqis_n
+        addi r26, r26, 1
+        ne   r16, r26, r25
+        jnz  r16, sqis_n
+sqis_d: li   r16, 29
+        lt   r16, r29, r16
+        jnz  r16, sqis_z
+        li   r16, 2
+        eq   r16, r28, r16
+        jnz  r16, sqis_f
+        li   r16, 31
+        lt   r16, r29, r16
+        jnz  r16, sqis_z
+        li   r16, 3                        ; the 31st: odd months to July, even ones from August
+        shr  r17, r28, r16
+        add  r17, r17, r28
+        li   r16, 1
+        and  r17, r17, r16
+        jnz  r17, sqis_z
+        jmp  sqis_n
+sqis_f: li   r16, 29
+        ne   r16, r29, r16
+        jnz  r16, sqis_n
+        addi r18, r27, 1                   ; the year (iso counts it from March)
+        li   r16, 3
+        and  r17, r18, r16
+        jnz  r17, sqis_n
+        li   r16, 100
+        div  r17, r18, r16
+        mul  r19, r17, r16
+        ne   r19, r19, r18
+        jnz  r19, sqis_z
+        li   r16, 3
+        and  r17, r17, r16
+        jnz  r17, sqis_n
+sqis_z: jz   r34, sqis_q                   ; the zone: r34 minutes, r36 its sign, r37 its hours
+        li   r16, 24
+        lt   r16, r37, r16
+        jz   r16, sqis_n
+        mul  r18, r34, r36
+        li   r16, 60
+        mul  r17, r37, r16
+        sub  r18, r18, r17
+        lt   r16, r18, r16
+        jz   r16, sqis_n
+sqis_q: ret
+sqis_n: li   r0, 0
+        ret
+
+; ndate: the text node at r1 becomes a date's number. Uses r0-r3, r16-r37.
+ndate:  save r8, r8
+        mov  r8, r1
+        addi r16, r8, 8
+        ldx.64 r1, r53, r16
+        addi r16, r8, 16
+        ldx.64 r2, r53, r16
+        call sqiso
+        jz   r0, nd_no
+        i2f  r3, r1
+        ldc  r1, 0x400000000               ; the type 4 above
+        li   r16, @oc_num
+        or   r1, r1, r16
+        stx.64 r53, r1, r8
+        addi r16, r8, 16
+        stx.64 r53, r3, r16
+        ret
+nd_no:  addi r16, r8, 8
+        ldx.64 r2, r53, r16
+        addi r16, r8, 16
+        ldx.64 r3, r53, r16
+        ldd  r1, m_date
+        tail sqern
+
+; two operands made one: = < ..., AND OR, + - * / %, ||
+rc_cmp: addi r1, r56, -32
+        addi r2, r56, -16
+        call uni
+        addi r16, r56, -8                  ; the right side's first node stays in its +4 (sqlplan.tasm)
+        ldx.64 r17, r55, r16
+        addi r56, r56, -16
+        addi r16, r56, -16
+        li   r2, 0
+        stx.64 r55, r2, r16
+        addi r16, r54, 4
+        stx.32 r53, r17, r16
+        tail rnext
+rc_andj_2:
+rc_andj: tail rnext
+rc_and_2:
+rc_and: addi r16, r56, -8                  ; the right side's first node, for the plan
+        ldx.64 r17, r55, r16
+        addi r16, r54, 16
+        stx.64 r53, r17, r16
+        addi r16, r56, -32
+        ldx.64 r1, r55, r16
+        call rnum
+rc_not: addi r16, r56, -16
+        ldx.64 r1, r55, r16
+        call rnum
+        addi r16, r54, 0
+        ldx.32 r16, r53, r16
+        li   r17, @oc_not
+        addi r1, r56, -16
+        li   r2, 0
+        eq   r16, r16, r17
+        jnz  r16, rb_q
+        addi r1, r56, -32
+rb_q:   tail rset
+rc_isnul: addi r1, r56, -16
+        li   r2, 0
+        tail rset
+
+; + and -: a date and a number make a date, two dates a number (milliseconds)
+rc_add_2:
+rc_add: addi r16, r56, -32
+        ldx.64 r3, r55, r16
+        addi r16, r56, -16
+        ldx.64 r4, r55, r16
+        li   r16, 4
+        eq   r17, r3, r16
+        eq   r18, r4, r16
+        or   r16, r17, r18
+        jz   r16, rc_mul
+        li   r2, 0
+        and  r16, r17, r18
+        jnz  r16, rz_dd
+        li   r2, 4
+        mov  r1, r3
+        jz   r17, rz_n
+        mov  r1, r4
+rz_n:   call rnum
+        ldx.32 r16, r53, r54
+        li   r19, @oc_sub
+        ne   r16, r16, r19
+        jnz  r16, rz_q
+        jz   r17, rt_bad                   ; a number less a date
+        jmp  rz_q
+rz_dd:  ldx.32 r16, r53, r54
+        li   r19, @oc_sub
+        ne   r16, r16, r19
+        jnz  r16, rt_bad
+rz_q:   addi r1, r56, -32
+        tail rset
+rc_mul_2:
+rc_mul_3:
+rc_mul: addi r16, r56, -32
+        ldx.64 r1, r55, r16
+        call rnum
+        mov  r3, r1
+        addi r16, r56, -16
+        ldx.64 r1, r55, r16
+        call rnum
+        or   r2, r1, r3
+        addi r1, r56, -32
+        tail rset
+rc_neg_2:
+rc_neg: addi r16, r56, -16
+        ldx.64 r1, r55, r16
+        call rnum
+        mov  r2, r1
+        addi r1, r56, -16
+        tail rset
+rc_cat: addi r16, r56, -32
+        ldx.64 r1, r55, r16
+        call rcatn
+        addi r16, r56, -16
+        ldx.64 r1, r55, r16
+        call rcatn
+        addi r1, r56, -32
+        li   r2, 2
+        tail rset
+rcatn:  jz   r1, rn_q                      ; a whole number joins as its digits
+        tail rtext
+
+; x [NOT] IN (a values), COALESCE(a values): r8 the first, r9 the one at hand, r10 the type so far
+rc_in:  save r8, r10
+        addi r16, r54, 8
+        ldx.64 r16, r53, r16
+        addi r16, r16, 1
+        call rlist
+        li   r2, 0
+        mov  r1, r8
+        tail rset
+rc_coal: save r8, r10
+        addi r16, r54, 8
+        ldx.64 r16, r53, r16
+        call rlist
+        mov  r2, r10
+        mov  r1, r8
+        tail rset
+rlist:  li   r17, 16
+        mul  r16, r16, r17
+        sub  r8, r56, r16
+        mov  r9, r8
+        ldx.64 r10, r55, r8
+rl_l:   addi r9, r9, 16
+        lt   r16, r9, r56
+        jz   r16, rn_q
+        ldx.64 r16, r55, r8
+        mov  r1, r8
+        mov  r2, r9
+        call uni
+        mov  r10, r0
+        ldx.64 r16, r55, r8                ; NULL first: the next one's type stands for it
+        li   r17, 5
+        ne   r16, r16, r17
+        jnz  r16, rl_l
+        stx.64 r55, r0, r8
+        jmp  rl_l
+rc_betw: addi r1, r56, -48
+        addi r2, r56, -32
+        call uni
+        addi r1, r56, -48
+        addi r2, r56, -16
+        call uni
+        addi r1, r56, -48
+        li   r2, 0
+        tail rset
+rc_like: addi r16, r54, 8
+        ldx.64 r3, r53, r16                ; 1 with ESCAPE
+        li   r16, 16
+        mul  r3, r3, r16
+        addi r16, r56, -32
+        sub  r3, r16, r3
+        mov  r4, r3
+rk_l:   ldx.64 r1, r55, r4
+        call rtext
+        addi r4, r4, 16
+        lt   r16, r4, r56
+        jnz  r16, rk_l
+        mov  r1, r3
+        li   r2, 0
+        tail rset
+
+; the functions
+rc_len: addi r3, r56, -16
+        ldx.64 r1, r55, r3
+        call rtext
+        mov  r1, r3
+        li   r2, 0
+        tail rset
+rc_low_2:
+rc_low: addi r3, r56, -16
+        ldx.64 r1, r55, r3
+        call rtext
+        mov  r1, r3
+        li   r2, 2
+        tail rset
+rc_round: addi r16, r54, 8
+        ldx.64 r3, r53, r16
+        li   r16, 16
+        mul  r3, r3, r16
+        sub  r3, r56, r3
+        mov  r4, r3
+rr_l:   ldx.64 r1, r55, r4
+        call rnum
+        addi r4, r4, 16
+        lt   r16, r4, r56
+        jnz  r16, rr_l
+        mov  r1, r3
+        li   r2, 1
+        tail rset
+rc_sub3: addi r16, r54, 8
+        ldx.64 r3, r53, r16
+        li   r16, 16
+        mul  r3, r3, r16
+        sub  r3, r56, r3
+        ldx.64 r1, r55, r3
+        call rtext
+        addi r4, r3, 16
+rs_l:   ldx.64 r1, r55, r4
+        call rnum
+        addi r4, r4, 16
+        lt   r16, r4, r56
+        jnz  r16, rs_l
+        mov  r1, r3
+        li   r2, 2
+        tail rset
+
+; rc_name: a the name, b the one after its point (0: none). It becomes oc_coln, oc_colt or oc_colv: a the table's
+; record, b the column's base. r8 the column's name, r9 the table's, r10 the table at hand, r11 what was found.
+rc_name: save r8, r13
+        addi r16, r54, 8
+        ldx.64 r8, r53, r16
+        li   r9, 0
+        addi r16, r54, 16
+        ldx.64 r17, r53, r16
+        jz   r17, ry_go
+        mov  r9, r8
+        mov  r8, r17
+ry_go:  li   r10, 2048
+        li   r11, 0
+        ld.64 r12, r52, 192
+        li   r16, 64
+        mul  r12, r12, r16
+        li   r17, 2048
+        add  r12, r12, r17
+ry_t:   lt   r16, r10, r12
+        jz   r16, ry_end
+        jz   r9, ry_c
+        addi r16, r10, 8
+        ldx.64 r3, r52, r16
+        mov  r1, r9
+        mov  r2, r40
+        li   r16, 32
+        shr  r4, r3, r16
+        ldc  r16, 0xFFFFFFFF
+        and  r3, r3, r16
+        call nmeq
+        jz   r0, ry_n
+ry_c:   ldx.64 r1, r52, r10
+        mov  r2, r8
+        call colnm
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, ry_n
+        jnz  r11, ry_two
+        mov  r11, r10
+        mov  r13, r0
+ry_n:   addi r10, r10, 64
+        jmp  ry_t
+ry_end: jz   r11, ry_no
+        ldx.64 r3, r52, r11
+        addi r16, r13, 68
+        ldx.32 r1, r3, r16                 ; its type
+        li   r17, @oc_coln
+        li   r16, 2
+        ne   r16, r1, r16
+        jnz  r16, ry_v
+        li   r17, @oc_colt
+ry_v:   li   r16, 3
+        ne   r16, r1, r16
+        jnz  r16, ry_s
+        li   r17, @oc_colv
+ry_s:   stx.32 r53, r17, r54
+        addi r16, r54, 8
+        stx.64 r53, r11, r16
+        addi r16, r54, 16
+        stx.64 r53, r13, r16
+        ld.64 r16, r52, 2664
+        addi r17, r11, -1984               ; its number + 1, times 64
+        lt   r18, r16, r17
+        jz   r18, ry_q
+        st.64 r52, r17, 2664
+ry_q:   tail rpush
+ry_two: ldd  r1, m_two
+        jmp  ry_er
+ry_no:  ld.64 r11, r52, 360                ; no table has it: a column of the answer by its AS
+        jz   r11, ry_no1
+        jnz  r9, ry_no1
+        mov  r1, r8
+        call sqalias
+        jz   r0, ry_no1
+        addi r16, r0, 24
+        ldx.64 r16, r52, r16
+        li   r17, 2                        ; one with an aggregate: only after the groups, not inside another
+        and  r16, r16, r17
+        jz   r16, ry_as
+        lt   r16, r11, r17
+        ld.64 r17, r52, 2640
+        or   r16, r16, r17
+        jnz  r16, ry_no1
+ry_as:  ldx.64 r2, r52, r0
+        addi r16, r0, 16
+        ldx.64 r1, r52, r16
+        li   r16, @oc_ref
+        stx.32 r53, r16, r54
+        addi r16, r54, 8
+        stx.64 r53, r2, r16
+        tail rpush
+ry_no1: ldd  r1, m_nocol
+ry_er:  ldc  r16, 0xFFFFFFFF
+        and  r2, r8, r16
+        li   r16, 32
+        shr  r3, r8, r16
+        tail sqern
+
+; colnm: the column named r2 (start | length << 32) in the table's slab r1: r0 its base, or -1. Uses r1-r7, r16-r19.
+colnm:  save r8, r11
+        mov  r8, r1
+        mov  r9, r2
+        ld.32 r10, r8, 0
+        li   r11, 128
+cq_l:   jz   r10, cq_no
+        addi r16, r11, 64
+        ldx.32 r4, r8, r16
+        mov  r1, r9
+        mov  r2, r8
+        mov  r3, r11
+        call nmeq
+        jnz  r0, cq_yes
+        addi r10, r10, -1
+        addi r11, r11, 384
+        jmp  cq_l
+cq_yes: mov  r0, r11
+        ret
+cq_no:  li   r0, -1
+        ret
+
+; nmeq: r0 1 when the name r1 (start | length << 32 in r40) and the r4 bytes of object r2 from r3 are the same but
+; for capitals (a to z alone). Uses r1, r3, r5, r16-r19.
+nmeq:   li   r0, 0
+        li   r16, 32
+        shr  r16, r1, r16
+        ne   r16, r16, r4
+        jnz  r16, nmq_q
+        ldc  r16, 0xFFFFFFFF
+        and  r1, r1, r16
+        add  r5, r3, r4
+nmq_l:   lt   r16, r3, r5
+        jz   r16, nmq_y
+        ldx.8 r17, r40, r1
+        ldx.8 r18, r2, r3
+        addi r1, r1, 1
+        addi r3, r3, 1
+        eq   r16, r17, r18
+        jnz  r16, nmq_l
+        li   r16, 32                       ; the same letter, one a capital
+        xor  r19, r17, r18
+        ne   r16, r19, r16
+        jnz  r16, nmq_q
+        li   r16, 32
+        or   r17, r17, r16
+        addi r17, r17, -97
+        li   r16, 26
+        ltu  r16, r17, r16
+        jnz  r16, nmq_l
+nmq_q:   ret
+nmq_y:   li   r0, 1
+        ret
+
+.data m_types
+.ascii "a text, a number and a date cannot stand for each other"
+.data m_date
+.ascii "not a date (2026-12-31 or 2026-12-31T23:59:59Z)"
+.data m_two
+.ascii "more than one table has this column"
+.data m_nocol
+.ascii "no such column"
+; the operands (S+224), at most one for each node: a statement of up to 504 bytes
+.data s_sqs
+.zero 16384

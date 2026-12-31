@@ -1,0 +1,400 @@
+; ---- SEARCH <hid> <tid> <vec_col> <text_col> <k> <vec> ||| <text> [WHERE <preds>] ---------------
+; Two ranked streams of at most pool rows (k x 4 as an int, at least 50, at most the rows): KNN's (knn.tasm's brute
+; force over the rows that pass the WHERE, or hverb.tasm's graph, over-fetching), then BM25's (bsrch, over-fetching
+; max(pool x 4, 50) with a WHERE, filtered in order). Reciprocal rank fusion: each row gets 1.0f / (60.0f + rank),
+; binary32, the KNN stream first; the rows with a fused score, by slot, ordered by 0.9.0's strict '>' selection
+; sort (ksort), "%d:%.6f". The BM25 index is built when there is none, always (a failed build only skips the
+; stream). KNN's code runs SEARCH's stream (s_kmode 1) and comes back at sr_knn; the state in between is s_sst:
+;   +0 the text column   +8 k   +16 the text's start   +24 its end   +32 rows   +40 pool   +48 the KNN stream's
+;   entries   +56 how many   +64 the fused scores
+v_search: ldd r1, s_srch
+        li   r2, 7
+        call lmatch
+        jz   r0, bad
+        li   r62, 0
+        li   r42, 7
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0                        ; hid
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0                        ; tid
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r10, r0                       ; vec_col
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r11, r0                       ; text_col
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r12, r0                       ; k
+        call sksp
+        mov  r1, r8
+        mov  r2, r9
+        li   r3, 1
+        call table
+        jz   r0, bad
+        ld.32 r16, r47, 0
+        li   r17, 0
+        lt   r18, r10, r17
+        jnz  r18, bad
+        lt   r18, r10, r16
+        jz   r18, bad
+        lt   r18, r11, r17
+        jnz  r18, bad
+        lt   r18, r11, r16
+        jz   r18, bad
+        mov  r1, r10
+        call colbase
+        mov  r10, r0
+        addi r16, r10, 68
+        ldx.32 r17, r47, r16
+        li   r18, 3
+        ne   r17, r17, r18
+        jnz  r17, bad                      ; not a vector column
+        mov  r1, r11
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r17, r47, r16
+        li   r18, 2
+        ne   r17, r17, r18
+        jnz  r17, bad                      ; not a string column
+        li   r16, 0
+        le   r17, r12, r16
+        jnz  r17, bad
+        addi r16, r10, 96
+        ldx.32 r17, r47, r16
+        jz   r17, bad                      ; dim <= 0
+        addi r16, r10, 72
+        ldx.32 r8, r47, r16                ; dim
+        ldd  r20, s_sst
+        st.64 r20, r11, 0
+        st.64 r20, r12, 8
+        li   r16, 2
+        shl  r1, r8, r16
+        call galloc
+        jz   r0, kn_oom
+        mov  r12, r0                       ; the query
+        mov  r1, r42
+        mov  r2, r8
+        mov  r3, r12
+        call n_svec                        ; 0.9.0's loop, strtof each element, then "|||" (num.tasm)
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, bad
+        mov  r42, r0
+        mov  r13, r42                      ; the text: at most 1,023 bytes, up to a NUL, CR, LF or " WHERE "
+srt_l:  sub  r16, r42, r13
+        ldc  r17, 1023
+        lt   r16, r16, r17
+        jz   r16, srt_e
+        lt   r16, r42, r41
+        jz   r16, srt_e
+        ldx.8 r17, r40, r42
+        jz   r17, srt_e
+        li   r18, 13
+        eq   r16, r17, r18
+        jnz  r16, srt_e
+        li   r18, 10
+        eq   r16, r17, r18
+        jnz  r16, srt_e
+        li   r18, 32
+        ne   r16, r17, r18
+        jnz  r16, srt_n
+        ldd  r1, s_swh
+        li   r2, 7
+        call lmatch
+        jnz  r0, srt_e
+srt_n:  addi r42, r42, 1
+        jmp  srt_l
+srt_e:  ldd  r20, s_sst
+        st.64 r20, r13, 16
+        st.64 r20, r42, 24
+        li   r53, 0
+        ldd  r1, s_swh
+        li   r2, 7
+        call lmatch
+        jz   r0, sr_nw
+        addi r42, r42, 7
+        ldc  r1, 2304
+        call galloc
+        jz   r0, kn_oom
+        mov  r52, r0
+        mov  r1, r52
+        call wparse
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, bad
+        mov  r53, r0
+sr_nw:  ld.32 r14, r47, 4                  ; rows
+        ldd  r20, s_sst
+        ld.64 r16, r20, 8
+        li   r17, 2
+        shl  r16, r16, r17
+        li   r17, 32
+        shl  r16, r16, r17
+        sar  r16, r16, r17                 ; k x 4, wrapped as 0.9.0's int
+        li   r17, 50
+        lt   r18, r16, r17
+        jz   r18, sr_p1
+        li   r16, 50
+sr_p1:  lt   r18, r14, r16
+        jz   r18, sr_p2
+        mov  r16, r14
+sr_p2:  st.64 r20, r14, 32
+        st.64 r20, r16, 40
+        jz   r14, sr_e0                    ; no rows: no stream, the index built all the same
+        mov  r11, r16                      ; KNN's k: the pool
+        ldd  r16, s_kmode
+        li   r17, 1
+        st.64 r16, r17, 0
+        ldd  r16, s_bkc                    ; brute force records its array there; the graph does not
+        li   r17, 0
+        st.64 r16, r17, 0
+        jmp  kn_hn
+sr_e0:  ld.64 r1, r20, 0
+        call bgetq
+        ldd  r1, s_knn0
+        li   r2, 8
+        call out_lit
+        jmp  finish
+
+; kn_ret: KNN's code has ranked a stream for SEARCH (s_kmode 1) or BSEARCH (2): r57 its entries, r11 how many.
+kn_ret: li   r17, 1
+        eq   r17, r16, r17
+        jnz  r17, sr_knn
+        jmp  sqknr                         ; bs_knn, or back to SQL (sqlnear.tasm)
+
+; sr_knn: SEARCH after its KNN stream: the stream fused, then the BM25 index (built when there is none), its stream
+; in the KNN stream's array, its fusion, the reply. Each row's fused score adds the KNN term first,
+; as 0.9.0's does. Registers: r9 the fused scores, r13 the BM25 hits, r14 rows, r15 how many hits.
+sr_knn: ldd  r20, s_sst
+        st.64 r20, r57, 48
+        st.64 r20, r11, 56
+        ld.64 r14, r20, 32
+        mov  r1, r14
+        li   r2, 2
+        call anew
+        jz   r0, kn_oom
+        mov  r9, r0
+        ldd  r20, s_sst
+        st.64 r20, r9, 64
+        ldd  r16, s_bsc                    ; BM25's arrays: none yet
+        li   r17, 0
+        st.64 r16, r17, 0
+        st.64 r16, r17, 16
+        call sr_kf
+        call sr_lend
+        ldd  r20, s_sst
+        ld.64 r1, r20, 0
+        call bgetq
+        li   r15, 0
+        jz   r0, sr_f                      ; no index: no stream
+        ldd  r20, s_sst
+        ld.64 r16, r20, 16
+        ld.64 r17, r20, 24
+        eq   r18, r16, r17
+        jnz  r18, sr_f                     ; no text
+        ld.64 r4, r20, 40                  ; bm_over
+        jz   r53, sr_bo
+        li   r17, 2
+        shl  r4, r4, r17
+        li   r17, 50
+        lt   r18, r4, r17
+        jz   r18, sr_bo
+        li   r4, 50
+sr_bo:  ld.64 r17, r20, 32
+        lt   r18, r17, r4
+        jz   r18, sr_b2
+        mov  r4, r17
+sr_b2:  mov  r1, r0
+        call slab
+        mov  r8, r0
+        ldd  r20, s_sst
+        mov  r1, r40
+        ld.64 r2, r20, 16
+        ld.64 r3, r20, 24
+        li   r5, 1                         ; BM25's arrays from s_bsc: its hits in the lent array
+        call bsrch
+        li   r16, 0
+        lt   r17, r0, r16
+        jnz  r17, kn_oom
+        mov  r15, r0
+        mov  r13, r57
+sr_f:   ldd  r20, s_sst
+        ld.64 r14, r20, 32
+        ld.64 r9, r20, 64
+        call sr_bf
+        mov  r15, r14                      ; the rows with a fused score, by slot (bhits)
+        li   r6, 0
+        call bhits
+srf_n:  jz   r11, sr_out
+        mov  r1, r11
+        li   r2, 3
+        call anew
+        jz   r0, kn_oom
+        mov  r57, r0
+        mov  r58, r11
+        li   r6, 1
+        call bhits
+        ldd  r20, s_sst
+        ld.64 r16, r20, 8                  ; k_out = min(k, hits)
+        lt   r17, r16, r11
+        jz   r17, srf_k
+        mov  r11, r16
+srf_k:  call ksort
+        jmp  sr_out
+; sr_lend: the KNN stream's entries, already fused, lent to BM25's hits (s_bsc +16, +24) when brute force made them
+; (s_bkc +0, +40); the graph's are its own size, not lent. Uses r16-r18.
+sr_lend: ldd r16, s_bkc
+        ld.64 r17, r16, 0
+        jz   r17, sln_r
+        ldd  r18, s_sst
+        ld.64 r18, r18, 48
+        ne   r18, r17, r18
+        jnz  r18, sln_r
+        ld.64 r18, r16, 40
+        ldd  r16, s_bsc
+        st.64 r16, r17, 16
+        st.64 r16, r18, 24
+sln_r:  ret
+; sr_kf: the KNN stream (s_sst +48, +56) into the fused scores r9, rank by rank. Uses r0-r2, r10-r11, r16-r21.
+sr_kf:  ldd  r20, s_sst
+        ld.64 r10, r20, 48
+        ld.64 r11, r20, 56
+        li   r12, 0
+skf_l:  lt   r16, r12, r11
+        jz   r16, skf_r
+        mov  r1, r10
+        mov  r2, r12
+        call ent
+        ldc  r16, 0x7FFFFFFF
+        and  r2, r0, r16
+        mov  r1, r12
+        call rrf
+        addi r12, r12, 1
+        jmp  skf_l
+skf_r:  ret
+; sr_bf: the BM25 hits r13 (r15 of them) into the fused scores r9: those that pass the WHERE, in order, ranked as
+; kept, up to pool. Uses r0-r6, r10-r12, r16-r27.
+sr_bf:  li   r10, 0
+        li   r11, 0
+        ldd  r20, s_sst
+        ld.64 r12, r20, 40
+sbf_l:  lt   r16, r10, r15
+        jz   r16, sbf_r
+        lt   r16, r11, r12
+        jz   r16, sbf_r
+        mov  r1, r13
+        mov  r2, r10
+        call ent
+        addi r10, r10, 1
+        ldc  r16, 0x7FFFFFFF
+        and  r2, r0, r16
+        jz   r53, sbf_k
+        lt   r16, r2, r14
+        jz   r16, sbf_k
+        mov  r1, r2
+        call weval
+        jz   r0, sbf_l
+        mov  r1, r13
+        addi r2, r10, -1
+        call ent
+        ldc  r16, 0x7FFFFFFF
+        and  r2, r0, r16
+sbf_k:  mov  r1, r11
+        call rrf
+        addi r11, r11, 1
+        jmp  sbf_l
+sbf_r:  ret
+
+; ent: entry r2 of the chunked array r1 (4,096 a chunk): r0. Uses r16, r17.
+ent:    li   r16, 12
+        shr  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r0, r1, r17
+        ldc  r16, 4095
+        and  r17, r2, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r0, r0, r17
+        ret
+
+; rrf: row r2 (0..r14-1, else nothing) of the binary32 scores r9 gets 1.0f / (60.0f + (float)(r1 + 1)), each
+; operation binary32. Uses r16-r21.
+rrf:    lt   r16, r2, r14
+        jz   r16, rrf_r
+        li   r16, 0
+        lt   r17, r2, r16
+        jnz  r17, rrf_r
+        addi r16, r1, 1
+        i2f  r16, r16
+        f2s  r16, r16
+        s2f  r16, r16
+        ldc  r17, 0x404E000000000000       ; 60.0f
+        fadd r16, r17, r16
+        f2s  r16, r16
+        s2f  r16, r16
+        ldc  r17, 0x3FF0000000000000
+        fdiv r16, r17, r16
+        f2s  r16, r16
+        s2f  r16, r16
+        li   r17, 13
+        shr  r18, r2, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r19, r9, r18
+        ldc  r17, 8191
+        and  r20, r2, r17
+        li   r17, 2
+        shl  r20, r20, r17
+        ldx.32 r21, r19, r20
+        s2f  r21, r21
+        fadd r21, r21, r16
+        f2s  r21, r21
+        stx.32 r19, r21, r20
+rrf_r:  ret
+
+; sr_out: the reply "+OK [" with the r11 entries of r57 as "%d:%.6f" (the host's SCOREFMT under 0.9.0's 64 KiB
+; rules), then KNN's terminator.
+sr_out: call bigrep
+        ldd  r1, s_okbr
+        li   r2, 5
+        call out_lit
+        li   r10, 0
+so_lp:  lt   r16, r10, r11
+        jz   r16, ko_end
+        ldc  r16, 65536
+        lt   r17, r45, r16
+        jz   r17, ko_end
+        li   r16, 12
+        shr  r17, r10, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r1, r57, r17
+        sub  r2, r11, r10
+        ldc  r16, 4096
+        lt   r17, r16, r2
+        jz   r17, so_c
+        mov  r2, r16
+so_c:   mov  r3, r45
+        mov  r4, r10
+        call n_scorefmt                    ; "%d:%.6f", ';' between (fmt.tasm; was 4123 SCOREFMT)
+        mov  r45, r0
+        ldc  r16, 4096
+        add  r10, r10, r16
+        jmp  so_lp
+
+.data s_srch
+.ascii "SEARCH "
+.data s_swh
+.ascii " WHERE "
+.data s_sst
+.zero 72
+.data s_kmode
+.zero 8

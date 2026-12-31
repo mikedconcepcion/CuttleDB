@@ -1,0 +1,396 @@
+; ---- the change feed, LOG, INFO, STATS ---------------------------------------------------
+; A table's slab keeps at +84 the count of its events ever, and at +12,416 a ring of the last 1,024: 16 bytes each,
+; u64 the time (0.9's now_ms), i32 the row, u8 the op (1 I, 2 D, 3 U). 0.9 moves its ring's head with its count, so
+; event k is always at k mod 1,024 and the head need not be kept.
+
+; logev: the event (row r1, op r2) on the table r47, lent writable. Every event of a line carries the line's one
+; clock reading (r39). The host gives the reading with a write's LEND, and above it bit
+; 62 when it wants each event (EVENT, with the table's index from +80, for the server's pushes) and bit
+; 61 when it wants log lines; a line that comes here with no reading (r39 negative) asks CLOCK and is taken to
+; want both. r0 0. Uses r0-r4, r16-r18.
+logev:  mov  r3, r1
+        mov  r4, r2
+        li   r16, 0
+        lt   r17, r39, r16
+        jz   r17, lg_t
+        li   r1, 0
+        host 4105                          ; CLOCK 0: now_ms()
+        li   r16, 3
+        li   r17, 61
+        shl  r16, r16, r17
+        or   r39, r0, r16
+lg_t:   ld.32 r16, r47, 84
+        ldc  r17, 1023
+        and  r18, r16, r17
+        li   r17, 4
+        shl  r18, r18, r17
+        ldc  r17, 12416
+        add  r18, r18, r17
+        li   r1, 3                         ; the reading without the two bits
+        shl  r2, r39, r1
+        shr  r2, r2, r1
+        stx.64 r47, r2, r18
+        addi r18, r18, 8
+        stx.32 r47, r3, r18
+        addi r18, r18, 4
+        stx.8 r47, r4, r18
+        addi r16, r16, 1
+        st.32 r47, r16, 84
+        mov  r1, r3
+        mov  r2, r4
+        li   r16, 62
+        shr  r16, r39, r16
+        jz   r16, lg_r                     ; the host wants no event
+        ld.32 r3, r47, 80                  ; EVENT: the host pushes it to the table's subscribers
+        host 4107
+lg_r:   li   r0, 0
+        ret
+
+; ---- LOG <hid> <tid> [since] ---------------------------------------------------------------------------------
+; "+OK <count> [" then the events after `since` still in the ring, "<time>:<row>:<I|D|U>" joined by ';', then "]".
+; The longest reply is 1,024 events of at most 34 bytes, so 0.9's flush and cut at 64 KiB never happen.
+; Registers: r8 since, r9 count, r10 the event, r11 its place, r12 first.
+v_log:  li   r42, 4
+        call pnum
+        jnz  r1, bad
+        mov  r8, r0
+        call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r9, r0
+        call atp
+        li   r16, 32
+        ne   r17, r0, r16
+        li   r10, 0                        ; since
+        jnz  r17, lo_t
+        call sksp
+        call pnum
+        jnz  r1, lo_t                      ; a since that does not parse is 0
+        mov  r10, r0
+lo_t:   mov  r1, r8
+        mov  r2, r9
+        li   r3, 0
+        call table
+        jz   r0, bad
+        mov  r8, r10
+        ld.32 r9, r47, 84                  ; the count
+        ldc  r16, 1024
+        sub  r17, r9, r16                  ; the oldest still held: count - min(count, 1024)
+        li   r16, 0
+        lt   r18, r17, r16
+        jz   r18, lo_o
+        li   r17, 0
+lo_o:   mov  r16, r17                      ; a since below the oldest is raised to it
+        lt   r18, r8, r16
+        jz   r18, lo_s
+        mov  r8, r16
+lo_s:   call bigrep
+        ldd  r1, s_okspace
+        li   r2, 4
+        call out_lit
+        mov  r1, r9
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit2
+        li   r1, 32
+        call out_b
+        li   r1, 91                        ; '['
+        call out_b
+        mov  r10, r8
+        li   r12, 1
+lo_e:   lt   r16, r10, r9
+        jz   r16, lo_end
+        jnz  r12, lo_f
+        li   r1, 59                        ; ';'
+        call out_b
+lo_f:   li   r12, 0
+        ldc  r17, 1023
+        and  r11, r10, r17
+        li   r17, 4
+        shl  r11, r11, r17
+        ldc  r17, 12416
+        add  r11, r11, r17
+        ldx.64 r1, r47, r11
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit2
+        li   r1, 58                        ; ':'
+        call out_b
+        addi r16, r11, 8
+        ldx.32 r1, r47, r16
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit2
+        li   r1, 58
+        call out_b
+        addi r16, r11, 12
+        ldx.8 r16, r47, r16
+        li   r1, 85                        ; 'U'
+        li   r17, 1
+        ne   r18, r16, r17
+        jnz  r18, lo_d
+        li   r1, 73                        ; 'I'
+lo_d:   li   r17, 2
+        ne   r18, r16, r17
+        jnz  r18, lo_c
+        li   r1, 68                        ; 'D'
+lo_c:   call out_b
+        addi r10, r10, 1
+        jmp  lo_e
+lo_end: li   r1, 93                        ; ']'
+        call out_b
+        li   r1, 13
+        call out_b
+        li   r1, 10
+        call out_b
+        jmp  finish
+
+; out_lit2: append r2 bytes of object r1 at send_n, either chunk (for replies made by bigrep).
+out_lit2: save r8, r9
+        mov  r8, r1
+        mov  r9, r2
+        li   r2, 0
+ol_lp:  lt   r16, r2, r9
+        jz   r16, ol_end
+        ldx.8 r1, r8, r2
+        mov  r3, r2
+        call out_b
+        addi r2, r3, 1
+        jmp  ol_lp
+ol_end: ret
+
+; ---- INFO and STATS ------------------------------------------------------------------------------------------
+; sumh: r0 1 and, over the handle r1's tables, r2 the tables, r3 their rows, r4 their events; or r0 0 (no handle).
+; Lends the handle read-only. Uses r16-r22.
+sumh:   li   r2, 0
+        call handle
+        jz   r0, sh_end
+        ld.32 r2, r46, 8
+        li   r3, 0
+        li   r4, 0
+        li   r16, 0
+sh_lp:  lt   r17, r16, r2
+        jz   r17, sh_one
+        li   r17, 2
+        shl  r17, r16, r17
+        addi r17, r17, 64
+        ldx.32 r18, r46, r17
+        li   r17, 16
+        shl  r18, r18, r17
+        add  r18, r18, r50                 ; the table's slab
+        ld.32 r19, r18, 4
+        add  r3, r3, r19
+        ld.32 r19, r18, 84
+        add  r4, r4, r19
+        addi r16, r16, 1
+        jmp  sh_lp
+sh_one: li   r0, 1
+sh_end: ret
+
+; allh: every open handle's sums: r8 handles, r9 tables, r10 rows, r11 events (the caller's registers).
+allh:   li   r8, 0
+        li   r9, 0
+        li   r10, 0
+        li   r11, 0
+        li   r12, 0
+ah_lp:  ldc  r16, 256
+        lt   r17, r12, r16
+        jz   r17, ah_end
+        mov  r1, r12
+        call sumh
+        jz   r0, ah_nx
+        addi r8, r8, 1
+        add  r9, r9, r2
+        add  r10, r10, r3
+        add  r11, r11, r4
+ah_nx:  addi r12, r12, 1
+        jmp  ah_lp
+ah_end: ret
+
+; kv: append the text r1 (r2 bytes) and then the decimal r3.
+kv:     save r8, r8
+        mov  r8, r3
+        call out_lit2
+        mov  r1, r8
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit2
+        ret
+
+; INFO (the line exactly "INFO"): "+OK version=... uptime_ms=<ms> handles= tables= rows= events=".
+v_info: li   r16, 4
+        ne   r17, r41, r16
+        jnz  r17, bad
+        call allh
+        call bigrep
+        ldd  r1, s_info
+        li   r2, 28
+        call out_lit2
+        li   r1, 1
+        host 4105                          ; CLOCK 1: milliseconds since the first call
+        mov  r1, r0
+        call dec
+        mov  r2, r0
+        mov  r1, r51
+        call out_lit2
+        jmp  st_four
+
+; STATS [hid [tid]]: "STATS" then the end or a space.
+v_stats: li  r16, 5
+        lt   r17, r41, r16
+        jnz  r17, bad
+        ld.8 r16, r40, 4
+        li   r17, 83                       ; 'S'
+        ne   r18, r16, r17
+        jnz  r18, bad
+        li   r16, 5
+        eq   r17, r41, r16
+        jnz  r17, st_all
+        ld.8 r16, r40, 5
+        li   r17, 32
+        ne   r18, r16, r17
+        jnz  r18, bad
+        li   r42, 6                        ; after "STATS", a space: skip it, then the handle
+        call pnum
+        jnz  r1, bad
+        mov  r13, r0
+        li   r16, 0
+        lt   r17, r13, r16
+        jnz  r17, bad
+        ldc  r16, 256
+        lt   r17, r13, r16
+        jz   r17, bad
+        mov  r1, r13
+        call sumh
+        jz   r0, bad
+        mov  r9, r2
+        mov  r10, r3
+        mov  r11, r4
+        call atp                           ; the end (or a NUL, as 0.9 sees it): this handle's sums
+        jnz  r0, st_tab
+        call bigrep
+        ldd  r1, s_hid
+        li   r2, 8
+        mov  r3, r13
+        call kv
+        jmp  st_three
+st_all: call allh
+        call bigrep
+        ldd  r1, s_okspace
+        li   r2, 4
+        call out_lit2
+        ldd  r1, s_handles
+        li   r2, 8
+        mov  r3, r8
+        call kv
+        jmp  st_three
+st_four: ldd r1, s_handles2
+        li   r2, 9
+        mov  r3, r8
+        call kv
+st_three: ldd r1, s_tables
+        li   r2, 8
+        mov  r3, r9
+        call kv
+        ldd  r1, s_rows
+        li   r2, 6
+        mov  r3, r10
+        call kv
+        ldd  r1, s_events
+        li   r2, 8
+        mov  r3, r11
+        call kv
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit2
+        jmp  finish
+st_tab: call sksp
+        call pnum
+        jnz  r1, bad
+        mov  r1, r13
+        mov  r2, r0
+        mov  r14, r0
+        li   r3, 0
+        call table
+        jz   r0, bad
+        call bigrep
+        ldd  r1, s_hid
+        li   r2, 8
+        mov  r3, r13
+        call kv
+        ldd  r1, s_tid
+        li   r2, 5
+        mov  r3, r14
+        call kv
+        ldd  r1, s_name
+        li   r2, 6
+        call out_lit2
+        ld.32 r2, r47, 12
+        mov  r1, r47
+        li   r3, 16
+        call out_at2
+        ldd  r1, s_cols
+        li   r2, 6
+        ld.32 r3, r47, 0
+        call kv
+        ldd  r1, s_rows
+        li   r2, 6
+        ld.32 r3, r47, 4
+        call kv
+        ldd  r1, s_events
+        li   r2, 8
+        ld.32 r3, r47, 84
+        call kv
+        li   r1, 2
+        host 4105                          ; CLOCK 2: the connections (0.9's g_conn_count)
+        mov  r3, r0
+        ldd  r1, s_subs
+        li   r2, 13
+        call kv
+        ldd  r1, s_crlf
+        li   r2, 2
+        call out_lit2
+        jmp  finish
+
+; out_at2: append r2 bytes of object r1 from offset r3 (either chunk).
+out_at2: save r8, r10
+        mov  r8, r1
+        mov  r9, r2
+        mov  r10, r3
+        li   r2, 0
+oa_lp:  lt   r16, r2, r9
+        jz   r16, oa_end
+        add  r16, r10, r2
+        ldx.8 r1, r8, r16
+        mov  r3, r2
+        call out_b
+        addi r2, r3, 1
+        jmp  oa_lp
+oa_end: ret
+
+.data s_info
+.ascii "+OK version=1.1.0 uptime_ms="
+.data s_handles
+.ascii "handles="
+.data s_handles2
+.ascii " handles="
+.data s_hid
+.ascii "+OK hid="
+.data s_tid
+.ascii " tid="
+.data s_name
+.ascii " name="
+.data s_cols
+.ascii " cols="
+.data s_tables
+.ascii " tables="
+.data s_rows
+.ascii " rows="
+.data s_events
+.ascii " events="
+.data s_subs
+.ascii " subs_global="

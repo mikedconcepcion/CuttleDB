@@ -1,0 +1,411 @@
+; ---- SQL: arithmetic and functions: the handlers of sqlev.tasm go on here ---------------------------------
+
+; numbers. A result that is no number (infinity less infinity) is NULL; -0 is 0.
+oc_add: call ev_two
+        jz   r0, oc_null
+        fadd r1, r2, r3
+        tail ev_fin
+oc_sub: call ev_two
+        jz   r0, oc_null
+        fsub r1, r2, r3
+        tail ev_fin
+oc_mul: call ev_two
+        jz   r0, oc_null
+        fmul r1, r2, r3
+ev_fin: feq  r16, r1, r1
+        jz   r16, oc_null
+        li   r16, 0
+        fadd r1, r1, r16
+        tail ev_num
+oc_neg: addi r56, r56, -32
+        ldx.64 r16, r55, r56
+        jz   r16, oc_null
+        addi r16, r56, 8
+        ldx.64 r2, r55, r16
+        li   r1, 0
+        fsub r1, r1, r2
+        tail ev_fin
+oc_div: call ev_two
+        jz   r0, oc_null
+        li   r16, 0
+        feq  r16, r3, r16
+        jnz  r16, oc_null                  ; by 0
+        fdiv r1, r2, r3
+        addi r16, r54, 4
+        ldx.32 r16, r53, r16
+        jnz  r16, ev_fin                   ; a real one
+        ldc  r17, 0x7FFFFFFFFFFFFFFF       ; and where one side is past 64 bits
+        ldc  r18, 0x43E0000000000000
+        and  r16, r2, r17
+        lt   r16, r16, r18
+        jz   r16, ev_fin
+        and  r16, r3, r17
+        lt   r16, r16, r18
+        jz   r16, ev_fin
+        call evint
+        div  r1, r4, r5
+        i2f  r1, r1
+        tail ev_num
+oc_mod: call ev_two
+        jz   r0, oc_null
+        call evint
+        jz   r5, oc_null
+        li   r1, 0
+        li   r16, -1                       ; the least number by -1 has no quotient
+        eq   r16, r5, r16
+        jnz  r16, omo_n
+        mod  r1, r4, r5
+omo_n:  i2f  r1, r1
+        tail ev_num
+evint:  mov  r1, r2                        ; r4, r5 the whole numbers of r2, r3
+        call evcut
+        mov  r4, r0
+        mov  r1, r3
+        call evcut
+        mov  r5, r0
+        ret
+; evcut: r0 the whole number of r1; past 64 bits, the last one on its side.
+evcut:  ldc  r16, 0x43E0000000000000
+        fle  r16, r16, r1
+        jnz  r16, evc_g
+        tail cast
+evc_g:  ldc  r0, 0x7FFFFFFFFFFFFFFF
+        ret
+oc_abs: addi r56, r56, -32
+        ldx.64 r16, r55, r56
+        jz   r16, oc_null
+        addi r16, r56, 8
+        ldx.64 r1, r55, r16
+        ldc  r16, 0x7FFFFFFFFFFFFFFF
+        and  r1, r1, r16
+        tail ev_num
+
+; ROUND(x), ROUND(x, places): halves away from 0
+oc_round: li r4, 0
+        addi r16, r54, 8
+        ldx.64 r5, r53, r16
+        li   r16, 1
+        eq   r16, r5, r16
+        jnz  r16, ord_1
+        addi r56, r56, -32
+        ldx.64 r5, r55, r56
+        addi r16, r56, 8
+        ldx.64 r1, r55, r16
+        jz   r5, ord_n
+        call cast
+        mov  r4, r0
+ord_1:  addi r56, r56, -32
+        ldx.64 r16, r55, r56
+        jz   r16, oc_null
+        addi r16, r56, 8
+        ldx.64 r2, r55, r16
+        ldc  r3, 0x3FF0000000000000        ; 10^places
+        ldc  r5, 0x4024000000000000
+        li   r16, 15
+        lt   r16, r16, r4
+        jnz  r16, ord_s
+ord_p:  li   r16, 1
+        lt   r16, r4, r16
+        jnz  r16, ord_d
+        fmul r3, r3, r5
+        addi r4, r4, -1
+        jmp  ord_p
+ord_d:  fmul r1, r2, r3
+        ldc  r16, -9223372036854775808
+        and  r16, r16, r1
+        ldc  r17, 0x3FE0000000000000       ; 0.5 with its sign
+        or   r17, r17, r16
+        fadd r1, r1, r17
+        ldc  r17, 0x7FFFFFFFFFFFFFFF
+        and  r16, r1, r17
+        ldc  r17, 0x4330000000000000       ; 2^52 and more: it has no such places
+        flt  r16, r16, r17
+        jz   r16, ord_s
+        f2i  r1, r1
+        i2f  r1, r1
+        fdiv r1, r1, r3
+        tail ev_fin
+ord_s:  mov  r1, r2
+        tail ev_fin
+ord_n:  addi r56, r56, -32
+        tail ev_nul
+
+; COALESCE(a values): the first that is not NULL
+oc_coal: addi r16, r54, 8
+        ldx.64 r5, r53, r16
+        li   r16, 32
+        mul  r16, r5, r16
+        mov  r4, r56
+        sub  r56, r56, r16
+        mov  r5, r56
+ocl_l:  ldx.64 r16, r55, r5
+        jnz  r16, ocl_y
+        addi r5, r5, 32
+        lt   r16, r5, r4
+        jnz  r16, ocl_l
+        tail ev_nul
+ocl_y:  addi r17, r5, 8
+        ldx.64 r1, r55, r17
+        addi r17, r5, 16
+        ldx.64 r2, r55, r17
+        addi r17, r5, 24
+        ldx.64 r3, r55, r17
+        tail ev_ref
+
+; evtop: the text on top taken off: r0 0 when it is NULL; r1 its object, r2 where, r3 its bytes.
+evtop:  addi r56, r56, -32
+        ldx.64 r0, r55, r56
+        addi r16, r56, 8
+        ldx.64 r1, r55, r16
+        addi r16, r56, 16
+        ldx.64 r2, r55, r16
+        addi r16, r56, 24
+        ldx.64 r3, r55, r16
+        ret
+
+; evnew: room for a text of r1 bytes: r0 the object, r1 where. Uses r16-r19.
+evnew:  ld.64 r17, r52, 2632
+        add  r18, r17, r1
+        ldc  r19, 65528
+        lt   r16, r19, r18
+        jnz  r16, evn_n
+        ld.64 r16, r52, 2624
+evn_g:  li   r19, 8
+        mul  r16, r16, r19
+        li   r19, 2560
+        add  r16, r16, r19
+        ldx.64 r0, r52, r16
+        jnz  r0, evn_h
+        ldc  r19, 65528
+        alloc.arena r0, r19
+        stx.64 r52, r0, r16
+evn_h:  st.64 r52, r18, 2632
+        mov  r1, r17
+        ret
+evn_n:  lt   r16, r19, r1
+        jnz  r16, evn_no
+        ld.64 r16, r52, 2624
+        addi r16, r16, 1
+        li   r17, 8
+        lt   r17, r16, r17
+        jz   r17, evn_no
+        st.64 r52, r16, 2624
+        li   r17, 0
+        mov  r18, r1
+        jmp  evn_g
+evn_no: ldd  r1, m_long
+        tail sqer0
+
+; a || b: r8 the right's place on the stack
+oc_cat: save r8, r9
+        addi r8, r56, -32
+        addi r56, r56, -64
+        ldx.64 r16, r55, r56
+        ldx.64 r17, r55, r8
+        mul  r16, r16, r17
+        jz   r16, oin_0
+        mov  r1, r56
+        call evstr
+        mov  r1, r8
+        call evstr
+        addi r16, r56, 24
+        ldx.64 r9, r55, r16
+        addi r16, r8, 24
+        ldx.64 r1, r55, r16
+        add  r1, r1, r9
+        call evnew
+        mov  r4, r0
+        mov  r5, r1
+        mov  r20, r4
+        mov  r21, r5
+        addi r16, r56, 8
+        ldx.64 r22, r55, r16
+        addi r16, r56, 16
+        ldx.64 r23, r55, r16
+        jz   r9, oca_2
+        copy r20, r22, r9
+oca_2:  mov  r20, r4
+        add  r21, r5, r9
+        addi r16, r8, 8
+        ldx.64 r22, r55, r16
+        addi r16, r8, 16
+        ldx.64 r23, r55, r16
+        addi r16, r8, 24
+        ldx.64 r3, r55, r16
+        jz   r3, oca_3
+        copy r20, r22, r3
+oca_3:  add  r3, r3, r9
+        mov  r1, r4
+        mov  r2, r5
+        tail ev_txt
+
+; evstr: the value at r1 of the stack made a text when it is a number (a whole one: its digits).
+evstr:  ldx.64 r16, r55, r1
+        li   r17, 1
+        ne   r16, r16, r17
+        jnz  r16, un_e
+        save r8, r9
+        mov  r8, r1
+        addi r16, r8, 8
+        ldx.64 r1, r55, r16
+        call evcut
+        mov  r1, r0
+        call dec
+        mov  r9, r0
+        mov  r1, r9
+        call evnew
+        mov  r20, r0
+        mov  r21, r1
+        mov  r22, r51
+        li   r23, 0
+        copy r20, r22, r9
+        li   r16, 2
+        stx.64 r55, r16, r8
+        addi r16, r8, 8
+        stx.64 r55, r0, r16
+        addi r16, r8, 16
+        stx.64 r55, r1, r16
+        addi r16, r8, 24
+        stx.64 r55, r9, r16
+        ret
+
+; LENGTH: characters
+oc_len: call evtop
+        jz   r0, oc_null
+        mov  r4, r3
+        call uchars
+        i2f  r1, r0
+        tail ev_num
+; uchars: r0 the characters in the r4 bytes of object r1 from r2. Uses r3, r16-r19.
+uchars: li   r0, 0
+        add  r3, r2, r4
+        mov  r19, r2
+uc_l:   lt   r16, r19, r3
+        jz   r16, un_e
+        ldx.8 r16, r1, r19
+        li   r17, 192
+        and  r16, r16, r17
+        li   r18, 128
+        ne   r16, r16, r18
+        add  r0, r0, r16
+        addi r19, r19, 1
+        jmp  uc_l
+
+; LOWER, UPPER: a to z alone, as SQLite. r4 the first letter to change
+oc_low: li   r4, 65
+        jmp  olw
+oc_up:  li   r4, 97
+olw:    call evtop
+        jz   r0, oc_null
+        mov  r25, r1
+        mov  r6, r2
+        mov  r1, r3
+        call evnew
+        mov  r2, r1
+        mov  r1, r0
+        li   r17, 0
+olw_l:  lt   r16, r17, r3
+        jz   r16, olw_e
+        add  r18, r6, r17
+        ldx.8 r19, r25, r18
+        and  r19, r19, r38
+        sub  r18, r19, r4
+        li   r16, 26
+        ltu  r16, r18, r16
+        li   r18, 5
+        shl  r16, r16, r18
+        xor  r19, r19, r16
+        add  r18, r2, r17
+        stx.8 r1, r19, r18
+        addi r17, r17, 1
+        jmp  olw_l
+olw_e:  tail ev_txt
+
+; SUBSTR(x, from[, characters]): SQLite's rules (from 1; below 0 counts from the end; characters below 0: before it)
+oc_sub3: save r8, r12
+        ldc  r9, 0x7FFFFFFF                ; characters
+        li   r10, 0                        ; 1: before
+        li   r11, 0                        ; 1: something was NULL
+        addi r16, r54, 8
+        ldx.64 r16, r53, r16
+        li   r17, 3
+        ne   r16, r16, r17
+        jnz  r16, osb_1
+        call osb_i
+        mov  r9, r0
+        li   r16, 0
+        lt   r10, r9, r16
+        jz   r10, osb_1
+        neg  r9, r9
+osb_1:  call osb_i
+        mov  r8, r0                        ; from
+        call evtop
+        jz   r0, oin_0
+        jnz  r11, oin_0
+        mov  r12, r3
+        mov  r5, r2
+        mov  r4, r3
+        call uchars                        ; r0 the characters there are
+        li   r16, 0
+        lt   r17, r8, r16
+        jnz  r17, osb_b
+        jz   r8, osb_0
+        addi r8, r8, -1
+        jmp  osb_g
+osb_0:  lt   r17, r16, r9
+        sub  r9, r9, r17
+        jmp  osb_g
+osb_b:  add  r8, r8, r0
+        lt   r17, r8, r16
+        jz   r17, osb_g
+        add  r9, r9, r8
+        lt   r17, r9, r16
+        jz   r17, osb_b1
+        li   r9, 0
+osb_b1: li   r8, 0
+osb_g:  jz   r10, osb_w
+        sub  r8, r8, r9
+        lt   r17, r8, r16
+        jz   r17, osb_w
+        add  r9, r9, r8
+        li   r8, 0
+osb_w:  add  r3, r5, r12                   ; the end of the text
+        mov  r2, r5
+osb_s:  jz   r8, osb_t                     ; to the first character
+        lt   r16, r2, r3
+        jz   r16, osb_t
+        call unext
+        addi r8, r8, -1
+        jmp  osb_s
+osb_t:  mov  r5, r2
+osb_u:  li   r16, 1
+        lt   r16, r9, r16
+        jnz  r16, osb_q
+        lt   r16, r2, r3
+        jz   r16, osb_q
+        call unext
+        addi r9, r9, -1
+        jmp  osb_u
+osb_q:  sub  r3, r2, r5
+        mov  r2, r5
+        tail ev_txt
+; osb_i: the number on top taken off, whole: r0 (r11 1 when it is NULL), kept within 2^31.
+osb_i:  addi r56, r56, -32
+        ldx.64 r16, r55, r56
+        jnz  r16, osi_1
+        li   r11, 1
+osi_1:  addi r16, r56, 8
+        ldx.64 r1, r55, r16
+        call evcut
+        ldc  r16, 0x7FFFFFFF
+        lt   r17, r16, r0
+        jz   r17, osi_2
+        mov  r0, r16
+osi_2:  neg  r16, r16
+        lt   r17, r0, r16
+        jz   r17, un_e
+        mov  r0, r16
+        ret
+
+.data m_long
+.ascii "a text is too long"

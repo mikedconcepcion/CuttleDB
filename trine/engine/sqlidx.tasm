@@ -1,0 +1,528 @@
+; ---- SQL: CREATE INDEX, DROP INDEX, and the tables the older commands may not write to --------------------
+; CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table [USING HNSW | BM25] (columns). A plain or a UNIQUE one is a
+; composite of 1 to 32 columns (ixtab.tasm), its name in its root's slab (+65,008 u32 length, +65,016 the bytes); HNSW
+; is over a VECTOR and BM25 over a TEXT, one a column, the name in the table's slab (+29,184 + 64 c, its length in byte
+; 63).
+; r8 the handle, r9 the table's number, r10 the columns, r11 0 plain, 1 HNSW, 2 BM25, r12 1 IF NOT EXISTS, r13 the
+; table's name, r14 the index's, r15 1 UNIQUE.
+
+sq_cix: ldc  r1, 0x455551494E55            ; "UNIQUE"
+        call acw
+        mov  r15, r0
+        ldc  r1, 0x5845444E49              ; "INDEX"
+        call needw
+        li   r12, 0
+        ldc  r1, 0x4649                    ; "IF"
+        call acw
+        jz   r0, sqcx_n
+        ldc  r1, 0x544F4E                  ; "NOT"
+        call needw
+        ldc  r1, 0x535453495845            ; "EXISTS"
+        call needw
+        li   r12, 1
+sqcx_n: call newname
+        mov  r14, r0
+        ldc  r1, 0x4E4F                    ; "ON"
+        call needw
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r13, r2, r1
+        li   r11, 0
+        ldc  r1, 0x474E495355              ; "USING"
+        call acw
+        jz   r0, sqcx_o
+        ldc  r1, 0x57534E48                ; "HNSW"
+        call acw
+        mov  r11, r0
+        jnz  r11, sqcx_o
+        ldc  r1, 0x35324D42                ; "BM25"
+        call needw
+        li   r11, 2
+sqcx_o: li   r1, 40
+        call needs
+        li   r10, 0
+sqcx_c: li   r16, 32
+        lt   r16, r10, r16
+        jz   r16, sqo_mn
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r2, r2, r1
+        li   r16, 3
+        shl  r16, r10, r16
+        ldc  r17, 9472
+        add  r16, r16, r17
+        stx.64 r52, r2, r16
+        addi r10, r10, 1
+        ldc  r1, 0x435F524F544345D6        ; "VECTOR_COSINE_OPS"
+        call acw
+        ldc  r1, 0x435341                  ; "ASC"
+        call acw
+        ldc  r1, 0x43534544                ; "DESC"
+        call acw
+        li   r1, 44
+        call acs
+        jnz  r0, sqcx_c
+        li   r1, 41
+        call needs
+        call sqend
+        li   r1, 1
+        call sqwtab
+        mov  r9, r0
+        mov  r1, r14
+        call sqixnm
+        jz   r0, sqcx_1
+        jnz  r12, sqdone0
+        ldd  r1, m_ixis
+        tail sqer0
+sqcx_1: call sqixco
+        li   r1, 1
+        call txck
+        jz   r0, sqfinx
+        jnz  r11, sqcx_s
+        call cxn
+        li   r16, 8
+        lt   r16, r0, r16
+        jz   r16, sqk_mn
+        jz   r15, sqcx_g
+        ld.64 r1, r52, 520                 ; (every key is short enough, before anything is made)
+        li   r2, 1
+        call sqdupck
+sqcx_g: ld.64 r1, r52, 520
+        li   r2, 24
+        mov  r3, r10
+        call cbuild
+        jz   r0, sqfinx
+        mov  r12, r0
+        mov  r1, r0
+        call slab
+        mov  r13, r0
+        jz   r15, sqcx_p
+        mov  r1, r0
+        li   r2, 0
+        call sqdupck
+        jnz  r0, sqcx_d
+        ldc  r16, 65000
+        stx.32 r13, r15, r16
+        ldc  r16, 28872
+        stx.32 r47, r15, r16
+sqcx_p: li   r16, 32
+        shr  r2, r14, r16
+        ldc  r16, 65008
+        stx.32 r13, r2, r16
+        mov  r20, r13
+        ldc  r21, 65016
+        call sqixcp
+        mov  r1, r12
+        call cxput
+        li   r7, -1
+        mov  r5, r12
+sqcx_u: jz   r48, sqcx_l
+        mov  r11, r5
+        mov  r12, r7
+        call txhid
+        li   r1, 3
+        li   r2, 6                         ; UNDO_INDEX
+        mov  r3, r8
+        mov  r4, r9
+        mov  r5, r11
+        li   r6, 0
+        mov  r7, r12
+        host 4115
+sqcx_l: host 4108                          ; LOGLINE
+        tail sqdone0
+sqcx_d: mov  r1, r12
+        call ixfree
+        ldc  r16, 9472
+        ldx.64 r2, r52, r16
+        ldd  r1, m_dup
+        tail sqeco
+sqcx_s: ldc  r16, 9472                     ; one column, of the kind's type, without one of these
+        ldx.64 r13, r52, r16
+        jnz  r15, sqcx_k
+        li   r16, 1
+        ne   r16, r10, r16
+        jnz  r16, sqcx_k
+        addi r16, r13, 68
+        ldx.32 r16, r47, r16
+        li   r17, 4
+        sub  r17, r17, r11                 ; HNSW 3, BM25 2
+        ne   r16, r16, r17
+        jnz  r16, sqcx_k
+        li   r17, 2
+        shl  r16, r11, r17
+        addi r16, r16, 368                 ; +372, +376
+        add  r12, r13, r16
+        ldx.32 r18, r47, r12
+        ld.64 r16, r52, 520
+        ld.8 r10, r16, 24                  ; the column's number
+        li   r16, 6
+        shl  r16, r10, r16
+        ldc  r17, 29247
+        add  r16, r16, r17
+        ldx.8 r16, r47, r16
+        jnz  r16, sqcx_t
+        mov  r0, r18                       ; one without a name (a MATCH's own, or INDEX's): it gets this one
+        jnz  r18, sqcx_w
+        mov  r1, r10
+        li   r16, 2
+        eq   r16, r11, r16
+        jnz  r16, sqcx_b
+        li   r2, 16
+        li   r3, 200
+        call hbuild
+        jmp  sqcx_w
+sqcx_b: ldc  r2, 0x3FC00000                ; k1 1.5, b 0.75
+        ldc  r3, 0x3F400000
+        call bbuild
+sqcx_w: jz   r0, sqcx_f
+        stx.32 r47, r0, r12
+        mov  r20, r47
+        li   r16, 6
+        shl  r21, r10, r16
+        ldc  r16, 29184
+        add  r21, r21, r16
+        call sqixcp
+        li   r16, 32
+        shr  r2, r14, r16
+        addi r21, r21, 63
+        stx.8 r47, r2, r21
+        mov  r7, r10
+        mov  r5, r11
+        jmp  sqcx_u
+sqcx_k: ldd  r1, m_ixkind
+        tail sqer0
+sqcx_t: ldd  r1, m_ixone
+        tail sqer0
+sqcx_f: ldd  r1, m_ixroom
+        tail sqer0
+
+; sqixcp: the name r14's bytes to object r20 from r21. Uses r16, r22-r24.
+sqixcp: mov  r22, r40
+        ldc  r16, 0xFFFFFFFF
+        and  r23, r14, r16
+        li   r16, 32
+        shr  r24, r14, r16
+        copy r20, r22, r24
+        ret
+
+; sqixco: the r10 columns named from S+9,472: their bases there instead; S+520 an object that names them as an index's
+; root does (+20 how many, +24 their numbers); each once, none a VECTOR in a plain index.
+sqixco: save r12, r15
+        li   r1, 64
+        call sqmem
+        st.64 r52, r0, 520
+        mov  r15, r0
+        st.32 r15, r10, 20
+        li   r12, 0
+sqix_l: li   r16, 3
+        shl  r13, r12, r16
+        ldc  r16, 9472
+        add  r13, r13, r16
+        mov  r1, r47
+        ldx.64 r2, r52, r13
+        call colnm
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqj_no
+        stx.64 r52, r0, r13
+        addi r16, r0, 68
+        ldx.32 r16, r47, r16
+        li   r17, 3
+        eq   r16, r16, r17
+        jz   r16, sqix_a
+        jz   r11, sqix_v
+sqix_a: addi r16, r0, -128
+        li   r17, 384
+        div  r14, r16, r17
+        li   r17, 24
+        addi r18, r12, 24
+sqix_t: lt   r16, r17, r18
+        jz   r16, sqix_p
+        ldx.8 r16, r15, r17
+        addi r17, r17, 1
+        ne   r16, r16, r14
+        jnz  r16, sqix_t
+        tail sqp_no
+sqix_p: stx.8 r15, r14, r18
+        addi r12, r12, 1
+        lt   r16, r12, r10
+        jnz  r16, sqix_l
+        ret
+sqix_v: ldd  r1, m_vecix
+        tail sqer0
+
+; sqixnm: the index named r1 in the handle: r0 1, r47 its table, r1 0 a composite (r2 its place in the list), 1 HNSW or
+; 2 BM25 (r2 the column); r0 0 when there is none, r47 as it was.
+sqixnm: save r8, r13
+        mov  r8, r1
+        mov  r13, r47
+        li   r9, 0
+sqnm_t: ld.32 r16, r46, 8
+        lt   r16, r9, r16
+        jz   r16, sqnm_n
+        li   r16, 2
+        shl  r16, r9, r16
+        addi r16, r16, 64
+        addi r9, r9, 1
+        ldx.32 r1, r46, r16
+        jz   r1, sqnm_t
+        call slab
+        mov  r47, r0
+        li   r10, 0
+sqnm_c: call cxn
+        lt   r16, r10, r0
+        jz   r16, sqnm_x
+        mov  r1, r10
+        call cxat
+        mov  r1, r0
+        call slab
+        mov  r2, r0
+        ldc  r16, 65008
+        ldx.32 r4, r2, r16
+        addi r10, r10, 1
+        jz   r4, sqnm_c
+        mov  r1, r8
+        ldc  r3, 65016
+        call nmeq
+        jz   r0, sqnm_c
+        li   r1, 0
+        addi r2, r10, -1
+        ret
+sqnm_x: li   r10, 0
+sqnm_k: ld.32 r16, r47, 0
+        lt   r16, r10, r16
+        jz   r16, sqnm_t
+        li   r16, 6
+        shl  r3, r10, r16
+        ldc  r16, 29184
+        add  r3, r3, r16
+        addi r16, r3, 63
+        ldx.8 r4, r47, r16
+        addi r10, r10, 1
+        jz   r4, sqnm_k
+        mov  r1, r8
+        mov  r2, r47
+        call nmeq
+        jz   r0, sqnm_k
+        addi r2, r10, -1
+        mov  r1, r2
+        call colbase
+        addi r16, r0, 68
+        ldx.32 r16, r47, r16
+        li   r1, 4
+        sub  r1, r1, r16
+        li   r0, 1
+        ret
+sqnm_n: mov  r47, r13
+        li   r0, 0
+        ret
+
+; sqdupck: r0 1 when two rows of r47 have the same key, without a NULL in it, in the index of root r1; with r2 1 the
+; keys are only made (one too long ends the statement). Each row is looked at as UPDATE looks at the one row it changes
+; (sqlupd.tasm: S+424, S+504, S+512).
+sqdupck: save r10, r15
+        mov  r12, r1
+        mov  r13, r2
+        li   r1, 8
+        call rsnew
+        st.64 r52, r0, 424
+        mov  r1, r0
+        call rsadd
+        li   r16, 1
+        st.64 r52, r16, 240
+        st.64 r52, r16, 512
+        li   r16, @squget
+        st.64 r52, r16, 504
+        li   r16, 0
+        ldc  r17, 9728
+        li   r18, -1
+sqdk_i: stx.64 r52, r18, r17
+        addi r17, r17, 8
+        addi r16, r16, 1
+        li   r19, 32
+        lt   r19, r16, r19
+        jnz  r19, sqdk_i
+        li   r15, 0
+        li   r11, 0
+sqdk_l: ld.32 r16, r47, 4
+        lt   r16, r15, r16
+        jz   r16, sqdk_n
+        ld.64 r1, r52, 424
+        li   r2, 0
+        call rsat
+        stx.64 r0, r15, r1
+        addi r15, r15, 1
+        call sqikey
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqdk_l
+        jnz  r13, sqdk_l
+        mov  r14, r0
+        call kbuf
+        mov  r1, r0
+        li   r2, 1024
+        mov  r3, r14
+        call ixhash
+        mov  r5, r0
+        call kbuf
+        mov  r2, r0
+        mov  r1, r12
+        li   r3, 1024
+        mov  r4, r14
+        call ixget
+        jz   r0, sqdk_l
+        call squsame
+        jz   r0, sqdk_l
+        ret
+sqdk_n: li   r0, 0
+        ret
+
+; ---- DROP INDEX [IF EXISTS] name -----------------------------------------------------------------------------------
+sq_dix: call ifex
+        mov  r12, r0
+        call name
+        li   r16, 32
+        shl  r2, r2, r16
+        or   r14, r2, r1
+        call sqend
+        call sqalone
+        mov  r1, r14
+        call sqixnm
+        jz   r0, sqdx_n
+        mov  r10, r2
+        jnz  r1, sqdx_s
+        mov  r1, r10
+        call cxdel
+        mov  r1, r0
+        call ixfree
+        jmp  sqdr_l
+sqdx_s: mov  r11, r1
+        mov  r1, r10
+        call colbase
+        li   r16, 2
+        shl  r16, r11, r16
+        addi r16, r16, 368
+        add  r12, r0, r16
+        mov  r1, r10
+        call sqixun
+        ldx.32 r1, r47, r12
+        jz   r1, sqdr_l
+        li   r16, 0
+        stx.32 r47, r16, r12
+        li   r16, 2
+        eq   r16, r11, r16
+        jnz  r16, sqdx_b
+        call hdestroy
+        jmp  sqdr_l
+sqdx_b: call bdestroy
+sqdr_l: host 4108                          ; LOGLINE
+        tail sqdone0
+sqdx_n: jnz  r12, sqdone0
+        ldc  r16, 0xFFFFFFFF
+        and  r2, r14, r16
+        li   r16, 32
+        shr  r3, r14, r16
+        ldd  r1, m_noix
+        tail sqern
+
+; sqixun: the name of column r1's HNSW or BM25 index forgotten. Uses r16-r18.
+sqixun: li   r16, 6
+        shl  r16, r1, r16
+        ldc  r17, 29247
+        add  r16, r16, r17
+        li   r17, 0
+        stx.8 r47, r17, r16
+        ret
+
+; ---- the older writing commands ------------------------------------------------------------------------------------
+; sqtabw: table (store.tasm), as INSERT, INSERTS, UPDATE, UPDATES, UPDR and UPDRS call it: a table with a rule is
+; changed by SQL alone, since they do not look at rules. +28,872 0: it never had one.
+sqtabw: call table
+        jz   r0, sqtb_q
+        ldc  r16, 28872
+        ldx.32 r16, r47, r16
+        jnz  r16, sqtb_r
+sqtb_q: ret
+sqtb_r: call sqruled
+        mov  r16, r0
+        li   r0, 1
+        jz   r16, sqtb_q
+        li   r45, 0
+        ldd  r1, m_ruled
+        rlen r2, r1
+        call out_lit
+        tail se_crlf
+
+; sqruled: r0 1 when r47 has a rule now: a column's flag, an index's, or no name (a dropped table's place). (A ROLLBACK
+; takes a rule back and leaves +28,872.) Uses r1, r2, r16-r20.
+sqruled: ld.32 r16, r47, 12
+        jz   r16, sqru_y
+        ld.32 r2, r47, 0
+        ldc  r16, 28840
+        li   r18, 5
+sqru_c: jz   r2, sqru_x
+        ldx.8 r17, r47, r16
+        and  r17, r17, r18
+        jnz  r17, sqru_y
+        addi r16, r16, 1
+        addi r2, r2, -1
+        jmp  sqru_c
+sqru_x: call cxn
+        mov  r2, r0
+sqru_i: jz   r2, sqru_n
+        addi r2, r2, -1
+        mov  r1, r2
+        call cxat
+        mov  r1, r0
+        call slab
+        ldc  r16, 65000
+        ldx.32 r16, r0, r16
+        jz   r16, sqru_i
+sqru_y: li   r0, 1
+        ret
+sqru_n: li   r0, 0
+        ret
+
+; sqcxc: cxcols (ixverb.tasm), as INDEX calls it: a composite over the same columns that holds a rule stays, and INDEX
+; has nothing to do.
+sqcxc:  call cxcols
+        jz   r0, sqtb_q
+        ldc  r16, 28872
+        ldx.32 r16, r47, r16
+        jz   r16, sqtb_q
+        mov  r1, r14
+        li   r2, 128
+        mov  r3, r15
+        call cxmatch
+        li   r16, 0
+        lt   r16, r0, r16
+        jnz  r16, sqcc_g
+        mov  r1, r0
+        call cxat
+        mov  r1, r0
+        call slab
+        ldc  r16, 65000
+        ldx.32 r16, r0, r16
+        jz   r16, sqcc_g
+        ld.32 r1, r47, 4
+        call ok_int
+        tail finish
+sqcc_g: li   r0, 1
+        ret
+
+.data m_ixis
+.ascii "an index of this name is there already"
+.data m_ixkind
+.ascii "USING HNSW takes one VECTOR column, USING BM25 one TEXT column, neither UNIQUE"
+.data m_ixone
+.ascii "the column has such an index already"
+.data m_ixroom
+.ascii "no room to build the index"
+.data m_vecix
+.ascii "a VECTOR column takes USING HNSW"
+.data m_noix
+.ascii "no such index"
+.data m_ruled
+.ascii "-ERR sql: this table has rules (PRIMARY KEY, UNIQUE, NOT NULL): write to it with SQL"

@@ -1,14 +1,14 @@
 """TLS round-trip — server with --tls-cert/--tls-key, client transport="tls".
 
 Generates a self-signed RSA cert + key in a tempdir using `openssl`,
-starts a fresh cuttledb-server process (must be built with CUTTLEDB_WITH_TLS=1),
+starts a fresh cuttledb-server process (must be built with CDB_WITH_TLS=1),
 connects with the Python SDK in TLS mode, and round-trips real wire
 commands. Also verifies the security-relevant cases:
 - A plain-TCP client cannot speak to a TLS-only listener.
 - A TLS client succeeds.
 
 Skipped unless:
-- The cuttledb-server binary exists AND was built with CUTTLEDB_WITH_TLS=1, AND
+- The cuttledb-server binary exists AND was built with CDB_WITH_TLS=1, AND
 - `openssl` is on PATH (for self-signed cert generation).
 """
 from __future__ import annotations
@@ -53,7 +53,7 @@ def _binary_has_tls() -> bool:
 
 pytestmark = pytest.mark.skipif(
     not _binary_has_tls() or shutil.which("openssl") is None,
-    reason=("requires CUTTLEDB_BIN built with CUTTLEDB_WITH_TLS=1 + openssl on PATH "
+    reason=("requires CUTTLEDB_BIN built with CDB_WITH_TLS=1 + openssl on PATH "
             f"(BINARY={BINARY})"),
 )
 

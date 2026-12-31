@@ -1,0 +1,293 @@
+; ---- JOIN's equi path on number keys the table does not take: the map's two loops, no call a key -------
+; join.tasm's map as it is (open addressing over u32 slots, r55, mask r56; a right row's key, r57; its next row
+; with the same key, r58), built and probed here for two number columns: a key is read from its column's chunk,
+; made canonical (ncanon's rule) and hashed (nmix's) in line, and a slot and a kept key are found in their chunked
+; arrays in line (a32's and a64's arithmetic). The slots, keys and lists are join.tasm's, made in its order (the
+; right rows last to first, each at the head of its key's list), so the replies are its replies.
+; The loops hold their references in r28 (the column's chunk), r16 (the slots) and r21 (the keys), which Trine's
+; plan caches. No instruction before this file changes but the target of one jump (join.tasm's, where the map
+; is ready and both columns are numbers), and the two ways out into older code are tails, never jumps (to
+; Trine's planner a jump back is a loop around everything between; at the top level a tail is a jump).
+; jn_go: r11 the right column's base in the lent right table r47, r52 left rows, r53 right rows, r54 the marks,
+; r55-r58 the map, all as join.tasm has them at zb_rows. Ends at zu_go when every left row is done, at wq_stop
+; when the reply can take no more. Uses r0-r7, r8-r10, r14, r16-r31, r59.
+; A pair goes straight into the reply's chunk, as jpairs.tasm's loop writes one, when it is not the
+; reply's first, both row numbers are under 10^7 and its place is at most 32,746 in the first chunk, 32,682 in
+; the second (whole inside the chunk, and jemit's flush could not come due after it); any other by jemit.
+jn_go:  addi r17, r11, 100
+        ldx.32 r24, r47, r17               ; cells a chunk
+        addi r17, r11, 96
+        ldx.32 r25, r47, r17               ; bytes a cell
+        addi r17, r11, 84
+        ldx.32 r18, r47, r17
+        li   r17, 16
+        shl  r18, r18, r17
+        add  r26, r18, r50                 ; the column's directory
+        mov  r16, r55
+        mov  r21, r57
+        mov  r8, r53                       ; the right rows not yet in: rows 0 to r8 - 1
+jn_bc:  jz   r8, jn_pg
+        addi r17, r8, -1
+        div  r18, r17, r24                 ; the chunk of the last of them
+        mul  r27, r18, r24                 ; its first row
+        add  r18, r18, r18
+        ldx.16 r19, r26, r18
+        li   r17, 16
+        shl  r19, r19, r17
+        add  r28, r19, r50
+        sub  r29, r8, r27
+        mul  r29, r29, r25                 ; the byte past the last row's cell
+jn_bl:  addi r8, r8, -1
+        sub  r29, r29, r25
+        ldx.64 r59, r28, r29
+        ldc  r17, 0x7FFFFFFFFFFFFFFF
+        and  r18, r59, r17
+        jz   r18, jn_bz
+        ldc  r17, 0x7FF0000000000000
+        lt   r19, r17, r18
+        jnz  r19, jn_bq
+jn_bm:  li   r17, 32
+        shr  r9, r59, r17
+        xor  r9, r9, r59
+        ldc  r17, 0x9E3779B97F4A7C15
+        mul  r9, r9, r17
+        li   r17, 33
+        shr  r9, r9, r17
+        and  r9, r9, r56
+jn_bp:  li   r17, 13
+        shr  r18, r9, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r0, r16, r18                ; the slot: its chunk r0, its place r22
+        ldc  r17, 8191
+        and  r22, r9, r17
+        li   r17, 2
+        shl  r22, r22, r17
+        ldx.32 r10, r0, r22
+        jz   r10, jn_bk
+        addi r2, r10, -1                   ; the key kept for the right row there
+        li   r17, 12
+        shr  r18, r2, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r4, r21, r18
+        ldc  r17, 4095
+        and  r5, r2, r17
+        li   r17, 3
+        shl  r5, r5, r17
+        ldx.64 r3, r4, r5
+        eq   r17, r3, r59
+        jnz  r17, jn_bd
+        addi r9, r9, 1
+        and  r9, r9, r56
+        jmp  jn_bp
+jn_bd:  li   r17, 13                       ; a key seen: this row heads its list, the old head next
+        shr  r18, r8, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r4, r58, r18
+        ldc  r17, 8191
+        and  r5, r8, r17
+        li   r17, 2
+        shl  r5, r5, r17
+        stx.32 r4, r10, r5
+jn_bk:  addi r17, r8, 1                    ; the slot: this row + 1
+        stx.32 r0, r17, r22
+        li   r17, 12                       ; the row's key kept
+        shr  r18, r8, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r4, r21, r18
+        ldc  r17, 4095
+        and  r5, r8, r17
+        li   r17, 3
+        shl  r5, r5, r17
+        stx.64 r4, r59, r5
+        lt   r17, r27, r8
+        jnz  r17, jn_bl
+        jmp  jn_bc
+jn_bz:  li   r59, 0                        ; -0 is 0
+        jmp  jn_bm
+jn_bq:  ldc  r59, 0x7FF8000000000000       ; every NaN is one key
+        jmp  jn_bm
+
+jn_pg:  call zleft                         ; the left rows probe, in order
+        addi r17, r11, 100
+        ldx.32 r24, r47, r17
+        addi r17, r11, 96
+        ldx.32 r25, r47, r17
+        addi r17, r11, 84
+        ldx.32 r18, r47, r17
+        li   r17, 16
+        shl  r18, r18, r17
+        add  r26, r18, r50
+        li   r8, 0
+jn_pc:  lt   r17, r8, r52                  ; r8 a chunk's first row
+        jz   r17, jn_ok
+        div  r18, r8, r24
+        add  r18, r18, r18
+        ldx.16 r19, r26, r18
+        li   r17, 16
+        shl  r19, r19, r17
+        add  r28, r19, r50
+        add  r27, r8, r24                  ; the row past the chunk's, or past the table's
+        lt   r17, r52, r27
+        jz   r17, jn_pe
+        mov  r27, r52
+jn_pe:  li   r29, 0
+        ldc  r30, 0xCCCCCCCD
+        ldc  r31, 10000000
+        mov  r16, r55
+        mov  r21, r57
+jn_pl:  ldx.64 r59, r28, r29
+        ldc  r17, 0x7FFFFFFFFFFFFFFF
+        and  r18, r59, r17
+        jz   r18, jn_pz
+        ldc  r17, 0x7FF0000000000000
+        lt   r19, r17, r18
+        jnz  r19, jn_pq
+jn_pm:  li   r17, 32
+        shr  r9, r59, r17
+        xor  r9, r9, r59
+        ldc  r17, 0x9E3779B97F4A7C15
+        mul  r9, r9, r17
+        li   r17, 33
+        shr  r9, r9, r17
+        and  r9, r9, r56
+jn_pp:  li   r17, 13
+        shr  r18, r9, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r0, r16, r18
+        ldc  r17, 8191
+        and  r22, r9, r17
+        li   r17, 2
+        shl  r22, r22, r17
+        ldx.32 r10, r0, r22
+        jz   r10, jn_pn
+        addi r2, r10, -1
+        li   r17, 12
+        shr  r18, r2, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r4, r21, r18
+        ldc  r17, 4095
+        and  r5, r2, r17
+        li   r17, 3
+        shl  r5, r5, r17
+        ldx.64 r3, r4, r5
+        eq   r17, r3, r59
+        jnz  r17, jn_ph
+        addi r9, r9, 1
+        and  r9, r9, r56
+        jmp  jn_pp
+jn_ph:  addi r10, r10, -1                  ; the key's first right row, then its list
+jn_ml:
+        jnz  r61, jn_je                    ; the reply's first pair has no ';': jemit's
+        lt   r18, r8, r31                  ; a number of eight digits: jemit's
+        jz   r18, jn_je
+        lt   r18, r10, r31
+        jz   r18, jn_je
+        ldc  r17, 32768
+        mov  r6, r43                       ; the chunk send_n is in, the place in it, the last place a pair may start
+        mov  r22, r45
+        li   r7, 0
+        ldc  r23, 32746
+        lt   r18, r45, r17
+        jnz  r18, jn_w1
+        mov  r6, r44
+        sub  r22, r45, r17
+        mov  r7, r17
+        ldc  r23, 32682
+jn_w1:  lt   r17, r23, r22                 ; no room in this chunk, or the flush near: jemit's
+        jnz  r17, jn_je
+        li   r17, 59                       ; ';'
+        stx.8 r6, r17, r22
+        addi r22, r22, 1
+        mov  r18, r8
+        li   r19, 0
+        li   r20, 0
+        li   r2, 35
+        li   r5, 10
+        li   r0, 8
+jn_d1:  mul  r4, r18, r30                  ; x 0xCCCCCCCD, then 35 bits down: the quotient by ten
+        shr  r4, r4, r2
+        mul  r3, r4, r5
+        sub  r3, r18, r3
+        shl  r19, r19, r0
+        addi r3, r3, 48
+        or   r19, r19, r3
+        addi r20, r20, 1
+        mov  r18, r4
+        jnz  r18, jn_d1
+        stx.64 r6, r19, r22                ; the digits, the first the most significant; what follows writes over
+        add  r22, r22, r20                 ; the bytes past them
+        li   r17, 44                       ; ','
+        stx.8 r6, r17, r22
+        addi r22, r22, 1
+        li   r17, 0
+        lt   r18, r10, r17
+        jz   r18, jn_w2
+        ldc  r17, 0x312D                   ; "-1": a left row with no right row
+        stx.16 r6, r17, r22
+        addi r22, r22, 2
+        add  r45, r7, r22
+        jmp  jn_px
+jn_w2:  mov  r18, r10
+        li   r19, 0
+        li   r20, 0
+jn_d2:  mul  r4, r18, r30
+        shr  r4, r4, r2
+        mul  r3, r4, r5
+        sub  r3, r18, r3
+        shl  r19, r19, r0
+        addi r3, r3, 48
+        or   r19, r19, r3
+        addi r20, r20, 1
+        mov  r18, r4
+        jnz  r18, jn_d2
+        stx.64 r6, r19, r22
+        add  r22, r22, r20
+        add  r45, r7, r22
+        jmp  jn_mk
+jn_je:  mov  r1, r8
+        mov  r2, r10
+        call jemit
+        jz   r0, jn_st
+        li   r17, 0
+        lt   r18, r10, r17
+        jnz  r18, jn_pr
+jn_mk:
+        jz   r54, jn_m2
+        mov  r1, r10
+        call zmark
+jn_m2:  li   r17, 13
+        shr  r18, r10, r17
+        li   r17, 3
+        shl  r18, r18, r17
+        ldx.64 r4, r58, r18
+        ldc  r17, 8191
+        and  r5, r10, r17
+        li   r17, 2
+        shl  r5, r5, r17
+        ldx.32 r10, r4, r5
+        jz   r10, jn_pr
+        addi r10, r10, -1
+        jmp  jn_ml
+jn_pn:
+        jz   r14, jn_px
+        li   r10, -1
+        jmp  jn_ml
+jn_pr:  mov  r16, r55                      ; jemit and zmark use r16 to r23
+        mov  r21, r57
+jn_px:  addi r8, r8, 1
+        add  r29, r29, r25
+        lt   r17, r8, r27
+        jnz  r17, jn_pl
+        jmp  jn_pc
+jn_pz:  li   r59, 0
+        jmp  jn_pm
+jn_pq:  ldc  r59, 0x7FF8000000000000
+        jmp  jn_pm
+jn_ok:  tail zu_go
+jn_st:  tail wq_stop

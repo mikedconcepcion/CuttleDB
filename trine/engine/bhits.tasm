@@ -1,0 +1,235 @@
+; ---- BM25's hits (bsrch's, after scoring): the scan of the scores, and the heap of the k best ----
+
+; bhits: the rows below r15 whose binary32 score (the chunked array r9, 8,192 a chunk) is above 0.0f and not a NaN,
+; by slot: r11 how many; with r6 1, also each as KNN's entry (the key, the score's bits with the sign set, << 32 |
+; the row) into the chunked array r57 (4,096 a chunk) from 0. Blocks of 8 scores that are all +0.0 are skipped
+; whole (text search speed); blocks never pass r15 (BSEARCH's reused arrays are zero only that far).
+; Uses r10, r11, r16-r26.
+bhits:  li   r10, 0
+        li   r11, 0
+        ldc  r23, 32768                    ; the entries: the next one's offset, a chunk full at first
+        li   r24, 0                        ; the next chunk of entries
+        ldc  r25, 0x7F800000
+bht_c:   lt   r16, r10, r15                 ; a chunk of scores
+        jz   r16, bht_r
+        li   r16, 13
+        shr  r17, r10, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r19, r9, r17
+        li   r20, 0
+        ldc  r16, 8192
+        add  r26, r10, r16
+        lt   r16, r15, r26
+        jz   r16, bht_d
+        mov  r26, r15                      ; past the chunk's last row
+bht_d:   call bhrng
+        jmp  bht_c
+bht_r:   ret
+
+; bhrng: bhits' rows [r10, r26) of one chunk of scores (r19 the chunk, r20 r10's byte in it); r10 = r26 after.
+; Uses r11, r16-r25; with r6 2, bhrh's.
+bhrng:   li   r16, 2
+        eq   r16, r6, r16
+        jnz  r16, bhrh
+bht_b:   addi r18, r10, 8
+        lt   r17, r26, r18
+        jnz  r17, bht_t
+        ldx.64 r16, r19, r20
+        addi r17, r20, 8
+        ldx.64 r17, r19, r17
+        or   r16, r16, r17
+        addi r17, r20, 16
+        ldx.64 r17, r19, r17
+        or   r16, r16, r17
+        addi r17, r20, 24
+        ldx.64 r17, r19, r17
+        or   r16, r16, r17
+        jnz  r16, bht_rw                    ; a block with a score: row by row
+        mov  r10, r18
+        addi r20, r20, 32
+        jmp  bht_b
+bht_t:   mov  r18, r26                      ; the chunk's last rows, row by row
+bht_rw:  lt   r16, r10, r18
+        jz   r16, bht_nx
+        ldx.32 r21, r19, r20
+        addi r16, r21, -1
+        ltu  r16, r16, r25                 ; 0 < bits <= +inf
+        jz   r16, bht_no
+        addi r11, r11, 1
+        jz   r6, bht_no
+        ldc  r16, 32768
+        lt   r17, r23, r16
+        jnz  r17, bht_s
+        li   r16, 3
+        shl  r17, r24, r16
+        ldx.64 r22, r57, r17
+        addi r24, r24, 1
+        li   r23, 0
+bht_s:   ldc  r16, 0x80000000
+        or   r17, r21, r16
+        li   r16, 32
+        shl  r17, r17, r16
+        or   r17, r17, r10
+        stx.64 r22, r17, r23
+        addi r23, r23, 8
+bht_no:  addi r10, r10, 1
+        addi r20, r20, 4
+        jmp  bht_rw
+bht_nx:  lt   r16, r10, r26
+        jnz  r16, bht_b
+        ret
+
+; bhrh: bhrng for the heap of the k best (r6 2): each row whose score's bits are in (worst,
+; 0x7F800000] (r13 worst + 1, r14 0x7F800000 - worst) put in it (bhput). Uses r0-r5, r11, r16-r24.
+bhrh:   addi r18, r10, 8
+        lt   r17, r26, r18
+        jnz  r17, bhh_t
+        ldx.64 r16, r19, r20
+        addi r17, r20, 8
+        ldx.64 r17, r19, r17
+        or   r16, r16, r17
+        addi r17, r20, 16
+        ldx.64 r17, r19, r17
+        or   r16, r16, r17
+        addi r17, r20, 24
+        ldx.64 r17, r19, r17
+        or   r16, r16, r17
+        jnz  r16, bhh_rw                   ; a block with a score: row by row
+        mov  r10, r18
+        addi r20, r20, 32
+        jmp  bhrh
+bhh_t:  mov  r18, r26
+bhh_rw: lt   r16, r10, r18
+        jz   r16, bhh_nx
+        ldx.32 r21, r19, r20
+        sub  r16, r21, r13
+        ltu  r16, r16, r14                 ; worst < bits <= +inf: one compare
+        jz   r16, bhh_no
+        call bhput
+bhh_no: addi r10, r10, 1
+        addi r20, r20, 4
+        jmp  bhh_rw
+bhh_nx: lt   r16, r10, r26
+        jnz  r16, bhrh
+        ret
+
+; bhput: row r10 (its score's bits r21, above the worst) into the heap r57 of the k best: r11 held, r12 its room.
+; A min-heap of bits << 32 | the row's complement, so the root is the worst (the lower score, then
+; the greater row): the rows come in ascending order, so one tied with the worst is never better. r13 and r14
+; follow the worst once the heap is full, and r4 keeps the root's element then (bhlst). Uses r0-r5, r16, r17,
+; r22-r24.
+bhput:  li   r16, 32
+        shl  r0, r21, r16
+        ldc  r16, 0xFFFFFFFF
+        xor  r1, r10, r16
+        or   r0, r0, r1                    ; the element
+        lt   r16, r11, r12
+        jz   r16, bhp_r
+        mov  r1, r11                       ; room: up from the end
+        addi r11, r11, 1
+bhp_u:  jz   r1, bhp_s
+        addi r2, r1, -1
+        li   r16, 1
+        shr  r2, r2, r16                   ; the parent
+        mov  r5, r2
+        call bhat
+        ldx.64 r3, r22, r23
+        lt   r16, r0, r3
+        jz   r16, bhp_s
+        mov  r5, r1
+        call bhat
+        stx.64 r22, r3, r23                ; the parent down
+        mov  r1, r2
+        jmp  bhp_u
+bhp_s:  mov  r5, r1
+        call bhat
+        stx.64 r22, r0, r23
+        eq   r16, r11, r12
+        jz   r16, bhp_x                    ; not full yet: the worst stays 0
+        jmp  bhp_w
+bhp_r:  li   r1, 0                         ; full: the root (the worst) replaced, then down
+        mov  r2, r11
+        call bhdn
+bhp_w:  li   r5, 0
+        call bhat
+        ldx.64 r3, r22, r23
+        mov  r4, r3                        ; the root's element
+        li   r16, 32
+        shr  r3, r3, r16                   ; the worst's bits
+        addi r13, r3, 1
+        ldc  r14, 0x7F800000
+        sub  r14, r14, r3
+bhp_x:  ret
+
+; bhdn: the element r0 put at r1 of the heap r57 of r2 elements, moved down while a child is less. Uses r0-r5,
+; r16, r17, r22-r24.
+bhdn:   add  r3, r1, r1
+        addi r3, r3, 1                     ; the left child
+        lt   r16, r3, r2
+        jz   r16, bhd_s
+        mov  r5, r3
+        call bhat
+        ldx.64 r4, r22, r23
+        addi r5, r3, 1
+        lt   r16, r5, r2
+        jz   r16, bhd_c
+        call bhat
+        ldx.64 r24, r22, r23
+        lt   r16, r24, r4
+        jz   r16, bhd_c
+        mov  r3, r5                        ; the right child is the less
+        mov  r4, r24
+bhd_c:  lt   r16, r4, r0
+        jz   r16, bhd_s
+        mov  r5, r1
+        call bhat
+        stx.64 r22, r4, r23                ; the child up
+        mov  r1, r3
+        jmp  bhdn
+bhd_s:  mov  r5, r1
+        call bhat
+        stx.64 r22, r0, r23
+        ret
+
+; bhsort: the heap r57 of r11 elements sorted best first (its root, the worst, to the end again and again), then
+; each made KNN's entry: (bits | 0x80000000) << 32 | the row. Uses r0-r5, r16, r17, r22-r25.
+bhsort: mov  r25, r11
+bhs_l:  li   r16, 1
+        lt   r17, r16, r25
+        jz   r17, bhs_e
+        addi r25, r25, -1
+        li   r5, 0
+        call bhat
+        ldx.64 r24, r22, r23               ; the root
+        mov  r5, r25
+        call bhat
+        ldx.64 r0, r22, r23                ; the last
+        stx.64 r22, r24, r23               ; the root there
+        li   r1, 0
+        mov  r2, r25
+        call bhdn                          ; the last from the root, down
+        jmp  bhs_l
+bhs_e:  li   r5, 0
+        ldc  r24, 0x80000000FFFFFFFF
+bhs_x:  lt   r16, r5, r11
+        jz   r16, bhs_r
+        call bhat
+        ldx.64 r0, r22, r23
+        xor  r0, r0, r24
+        stx.64 r22, r0, r23
+        addi r5, r5, 1
+        jmp  bhs_x
+bhs_r:  ret
+
+; bhat: r22 the chunk and r23 the byte offset of element r5 of the chunked array r57 (4,096 a chunk). Uses r16,
+; r17.
+bhat:   li   r16, 12
+        shr  r17, r5, r16
+        li   r16, 3
+        shl  r17, r17, r16
+        ldx.64 r22, r57, r17
+        ldc  r17, 4095
+        and  r23, r5, r17
+        shl  r23, r23, r16
+        ret
