@@ -10,6 +10,10 @@
 CuttleDB is one small program that does the work of a database, a search engine, a vector store and a live feed, and you
 talk to it in SQL.
 
+[Website](https://mikedconcepcion.github.io/CuttleDB/) |
+works best with [CuttleSearch](https://github.com/mikedconcepcion/CuttleSearch) |
+runs on [Trine](https://github.com/mikedconcepcion/Trine)
+
 ## The deleted note that keeps coming back
 
 Someone deletes a note in your app. The database forgets it at once, but the search engine shows it for another minute,
@@ -93,6 +97,21 @@ python -m cuttledb export "SELECT name, score FROM people ORDER BY score DESC" b
 
 All rows go in, or none and the error names the line. Both clients do the same from a program
 ([docs/FILES.md](docs/FILES.md)).
+
+## More search, with CuttleSearch
+
+`MATCH` finds whole words, so a search for *foxes* misses the note about a fox.
+[CuttleSearch](https://github.com/mikedconcepcion/CuttleSearch) (1.0.0 or later) finds it. It's a search server of its
+own that knows English word endings, exact phrases and the beginnings of words, and your website can call it over HTTP.
+Start it beside CuttleDB and name the table:
+
+```bash
+cuttlesearch-host-nodb cuttledb:127.0.0.1:7780/notes --http 8787
+```
+
+CuttleSearch takes documents from any database, and CuttleDB is the one it works with best, because it's the only one
+whose tables it follows as they change. Insert a note, and searches show it a moment later. Our Python and JavaScript
+packages have a client for it, `CuttleSearchClient` ([adapters/README.md](adapters/README.md)).
 
 ## Speed
 
