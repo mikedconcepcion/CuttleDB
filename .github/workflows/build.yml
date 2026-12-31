@@ -56,6 +56,7 @@ jobs:
           fi
 
       - name: Build the server
+        id: server
         run: |
           "$CC" --version
           TRINE_SRC="$ROOT/.trine" sh trine/host/build.sh
@@ -90,10 +91,13 @@ jobs:
           python -I check/sqlnear.py --dbs 60 --seed 1
           python -I check/txwait.py
 
+      # from here on a step runs although a check before it failed: one run shows all that is wrong
       - name: Check the library
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
         run: TRINE_SRC="$ROOT/.trine" bash trine/check/lib_check.sh
 
       - name: Run the adapters' tests
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
         env:
           CUTTLEDB_PORT: '7780'
           CUTTLEDB_AUTH_PORT: '7781'

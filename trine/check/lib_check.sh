@@ -12,13 +12,17 @@ ok()  { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fails=$((fails + 1)); }
 if [ -n "${TRINE_KIT:-}" ]; then TINC=$TRINE_KIT/include; TLIB=$TRINE_KIT/lib/libtrine.a
 else TS=${TRINE_SRC:-../../Trine}; TINC=$TS/src; TLIB=$TS/build/libtrine.a; fi
-[ -n "${TRINE_KIT:-}" ] || [ -f "$TLIB" ] || (cd "$TS" && ./build.sh lib > /dev/null)
+if [ -z "${CC:-}" ]; then CC=clang; command -v gcc > /dev/null && CC=gcc; fi
+X=; [ -f $B/cdb-replay.exe ] && X=.exe
+TCC=$CC
+if [ -z "$X" ]; then       # Trine 1.1.2's build.sh does not ask for MAP_ANONYMOUS, which an older glibc then hides
+    TCC=$PWD/$B/trine-cc; printf '#!/bin/sh\nexec %s -D_DEFAULT_SOURCE "$@"\n' "$CC" > "$TCC"; chmod +x "$TCC"
+fi
+[ -n "${TRINE_KIT:-}" ] || [ -f "$TLIB" ] || (cd "$TS" && CC=$TCC ./build.sh lib > /dev/null)
 [ -f "$TLIB" ] || { echo "lib_check: no integer Trine library at $TLIB"; exit 1; }
 STREAM=$B/gate/streams/edge5c.txt       # a longer one, when it is there; else the one kept here
 [ -f "$STREAM" ] || STREAM=check/lib_stream.txt
 grep -q BSEARCH "$STREAM" || { echo "lib_check: no stream with BSEARCH at $STREAM"; exit 1; }
-if [ -z "${CC:-}" ]; then CC=clang; command -v gcc > /dev/null && CC=gcc; fi
-X=; [ -f $B/cdb-replay.exe ] && X=.exe
 
 sh host/lib.sh > $B/lib_build.txt 2>&1 ||
     { cat $B/lib_build.txt; echo "lib_check: FAILED (the library did not build)"; exit 1; }
