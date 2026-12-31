@@ -2,7 +2,7 @@
 
 What changed in CuttleDB, by version. The versions follow [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] - 2026-12-29
+## [1.1.0] - 2026-12-31
 
 A new engine, and a small SQL on top of it. The engine now runs on
 [Trine](https://github.com/mikedconcepcion/Trine) 1.1.2, a sandboxed virtual machine with a compiler inside. The
