@@ -104,7 +104,7 @@ flow). Every binary in a GitHub Release ships with a matching
 signing certificate, and the Rekor transparency-log inclusion proof.
 
 To verify a download (requires
-[cosign v2.0+](https://docs.sigstore.dev/system_config/installation/)):
+[cosign v2.0+](https://docs.sigstore.dev/cosign/system_config/installation/)):
 
 ```bash
 # 1. Checksum
