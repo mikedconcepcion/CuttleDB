@@ -59,7 +59,7 @@ fi
 sfx=; [ -n "$1" ] && sfx="-$1"
 $PY -I "$here/../engine/build.py" "$out/engine$sfx.tasm" $1
 "$cli" asm "$out/engine$sfx.tasm" -o "$out/engine$sfx.tbin"
-bg $CC $FL -I"$TINC" -o "$out/cdb-replay" "$here/replay.c" "$here/cdb.c" "$here/req.c" "$here/hbatch.c" "$here/gbatch.c" "$here/wal.c" $TOBJ -lpthread -lm
+bg $CC $FL -I"$TINC" -o "$out/cdb-replay" "$here/replay.c" "$here/cdb.c" "$here/req.c" "$here/snap.c" "$here/hbatch.c" "$here/gbatch.c" "$here/wal.c" $TOBJ -lpthread -lm
 # The server: the engine image as a C array, then the host files.
 carray() {  # IMAGE FILE.c
 $PY -I - "$1" "$2" <<'PY'
@@ -72,7 +72,7 @@ with open(sys.argv[2], 'w') as f:
 PY
 }
 carray "$out/engine$sfx.tbin" "$out/engine_img$sfx.c"
-SRVC="$here/server.c $here/conn.c $here/ops.c $here/ws.c $here/cdb.c $here/req.c $here/hbatch.c $here/gbatch.c"
+SRVC="$here/server.c $here/conn.c $here/ops.c $here/ws.c $here/cdb.c $here/req.c $here/snap.c $here/hbatch.c $here/gbatch.c"
 SRVC="$SRVC $here/wal.c"
 SRV="$SRVC $out/engine_img$sfx.c"
 # On Windows the server is linked whole, so that it loads the system's libraries alone (one that

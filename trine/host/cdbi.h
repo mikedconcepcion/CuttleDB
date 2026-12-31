@@ -40,5 +40,6 @@ int  wal_commit(int hid, const char *const *lines, const int *lens, int n);   /*
 void wal_drop(int hid);                             /* CLOSE: the handle's files go */
 int  wal_checkpoint(int hid);
 int  wal_fsync(FILE *f);
+int  wal_fsync_save(FILE *f);                       /* a SAVE's: as cdb_snapshot_sync says */
 int  wal_replace(const char *from, const char *to); /* rename over, atomically; 1 done */
 #endif

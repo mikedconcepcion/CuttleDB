@@ -29,7 +29,7 @@ fi
 mkdir -p "$K/lib" "$K/include" "$W"
 for f in "$W"/*.o; do [ ! -e "$f" ] || rm "$f"; done
 pids=
-for f in cdb req hbatch gbatch wal builtin; do $CC $FL -I"$TINC" -c "$here/$f.c" -o "$W/$f.o" & pids="$pids $!"; done
+for f in cdb req snap hbatch gbatch wal builtin; do $CC $FL -I"$TINC" -c "$here/$f.c" -o "$W/$f.o" & pids="$pids $!"; done
 $CC $FL -c "$out/engine_img.c" -o "$W/engine_img.o" & pids="$pids $!"
 for p in $pids; do wait $p || { echo "host/lib.sh: a file failed to compile" >&2; exit 1; }; done
 $CC -r -nostdlib -o "$W/all.obj" "$W"/*.o $TOBJ

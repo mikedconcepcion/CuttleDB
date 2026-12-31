@@ -7,6 +7,7 @@
  * drops run under the store's writer lock (host/cdb.c); recovery runs before the server listens. */
 #include "cdb.h"
 #include "cdbi.h"
+#include "snap.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -261,11 +262,16 @@ static void path_of(char *out, size_t cap, int hid, const char *ext)
 
 int wal_fsync(FILE *f) { return fflush(f) || FSYNC(f) ? -1 : 0; }
 
+static int SAVE_SYNC = 1;
+void cdb_snapshot_sync(int on) { SAVE_SYNC = on; }
+static int save_syncs(void) { return SAVE_SYNC || wal_on(); }
+int wal_fsync_save(FILE *f) { return save_syncs() ? wal_fsync(f) : fflush(f) ? -1 : 0; }
+
 int wal_replace(const char *from, const char *to)
 {
 #ifdef _WIN32
     for (int i = 0; i < 20; i++) {                      /* a scanner can hold the target for a moment */
-        if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
+        if (MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | (save_syncs() ? MOVEFILE_WRITE_THROUGH : 0))) return 1;
         Sleep(5);
     }
     return 0;
@@ -327,6 +333,8 @@ static int wal_open(int hid)
         w->bytes = (uint64_t)TELL(f);
     } else {
         char s[600]; path_of(s, sizeof s, hid, "snap");
+        remove(s);
+        path_of(s, sizeof s, hid, "snap.tmp");          /* What a LOAD cut short left */
         remove(s);
         f = fopen(p, "w+b");
         uint32_t h[3] = { WAL_MAGIC, WAL_VERSION, (uint32_t)hid };
@@ -481,8 +489,8 @@ static int blank(const char *p)
 
 /* A checkpoint a crash cut short: a .tmp beside a log with no frame is the newest state; beside a
  * log with frames it is a snapshot the log was never emptied for. A log shorter than its header, or all zeros (a
- * crash while it was made), becomes an empty one. */
-static void finish_checkpoint(int hid)
+ * crash while it was made), becomes an empty one. Not 0: the .tmp is damaged, and stays (81). */
+static int finish_checkpoint(int hid)
 {
     char tmp[600], fin[600], wp[600];
     path_of(tmp, sizeof tmp, hid, "snap.tmp"); path_of(fin, sizeof fin, hid, "snap"); path_of(wp, sizeof wp, hid, "wal");
@@ -492,9 +500,11 @@ static void finish_checkpoint(int hid)
         ws = 0;
     }
     if (ws >= 0 && ws < 12) { FILE *f = fresh_log(hid); if (f) fclose(f); ws = 12; }
-    if (file_size(tmp) < 0) return;
-    if (ws == 12) wal_replace(tmp, fin);
-    else remove(tmp);
+    if (file_size(tmp) < 0) return 0;
+    if (ws != 12) { remove(tmp); return 0; }
+    if (snap_file(tmp) == SNAP_DAMAGED) return -1;
+    wal_replace(tmp, fin);
+    return 0;
 }
 
 static int LOST;                                                    /* logged lines that found no room */
@@ -600,7 +610,7 @@ int cdb_wal_recover(void)
     RECOVERING = 1;
     for (int i = 0; i < n; i++) {
         int hid = hids[i];
-        finish_checkpoint(hid);
+        if (finish_checkpoint(hid)) return unread(hid, "snap.tmp", "its checksum is wrong");
         if (cdbi_open_at(hid)) return unread(hid, "wal", "no memory for its database");
         char sp[600], line[700];
         path_of(sp, sizeof sp, hid, "snap");

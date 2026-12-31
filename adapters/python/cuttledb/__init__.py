@@ -42,7 +42,7 @@ from ._rows import _Rows
 from ._server import _Server
 from ._sql import SqlResult, _Sql
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __all__ = [
     "CuttleDB",
     "CuttleDBError",

@@ -5,13 +5,13 @@
 # image is ~25 MB and runs as UID 65532.
 #
 # Build:
-#     docker build --build-arg VERSION=1.1.0 -t cuttledb:1.1.0 .
+#     docker build --build-arg VERSION=1.2.0 -t cuttledb:1.2.0 .
 #
 # Run:
-#     docker run --rm -p 127.0.0.1:7780:7780 cuttledb:1.1.0
+#     docker run --rm -p 127.0.0.1:7780:7780 cuttledb:1.2.0
 #     docker run --rm -p 7780:7780 \
 #                -v cuttle-wal:/var/lib/cuttledb/wal \
-#                cuttledb:1.1.0 \
+#                cuttledb:1.2.0 \
 #                --cuttledb 7780 --bind 0.0.0.0 --auth YOUR_TOKEN \
 #                --wal-dir /var/lib/cuttledb/wal
 #

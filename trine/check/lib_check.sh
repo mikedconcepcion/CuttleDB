@@ -4,6 +4,9 @@
 #   L2  check/lib_test.c links with the library AND Trine's integer library, and both engines run in one process
 #   L3  its replies to an edge stream that has BSEARCH are byte for byte build/cdb-replay's
 #   L5  a log that cannot be read: cdb_wal_recover gives -1 and a line is answered -ERR wal
+#   L6  a SAVE waits for the disk, unless cdb_snapshot_sync(0) was said and there is no log
+#   L7  cdb_compile_late(1): the same replies while the engine is being compiled and after, on one thread and on four;
+#       a program that lets go or ends meanwhile does so
 # Trine's integer library and header: TRINE_KIT's, or TRINE_SRC/build/libtrine.a (made by Trine's ./build.sh lib).
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -56,6 +59,34 @@ got=$($B/lib-test.exe --wal $W 2> $B/lib_wal.txt | tr -d '\r')
 if [ "$got" = "-1 -ERR wal" ] && [ "$(cat $W/0.cuttledb-wal)" = "not a log of CuttleDB" ]; then
     ok "L5 a log that cannot be read: -1, then -ERR wal, and the file as it was"
 else bad "L5 a log that cannot be read: '$got'"; fi
+
+# L6: the program counts the library's calls that wait for the disk
+W=$B/lib_saves; rm -rf $W; mkdir -p $W
+got=$($B/lib-test.exe --saves $W 2>&1 | tr -d '\r')
+if [ "$got" = "waits goes-on waits waits" ] && cmp -s $W/a.snap $W/b.snap; then
+    ok "L6 a save waits for the disk by default and always beside a log; told not to, it goes on, with the same file"
+else bad "L6 saves: '$got'"; fi
+
+# L7: the engine compiled beside the first lines
+W=$B/lib_late; rm -rf $W; mkdir -p $W
+late() { "$CC" -std=c11 -Wall -Wextra -Werror -O2 -I"$1/include" -o "$2" check/late_test.c "$1/lib/libcuttledb.a" \
+             -lpthread -lm 2> $B/late_link.txt; }
+if late $K $B/late-test.exe; then
+    one=$($B/late-test.exe --same $W 2> $W/same.txt | tr -d '\r')
+    four=$($B/late-test.exe --threads $W 2> $W/threads.txt | tr -d '\r')
+    free=$($B/late-test.exe --free | tr -d '\r'); left=0; odd=0
+    for i in $(seq 1 60); do      # 0: it ended while the engine was being compiled; 3: a busy computer was late
+        $B/late-test.exe --leave; case $? in 0) left=$((left + 1)) ;; 3) ;; *) odd=$((odd + 1)) ;; esac
+    done
+    [ $left -ge 40 ] && [ $odd = 0 ] && left=enough
+    if [ "$one/$four/$free/$left" = "same same compiled both compiled/same both/let go 200 times/enough" ]; then
+        ok "L7 the engine compiled beside the first lines: $(tail -n 1 $W/same.txt | tr -d '\r')"
+    else bad "L7 the engine compiled beside the first lines: '$one', '$four', '$free', left $left of 60, $odd wrong"; fi
+    size=$($B/late-test.exe --large $W 2>&1 | tr -d '\r')
+    if [ "$size" = "small interpreted middle interpreted large compiled right" ]; then
+        ok "L8 a large snapshot waits for the engine: $size"
+    else bad "L8 a large snapshot waits for the engine: '$size'"; fi
+else bad "L7 the engine compiled beside the first lines: no link ($(head -1 $B/late_link.txt | cut -c1-160))"; fi
 
 
 [ $fails = 0 ] && echo "lib_check: PASS" || echo "lib_check: FAILED"

@@ -149,7 +149,11 @@ void cx_tx_ended(void)
 /* The reply of a line that was refused so: SQL's errors begin with "-ERR sql:". */
 #define BUSY_OLD "-ERR busy: another connection's transaction is open on this database\r\n"
 #define BUSY_SQL "-ERR sql: another connection's transaction is open on this database: try again after it\r\n"
-static const char *busy_err(const Ctx *c) { return c->nline > 4 && !memcmp(c->line, "SQL ", 4) ? BUSY_SQL : BUSY_OLD; }
+#define DAMAGED "-ERR damaged: the file is not what was saved (its checksum is wrong)\r\n"
+static const char *busy_err(const Ctx *c)
+{
+    return c->busy == 2 ? DAMAGED : c->nline > 4 && !memcmp(c->line, "SQL ", 4) ? BUSY_SQL : BUSY_OLD;
+}
 
 void cdbi_store_lock(int on)                        /* the log's sync timer (wal.c) */
 {
@@ -246,69 +250,7 @@ void cx_new_handle(int hid)
 }
 
 /* ---- the call ---------------------------------------------------------------------------------------------- */
-/* The engine's image and its compiled code, one for every context made since cdb_init (
- * several VMs may run at once on one image and one JIT). cdb_init_mem loads the image; the first context compiles
- * it; cdb_free frees both, after the contexts. A second cdb_init with no cdb_free between keeps the earlier one
- * for the contexts that still run on it. */
-typedef struct VmSlot { TrineVM *vm; int free; } VmSlot;
-typedef struct Eng {
-    TrineImage *img; TrineJit *jit; int built;
-    VmSlot **slots; int nslot, capslot;     /* Every VM made on this image, held or free */
-    struct Eng *older;
-} Eng;
-static Eng *ENG;
-static Eng *eng_of(const Ctx *c) { Eng *e = ENG; while (e && e->img != c->img) e = e->older; return e; }
-static int slot_claim(VmSlot *s)
-{
-    int one = 1;
-    return __atomic_compare_exchange_n(&s->free, &one, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
-}
-
-/* VMs are lent. Every line resets its VM and nothing stays lent to it between lines (run), so a VM carries
- * nothing from one line to the next: a context takes one when it has a line to run and gives it back when its
- * thread waits (cdb_thread_idle), ends (cdb_thread_done) or finishes a batch (cdbi_worker). A context inside a
- * transaction keeps its VM, so its ROLLBACK at a disconnect never waits on memory.
- * Giving back marks the VM free; it stays the context's home. Taking claims the home VM again if no one took it
- * meanwhile (no lock: a busy connection keeps running on the same VM), else the first free VM, else a new one.
- * vm_take: 0 when the system gives no memory for a VM: the caller's line is answered NOMEM_ERR, and
- * nothing exits. */
-#define NOMEM_ERR "-ERR memory\r\n"
-static int vm_take(Ctx *c)
-{
-    if (c->vm) return 1;
-    VmSlot *s = c->home;
-    if (s && slot_claim(s)) { c->vm = s->vm; return 1; }
-    s = NULL;
-    cx_list_lock();
-    Eng *e = eng_of(c);
-    for (int i = 0; e && i < e->nslot && !s; i++) if (slot_claim(e->slots[i])) s = e->slots[i];
-    cx_list_unlock();
-    if (!s) {
-        s = calloc(1, sizeof *s);
-        if (!s || trine_vm_new(&s->vm, c->img, NULL, c->jit, NULL)) {
-            free(s);
-            return 0;
-        }
-        cx_list_lock();
-        e = eng_of(c);
-        if (e && e->nslot == e->capslot) {
-            int cap = e->capslot ? e->capslot * 2 : 16;
-            VmSlot **v = realloc(e->slots, sizeof *v * (size_t)cap);
-            if (v) { e->slots = v; e->capslot = cap; } else e = NULL;
-        }
-        if (e) e->slots[e->nslot++] = s;
-        cx_list_unlock();
-        if (!e) { trine_vm_free(s->vm); free(s); return 0; }
-    }
-    c->home = s; c->vm = s->vm;
-    return 1;
-}
-static void vm_give(Ctx *c)
-{
-    if (!c->vm) return;
-    c->vm = NULL;
-    __atomic_store_n(&c->home->free, 1, __ATOMIC_RELEASE);
-}
+#include "vms.h"
 
 /* A new context, on the engine's image and JIT; it has no VM yet. NULL when there is no memory for it. */
 static Ctx *new_ctx(void)
@@ -318,9 +260,10 @@ static Ctx *new_ctx(void)
     if (!ENG) { free(c); return NULL; }
     cx_list_lock();                         /* the batch's workers make their contexts at the same moment */
     Eng *e = ENG;
-    if (USEJIT && !e->built) { e->jit = trine_jit_build(e->img); e->built = e->jit != NULL; }
+    c->late = __atomic_load_n(&e->late, __ATOMIC_ACQUIRE);          /* late_over, vms.h */
+    if (USEJIT && !c->late && !e->built) { e->jit = trine_jit_build(e->img); e->built = e->jit != NULL; }
     cx_list_unlock();
-    c->img = e->img; c->jit = e->jit;
+    c->img = e->img; c->jit = c->late ? NULL : e->jit;
     c->entry = trine_image_entry(c->img);
     c->lent = -1; c->gen = GEN; c->load_hid = -1; c->ckpt_hid = -1; c->tx_hid = -1; c->dfr_hid = c->rp_hid = -1;
     return c;
@@ -343,6 +286,7 @@ static Ctx *ctx(void)
         }
         ME = c;
     }
+    if (c->late) late_over(c);
     return vm_take(c) ? c : NULL;
 }
 
@@ -380,6 +324,7 @@ int cdb_init_mem(const unsigned char *image, size_t n, int jit)
     if (!e) { trine_image_free(img); free(b); return -1; }
     e->img = img; e->older = ENG; ENG = e;
     TBIN = b; NTBIN = n; USEJIT = jit; GEN++;
+    late_start(e);
     cx_START_MS = cx_now_ms();
     return 0;
 }
@@ -483,7 +428,7 @@ int cdbi_again(int drop)
 static void after_line(Ctx *c, int ran)
 {
     int h = c->wr_hid;
-    if (c->f) { fclose(c->f); c->f = NULL; if (c->ftmp && !c->internal) remove(c->ftmp); }
+    cx_f_drop(c);
     if (!ran) { c->ckpt_hid = -1; c->dfr_hid = -1; }           /* due again at the next logged write */
     if (WAL_DEAD) c->ckpt_hid = -1;                             /* No snapshot of what the log lacks */
     if (c->ckpt_hid >= 0) {                                     /* due again at the next logged write when held */
@@ -506,6 +451,7 @@ int cdbi_worker(uint32_t w)
     if (w >= 64) return 0;
     if (!WK[w]) { WK[w] = new_ctx(); if (!WK[w]) return 0; WK[w]->worker = 1; }
     Ctx *c = WK[w];
+    if (c->late) late_over(c);
     if (!vm_take(c)) return 0;
     char out[64];
     memcpy(c->line, "\0HSR", 5); c->nline = 4;
@@ -529,7 +475,7 @@ int cdbi_internal(const char *line, int n, int load_hid)
     c->internal = 1; c->load_hid = load_hid;
     int t = run(c);
     int ok = t == TRAP_NONE && cx_keep(c, (int)trine_vm_reg(c->vm, 0)) && c->outn >= 3 && !memcmp(out, "+OK", 3);
-    if (c->f) { fclose(c->f); c->f = NULL; }
+    cx_f_drop(c);
     c->internal = 0; c->load_hid = -1; c->ckpt_hid = -1;
     if (!held) unlock_all(c);
     return ok;
@@ -548,6 +494,7 @@ int cdbi_open_at(int hid)
 int cdb_exec_line(const char *line, char *out, int cap)
 {
     if (!TBIN || !line || !out || cap <= 0) return -1;
+    late_large(line);
     Ctx *c = ctx();
     if (!c) { int w = snprintf(out, (size_t)cap, NOMEM_ERR); return w < cap ? w : cap; }
     /* The usual line has no carriage return and is copied once. Else they are left out, and the cut
@@ -614,6 +561,7 @@ int cdb_exec_stream(const char *line, int n, cdb_sink sink, void *sctx)
     return 0;
 }
 
+int cdb_compiled(void) { return ME && ME->gen == GEN && ME->jit; }
 void cdb_set_event_hook(cdb_event_fn fn) { cx_EVENT_HOOK = fn; }
 void cdb_set_conn_counter(int (*fn)(void)) { cx_CONN_COUNTER = fn; }
 void cdb_clock_start(void) { cx_START_MS = cx_now_ms(); }
@@ -641,6 +589,7 @@ void cdb_free(void)
     hb_free();
     while (ENG) {
         Eng *e = ENG; ENG = e->older;
+        late_join(e);
         while (e->nslot) { VmSlot *v = e->slots[--e->nslot]; trine_vm_free(v->vm); free(v); }
         free(e->slots); trine_jit_free(e->jit); trine_image_free(e->img); free(e);
     }
