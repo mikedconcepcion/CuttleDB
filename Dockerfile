@@ -65,8 +65,8 @@ RUN TAG=$(cat /work/.tag) && \
         "https://github.com/mikedconcepcion/CuttleDB/releases/download/${TAG}/${ASSET}.cosign.bundle" && \
     cosign verify-blob \
         --bundle cuttledb-server.cosign.bundle \
-        --certificate-identity-regexp '.*' \
-        --certificate-oidc-issuer-regexp '.*' \
+        --certificate-identity-regexp '^https://github.com/mikedconcepcion/CuttleDB/' \
+        --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
         cuttledb-server && \
     chmod +x cuttledb-server
 
