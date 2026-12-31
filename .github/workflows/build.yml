@@ -69,6 +69,18 @@ jobs:
           python -I trine/check/num1.py --engine "$B/engine.tbin" --host "$B/cdb-replay$EXE" --seeds 1-8
           python -I trine/check/num1_find.py --engine "$B/engine.tbin" --host "$B/cdb-replay$EXE" --seeds 1-40
 
+      # Python uses the system's SQLite here: 3.37.2 on Ubuntu 22.04, which refuses HAVING without GROUP BY and,
+      # in STRICT tables, some numbers for REAL columns. The answers are compared with this version instead.
+      - name: A newer SQLite to compare with
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL --retry 3 -o sqlite.zip https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip
+          echo "77823cb110929c2bcb0f5d48e4833b5c59a8a6e40cdea3936b99e199dbbe5784  sqlite.zip" | sha256sum -c
+          unzip -q -j sqlite.zip -d .sqlite
+          "$CC" -O2 -shared -fPIC -Wl,-soname,libsqlite3.so.0 -o .sqlite/libsqlite3.so.0 .sqlite/sqlite3.c \
+            -lpthread -ldl -lm
+          echo "LD_LIBRARY_PATH=$ROOT/.sqlite:$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
+
       - name: Check SQL, and transactions of several connections
         run: |
           cd trine

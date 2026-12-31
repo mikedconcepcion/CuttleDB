@@ -2,17 +2,12 @@
 
 ## Supported Versions
 
-| Version  | Supported          | Notes |
-|----------|--------------------|-------|
-| 0.9.x    | :white_check_mark: | Current. Security fixes land on patch releases. |
-| ≤ 0.8.x  | :x:                | Superseded — upgrade to 0.9.x. |
+| Version | Supported | Notes |
+|---|---|---|
+| 1.1.x | :white_check_mark: | Current. Security fixes come as patch releases. |
+| 0.9.x and older | :x: | Upgrade to 1.1: [docs/UPGRADING.md](docs/UPGRADING.md). |
 
-CuttleDB follows [Semantic Versioning](https://semver.org/). Security
-patches land as patch-version bumps (`0.9.x → 0.9.(x+1)`) within the
-current minor series. The v0.x prefix is honest framing for a
-substrate that is production-orientation but with surface still
-expanding; v1.0 ships when graph types, distributed sync, and
-temporal queries all land.
+CuttleDB follows [Semantic Versioning](https://semver.org/).
 
 ## Reporting a Vulnerability
 

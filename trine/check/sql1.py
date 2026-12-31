@@ -7,6 +7,9 @@ Values are compared as values (a whole number, a real, a text, NULL), with their
 """
 import argparse, math, os, random, re, shutil, sqlite3, struct, subprocess, sys, tempfile
 
+if sqlite3.sqlite_version_info < (3, 45):    # 3.37.2 differs from today's SQLite in HAVING and in STRICT tables
+    sys.exit("sql1: Python has SQLite %s here; the answers are compared with 3.45 or newer" % sqlite3.sqlite_version)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "..", "build")
 
