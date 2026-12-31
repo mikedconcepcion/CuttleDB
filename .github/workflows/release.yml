@@ -8,7 +8,7 @@ name: release
 # 2. The draft is published by hand: the Python package goes to PyPI and the
 #    JavaScript package to npm (docker.yml builds the image from the release).
 #
-# PyPI's trusted publisher names this file: do not rename it.
+# PyPI's and npm's trusted publishers name this file: do not rename it.
 
 on:
   push:
@@ -114,13 +114,16 @@ jobs:
   publish-npm:
     if: github.event_name == 'release'
     needs: version
+    permissions:
+      contents: read
+      id-token: write    # npm trusted publishing
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'    # its npm knows trusted publishing (11.5.1 or later)
           registry-url: 'https://registry.npmjs.org'
 
       - name: Validate package metadata
@@ -131,6 +134,8 @@ jobs:
           echo "package: $NAME@$VER"
           [ "$NAME" = "cuttledb" ] || { echo "package name != cuttledb"; exit 1; }
 
+      # npm trusted publishing: configured on npmjs.com, in the package's
+      # settings, with this file's name. A token is used only without it.
       - name: Publish to npm
         working-directory: adapters
         env:
