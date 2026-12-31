@@ -1,139 +1,37 @@
 # CuttleDB
 
-> Embedded realtime database with vector search, WAL durability, and event streaming. One self-contained binary, no external runtime dependencies. Apache-2.0.
+> CuttleDB is an open-source database server that finds each row by value, by word and by meaning in a small SQL, and tells programs when a row changes.
 
-CuttleDB is an open-source database shipped as one self-contained binary per platform (Linux x64, macOS arm64, Windows x64), each under 1 MB. It speaks a Redis-style line protocol over TCP or WebSocket — or runs entirely in-process via WebAssembly, no server. Latest release: v0.9.0 (2026-06-08).
+These pages describe version 1.1.0, which is not released yet: PyPI, npm and the releases page still have 0.9.0, without SQL. It runs on Windows and Linux (x86-64), is Apache-2.0, and has clients for Python and JavaScript.
 
-## What CuttleDB is
+Before you write code against it: its SQL is small and refuses what is not on the SQL page; values go where a `?` stands; a database holds up to 2 GiB, in memory; without `--wal-dir` nothing is kept on disk.
 
-CuttleDB provides five retrieval modes through one wire dispatcher:
+## Use it
 
-- **KNN** — k-nearest-neighbor vector search (AVX2 cosine, optional HNSW)
-- **LSEARCH** — BM25 lexical search over STRING columns
-- **SEARCH** — Reciprocal Rank Fusion (RRF) of vector + BM25 in one round-trip
-- **BSEARCH** — Boolean DSL composing filters, scoring atoms, AND/OR/parens
-- **Filtered KNN** — `KNN ... WHERE col OP value` predicate-filtered vector search
+- [Overview](https://mikedconcepcion.github.io/CuttleDB/index.md): what it is, who it is for, installing it, first programs, speed, questions and answers
+- [SQL](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md): Every statement, type and operator CuttleDB's SQL takes, how to search by word and by meaning in a SELECT, and where it differs from SQLite.
+- [CSV and JSON files](https://mikedconcepcion.github.io/CuttleDB/docs/files.md): How to load a CSV, JSON or JSONL file into a CuttleDB table and write a table or a SELECT to one, from a terminal, Python or JavaScript.
+- [Python client](https://mikedconcepcion.github.io/CuttleDB/docs/python.md): The cuttledb package for Python: connecting, SQL, vector and word search, live events and every method.
+- [JavaScript client](https://mikedconcepcion.github.io/CuttleDB/docs/javascript.md): The cuttledb package for Node and the browser: connecting over TCP or WebSocket, SQL, search and live events.
+- [Agent memory guide](https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory.md): A complete Python program that gives an AI agent a memory in CuttleDB: remember, recall by meaning or by word, and forget.
+- [Commands](https://mikedconcepcion.github.io/CuttleDB/docs/protocol.md): CuttleDB's wire protocol: every command one line in and one answer out, over TCP or WebSocket, for any language that opens a socket.
 
-Other built-in capabilities:
+## Decide
 
-- ACID transactions with `BEGIN`/`COMMIT`/`ROLLBACK`
-- Write-ahead log (CRC32 frames) with mid-transaction kill replay
-- Real-time push: per-table `SUB`/`UNSUB` change feed, `LOG` ring buffer
-- Multi-token authentication, NDJSON audit log, TLS, rate limit, `--max-conn` cap
-- HTTP `/health` probe, Prometheus `/metrics` endpoint, structured slow-query log
-- Composite secondary indexes + `FINDC` multi-column point lookup (O(1) average)
-- `FIND` single-column exact lookup; string-column `UPDATE` (`UPDRS`/`UPDATES`)
-- Relational `JOIN` — hash equi-join, non-equi nested-loop, left/right/full outer
-- Multi-column `GROUPBY` with `HAVING`/`ORDER`/`LIMIT` (COUNT/SUM/MIN/MAX/AVG)
-- DDL (`CREATE`/`INDEX`/`ALTER`) inside transactions; DATETIME column type
-- Server-side ML compute verbs: MATMUL, MATMUL_B, FLASH_ATTN_B
-- Embeddable in-process via WebAssembly (Node + browser) — same SDK, no server; see wasm/
+- [Limits](https://mikedconcepcion.github.io/CuttleDB/docs/limits.md): What CuttleDB does not do or stops at: sizes, isolation, transactions, durability, platforms, and where other tools are faster.
+- [Benchmarks](https://mikedconcepcion.github.io/CuttleDB/docs/benchmarks.md): CuttleDB timed beside SQLite, DuckDB, FAISS and Tantivy on one machine, with the cases it loses and how each was measured.
+- [Architecture](https://mikedconcepcion.github.io/CuttleDB/docs/architecture.md): How CuttleDB is built: a C server around an engine in Trine assembly, columns in memory, indexes, and a log on disk.
+- [Glossary](https://mikedconcepcion.github.io/CuttleDB/glossary.md): What BM25, HNSW, embedding, cosine distance, write-ahead log and the other words on CuttleDB's pages mean.
 
-## What CuttleDB is NOT
+## Run it
 
-- Not a SQL database — uses a Redis-style line protocol (PROTOCOL.md)
-- Not a distributed database (yet) — single-instance native; client-side `Cluster` adapter for composition
-- Not a graph database — graph types planned for v1.0
-- Not an LLM inference engine — designed as data substrate, not model host
-- Not a managed cloud service — open source, self-hosted
+- [More than one machine](https://mikedconcepcion.github.io/CuttleDB/docs/deployment.md): Two ways to run several CuttleDB servers side by side, what each costs, and when to choose a distributed database.
+- [Security](https://mikedconcepcion.github.io/CuttleDB/docs/security.md): CuttleDB's safe defaults, the options that harden a server, how to check a download's signature and how to report a fault.
+- [Upgrading from 0.9.0](https://mikedconcepcion.github.io/CuttleDB/docs/upgrading.md): What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.
+- [Build from source](https://mikedconcepcion.github.io/CuttleDB/docs/build.md): How to build CuttleDB's server and C library from source on Windows and Linux, and how to run its checks.
+- [Changelog](https://mikedconcepcion.github.io/CuttleDB/docs/changelog.md): What changed in each version of CuttleDB, with the faults that were fixed.
 
-## Install
+## Elsewhere
 
-```bash
-# Python SDK
-pip install cuttledb
-
-# JavaScript SDK (ESM only — use import, not require)
-npm install cuttledb
-
-# Server binary (Linux / macOS / Windows)
-# Download from GitHub Releases (sigstore-signed):
-# https://github.com/mikedconcepcion/CuttleDB/releases/latest
-```
-
-## Quickstart
-
-```python
-from cuttledb import CuttleDB, ColType
-
-with CuttleDB.connect("127.0.0.1", 7780) as db:
-    hid = db.open()
-    tid = db.create(hid, "memory", [
-        ("text",      ColType.STRING),
-        ("embedding", ColType.VEC, 768),
-    ])
-    db.insert(hid, tid, ["hello world", [0.1, 0.2, ...]])
-    hits = db.knn(hid, tid, col=1, k=5, query=[0.15, 0.18, ...])
-    db.sub(hid, tid)
-    for evt in db.poll_events(timeout=1.0):
-        print("changed:", evt)
-```
-
-In-process via WebAssembly (Node or browser), no server — same SDK. Install
-with `npm i cuttledb` (>= 0.8.1) and import the `/wasm` subpath (not using
-npm? the same kit is vendored in the repo's `wasm/` folder, imported by
-relative path):
-
-```javascript
-import { connect } from "cuttledb/wasm";   // npm i cuttledb (>= 0.8.1)
-
-const db  = await connect();                              // boots in-process
-const hid = await db.open();
-const tid = await db.create(hid, "docs", [["body", 2]]);  // 2 = string
-await db.insert(hid, tid, ["a fast red fox leaps across the river"]);
-const hits = await db.lsearch(hid, tid, 0, 5, "fox");     // [{ rowId, score }]
-```
-
-## Performance (honest benchmarks)
-
-Numbers from bench/RESULTS.md and bench/HNSW_BENCH.md — every script reproducible from a clean checkout.
-
-- **1K-row aggregates:** CuttleDB-over-TCP wins SUM/COUNT/MIN/SELECT WHERE by 1.4-1.8x over SQLite in-process `:memory:`, despite paying for a TCP round-trip per query.
-- **Bulk INSERT (1K rows):** SQLite wins 8.4x — the per-row TCP cost dominates a small in-memory load. This is published as a loss, not hidden.
-- **HNSW vs brute-force at 100K x 128 dim:** 12.7x faster, recall@10 = 1.0.
-- **Top-10 brute-force over 10K vectors:** 2 ms.
-- **Binary size:** 392 KB (macOS arm64), 435 KB (Linux x64), 519 KB (Windows x64) — built `-march=x86-64-v3` for portable AVX2 baseline.
-
-## Docs
-
-- [Architecture](https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/ARCHITECTURE.md) — layer cake, data model, storage, retrieval modes
-- [Wire protocol](https://github.com/mikedconcepcion/CuttleDB/blob/main/PROTOCOL.md) — grammar for every verb
-- [Roadmap](https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/ROADMAP.md) — shipped + planned per version
-- [Why CuttleDB](https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/WHY_CUTTLEDB.md) — use case breakdown
-- [Deployment patterns](https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/DEPLOYMENT.md) — single-node, replicas, shards
-- [Benchmarks](https://github.com/mikedconcepcion/CuttleDB/blob/main/bench/RESULTS.md) — methodology
-- [Security policy](https://github.com/mikedconcepcion/CuttleDB/blob/main/SECURITY.md) — disclosure + sigstore verification
-- [Changelog](https://github.com/mikedconcepcion/CuttleDB/blob/main/CHANGELOG.md)
-
-## Comparison points
-
-- **vs SQLite + sqlite-vec:** SQLite + sqlite-vec is excellent for vector + lexical if you don't need server-side real-time push (`SUB`/`UNSUB` is a wire verb in CuttleDB, not an app layer). CuttleDB also fuses BM25 + vector into one RRF verb (`SEARCH`) and one Boolean DSL (`BSEARCH`), eliminating app-side fusion logic.
-- **vs Redis:** Redis is in-memory KV + data structures. CuttleDB adds first-class vector search, BM25, ACID transactions, and WAL durability — but pays for TCP just as Redis does. Different shape, similar wire-level semantics.
-- **vs Pinecone / Qdrant / Weaviate:** Those are vector-specialized services (often cloud-only or container-heavy). CuttleDB is a self-hosted single binary with vector search as one of several first-class modes (alongside lexical, hybrid, Boolean DSL).
-- **vs Elasticsearch:** ES is JVM-based, hundreds of MB, lexical-search-first. CuttleDB is <1 MB, vector + lexical + hybrid equally first-class.
-
-## Licensing
-
-- Repository (Python SDK, JavaScript SDK, docs, examples, benchmark scripts, wire protocol spec): **Apache-2.0**
-- Server binary: distributed under Apache-2.0 for use (development, production, commercial). Source for the database engine inside the binary is not published in the public repo; the binary plus the open adapters plus the wire protocol cover every supported integration.
-- Release binaries are **sigstore-signed** (cosign keyless flow) — verify via `.cosign.bundle` files attached to each GitHub Release.
-
-## Author + repository
-
-- Author: Mike Dela Concepcion
-- Repository: https://github.com/mikedconcepcion/CuttleDB
-- Docs site: https://mikedconcepcion.github.io/CuttleDB/
-- Latest release: https://github.com/mikedconcepcion/CuttleDB/releases/latest
-- Issues: https://github.com/mikedconcepcion/CuttleDB/issues
-- Security disclosure: GitHub Private Vulnerability Reporting at https://github.com/mikedconcepcion/CuttleDB/security/advisories/new
-
-## Version history
-
-- **v0.9.0** (2026-06-08) — Security depth + at-rest privacy. Opt-in TLS hardening (EC P-256/P-384 keys, `--tls-ciphers` allow-list, mutual-TLS via `--tls-client-ca`, certificate hot-reload); client-side encrypted columns (AES-256-GCM performed in the adapter, `enc:v1:` tokens, server stores only ciphertext — Python optional `cuttledb[crypto]` extra, JS zero-dependency). Both additive — no breaking changes to the v0.7/v0.8 surface.
-- **v0.8.0** (2026-06-02) — Bulk feature release. Composite secondary indexes + `FINDC` multi-column point lookup; string-column `UPDATE` (`UPDRS`/`UPDATES`); multi-column `GROUPBY` with `HAVING`/`ORDER`/`LIMIT`; real relational `JOIN` (hash equi-join, non-equi nested-loop, left/right/full outer); DDL inside transactions; full JS adapter retrieval parity. Snapshot format bumped to v5 (older snapshots still load).
-- **v0.7.0** (2026-05-28) — Stability + correctness release. Three structural refactors (canonical per-column row emitter, safe wire-buffer append helper, wire-format escape contract test) eliminate the bug classes the v0.6.0 fixes addressed point-wise. Official Docker image at ghcr.io/mikedconcepcion/cuttledb-server (distroless, ~25 MB, non-root UID 65532).
-- **v0.6.0** (2026-05-28) — Initial public release. Cross-platform binaries, sigstore signing, Apache-2.0, PyPI + npm + GitHub Releases.
-
-## Status
-
-Production-orientation, surface still expanding. Substrate (storage, retrieval, transactions, WAL, indexes) is tested and shipped. v1.0 ships when graph types and distributed CRDT sync land — see docs/ROADMAP.md for the path.
+- [Source code](https://github.com/mikedconcepcion/CuttleDB): the engine, the server and both clients
+- [All of this in one file](https://mikedconcepcion.github.io/CuttleDB/llms-full.txt)

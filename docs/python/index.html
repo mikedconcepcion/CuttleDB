@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cuttledb — Python client for CuttleDB</title>
+<meta name="description" content="The cuttledb package for Python: connecting, SQL, vector and word search, live events and every method.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/python/">
+<link rel="alternate" type="text/markdown" href="../../docs/python.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="cuttledb — Python client for CuttleDB">
+<meta property="og:description" content="The cuttledb package for Python: connecting, SQL, vector and word search, live events and every method.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/python/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="cuttledb — Python client for CuttleDB">
+<meta name="twitter:description" content="The cuttledb package for Python: connecting, SQL, vector and word search, live events and every method.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Python client",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/python/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "cuttledb — Python client for CuttleDB",
+   "description": "The cuttledb package for Python: connecting, SQL, vector and word search, live events and every method.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/python/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/python/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/" aria-current="page">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/python.md">This page in Markdown</a></p>
+
+<h1 id="cuttledb--python-client-for-cuttledb">cuttledb — Python client for CuttleDB</h1>
+<pre><code class="language-bash">pip install cuttledb
+</code></pre>
+<pre><code class="language-python">from cuttledb import CuttleDB, ColType
+
+with CuttleDB.connect(&quot;127.0.0.1&quot;, 7780) as db:
+    hid = db.open()
+    tid = db.create(hid, &quot;memory&quot;, [
+        (&quot;text&quot;,      ColType.STRING),
+        (&quot;embedding&quot;, ColType.VEC, 768),
+    ])
+
+    db.insert(hid, tid, [&quot;hello world&quot;, [0.1] * 768])
+
+    hits = db.knn(hid, tid, col=1, k=5, query=[0.1] * 768)
+    for row_id, score in hits:
+        print(score, db.get(hid, tid, row_id))
+</code></pre>
+<p>Or with SQL, values apart from the statement:</p>
+<pre><code class="language-python">db.sql(hid, &quot;CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)&quot;)
+db.sql_many(hid, &quot;INSERT INTO people (name, age) VALUES (?, ?)&quot;, [(&quot;Ana&quot;, 31), (&quot;Ben&quot;, None)])
+for row in db.sql(hid, &quot;SELECT name, age FROM people WHERE age &gt; ?&quot;, (30,)).dicts():
+    print(row[&quot;name&quot;], row[&quot;age&quot;])
+</code></pre>
+<p>What the SQL takes is listed in <a href="../../docs/sql/">SQL</a>.</p>
+<p>A CSV or JSON file goes into a table, which is made when it is not there, and a table or a <code>SELECT</code> goes out to one
+(<a href="../../docs/files/">CSV and JSON files</a>):</p>
+<pre><code class="language-bash">python -m cuttledb import people.csv
+python -m cuttledb export &quot;SELECT name, age FROM people&quot; people.json
+</code></pre>
+<p>See the full feature set and use cases in the
+<a href="https://github.com/mikedconcepcion/CuttleDB#readme">CuttleDB project README</a>.</p>
+<h2 id="api-surface">API surface</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Returns</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>CuttleDB.connect(host, port)</code></td>
+<td><code>CuttleDB</code></td>
+<td>classmethod, returns connected client; use as context manager</td>
+</tr>
+<tr>
+<td><code>db.open()</code></td>
+<td><code>int</code></td>
+<td>new handle id</td>
+</tr>
+<tr>
+<td><code>db.create(hid, name, [(col, type), …])</code></td>
+<td><code>int</code></td>
+<td>new table id</td>
+</tr>
+<tr>
+<td><code>db.sql(hid, statement, values=())</code></td>
+<td><code>SqlResult</code></td>
+<td><code>.rows</code>, <code>.columns</code>, <code>.dicts()</code>, <code>.first()</code>; <code>.changed</code>, <code>.last_id</code> for a write</td>
+</tr>
+<tr>
+<td><code>db.sql_many(hid, statement, rows)</code></td>
+<td><code>int</code></td>
+<td>one statement, many sets of values, pipelined; how many rows were changed</td>
+</tr>
+<tr>
+<td><code>db.import_file(hid, table, path)</code></td>
+<td><code>int</code></td>
+<td>a CSV, JSON or JSONL file into a table: all of its rows or none</td>
+</tr>
+<tr>
+<td><code>db.export_file(hid, table_or_select, path)</code></td>
+<td><code>int</code></td>
+<td>the other way; <code>import_text</code> and <code>export_text</code> do it with strings</td>
+</tr>
+<tr>
+<td><code>db.insert(hid, tid, values)</code></td>
+<td><code>int</code></td>
+<td>new row id</td>
+</tr>
+<tr>
+<td><code>db.insert_batch(hid, tid, rows)</code></td>
+<td><code>list[int]</code></td>
+<td>pipelined; bulk-load 1000 rows in &lt;40ms</td>
+</tr>
+<tr>
+<td><code>db.get(hid, tid, row_id)</code></td>
+<td><code>list[str]</code></td>
+<td>values returned as strings (no type coercion)</td>
+</tr>
+<tr>
+<td><code>db.count(hid, tid)</code></td>
+<td><code>int</code></td>
+<td>O(1)</td>
+</tr>
+<tr>
+<td><code>db.sum / .min / .max(hid, tid, col)</code></td>
+<td><code>float</code></td>
+<td>SUM O(1) for whole numbers; MIN/MAX SIMD</td>
+</tr>
+<tr>
+<td><code>db.fcount_gt(hid, tid, col, threshold)</code></td>
+<td><code>int</code></td>
+<td>SIMD predicate scan</td>
+</tr>
+<tr>
+<td><code>db.select_gt(hid, tid, col, threshold)</code></td>
+<td><code>list[list[str]]</code></td>
+<td>all matching rows</td>
+</tr>
+<tr>
+<td><code>db.knn(hid, tid, col, k, query)</code></td>
+<td><code>list[(row_id, score)]</code></td>
+<td>cosine, sorted desc</td>
+</tr>
+<tr>
+<td><code>db.delete(hid, tid, row_id)</code></td>
+<td><code>bool</code></td>
+<td>swap-with-last</td>
+</tr>
+<tr>
+<td><code>db.save(hid, path)</code> / <code>db.load(path)</code></td>
+<td><code>str</code> / <code>int</code></td>
+<td>binary snapshot</td>
+</tr>
+<tr>
+<td><code>db.sub(hid, tid)</code> / <code>db.unsub(hid, tid)</code></td>
+<td><code>str</code></td>
+<td>register/cancel push subscription</td>
+</tr>
+<tr>
+<td><code>db.poll_events(timeout)</code></td>
+<td><code>list[Event]</code></td>
+<td>drain pending push events</td>
+</tr>
+<tr>
+<td><code>with db.stream_events() as events: …</code></td>
+<td>iterator</td>
+<td>generator-style event loop</td>
+</tr>
+<tr>
+<td><code>db.log(hid, tid, since=0)</code></td>
+<td><code>(cursor, events)</code></td>
+<td>per-table change ring buffer</td>
+</tr>
+<tr>
+<td><code>db.ping() / db.hello() / db.info() / db.stats(...)</code></td>
+<td><code>str</code> / <code>dict</code></td>
+<td>server meta</td>
+</tr>
+</tbody>
+</table></div>
+<p>All methods raise <code>CuttleDBError</code> on <code>-ERR …</code> responses or protocol violations.</p>
+<h2 id="concurrency-model">Concurrency model</h2>
+<p><code>CuttleDB</code> is <strong>thread-compatible but not thread-safe</strong> — calls serialize
+through an internal lock, so multiple threads on one connection won't
+corrupt the wire protocol, but they will not run in parallel either. For
+parallel workloads, open one connection per worker. The server is
+multi-client (thread-per-connection) so this scales.</p>
+<h2 id="subscriptions-without-a-background-thread">Subscriptions without a background thread</h2>
+<p>The Python SDK is intentionally single-threaded. For real-time push:</p>
+<pre><code class="language-python">db.sub(hid, tid)
+
+# blocking loop with a poll interval
+while True:
+    for evt in db.poll_events(timeout=1.0):
+        handle(evt)
+</code></pre>
+<p>Or the generator form:</p>
+<pre><code class="language-python">with db.stream_events(poll_interval=0.1) as events:
+    for evt in events:
+        handle(evt)
+</code></pre>
+<p>If you need true background push (callbacks fired from a reader thread),
+wrap <code>poll_events</code> in your own thread — it's three lines.</p>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

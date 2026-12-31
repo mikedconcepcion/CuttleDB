@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Running CuttleDB on more than one machine</title>
+<meta name="description" content="Two ways to run several CuttleDB servers side by side, what each costs, and when to choose a distributed database.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/deployment/">
+<link rel="alternate" type="text/markdown" href="../../docs/deployment.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="Running CuttleDB on more than one machine">
+<meta property="og:description" content="Two ways to run several CuttleDB servers side by side, what each costs, and when to choose a distributed database.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/deployment/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Running CuttleDB on more than one machine">
+<meta name="twitter:description" content="Two ways to run several CuttleDB servers side by side, what each costs, and when to choose a distributed database.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "More than one machine",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/deployment/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Running CuttleDB on more than one machine",
+   "description": "Two ways to run several CuttleDB servers side by side, what each costs, and when to choose a distributed database.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/deployment/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/deployment/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/" aria-current="page">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/deployment.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#a-server-for-each-part-of-the-data">A server for each part of the data</a></li><li><a href="#recent-data-here-old-data-there">Recent data here, old data there</a></li><li><a href="#copies-for-reading">Copies for reading</a></li><li><a href="#when-to-choose-something-else">When to choose something else</a></li></ul></details>
+<h1 id="running-cuttledb-on-more-than-one-machine">Running CuttleDB on more than one machine</h1>
+<p>One CuttleDB server is one program with its data in memory. It does not copy itself to other machines, elect a leader
+or spread a table over several servers. When one machine is not enough, you put several servers side by side and
+decide which one holds what. Two arrangements work well.</p>
+<p><strong>Open the server first.</strong> Since 1.1.0 it answers its own machine only. To reach it from others, start it with
+<code>--bind 0.0.0.0</code> (or the address to listen on) and <code>--auth TOKEN</code>. <code>SAVE</code> and <code>LOAD</code> take paths inside the data folder
+(<code>--data-dir DIR</code>), and a web page needs <code>--allow-origin https://your.site</code>.</p>
+<h2 id="a-server-for-each-part-of-the-data">A server for each part of the data</h2>
+<p>Use this when the data outgrows one machine's memory, or the writes outgrow one server, and it parts naturally: by
+customer, by user, by region.</p>
+<pre><code>              your program
+        which server holds this key?
+          /          |          \
+     [server 0]  [server 1]  [server 2]     each with its own part, none knows the others
+</code></pre>
+<p>The Python and JavaScript clients have a <code>Cluster</code> that picks the server from a key:</p>
+<pre><code class="language-python">from cuttledb.cluster import Cluster
+
+cluster = Cluster.sharded([&quot;a.local:7780&quot;, &quot;b.local:7780&quot;, &quot;c.local:7780&quot;])
+db = cluster.shard_by(&quot;customer-42&quot;)          # always the same server for this key
+</code></pre>
+<p>What it costs you:</p>
+<ul>
+<li>A question over all the data is one question a server, and your program adds up the answers.</li>
+<li>A transaction holds within one server. Keep together what must change together.</li>
+<li>A fourth server means moving about a quarter of the keys, and your program does the moving.</li>
+<li>Give <code>shard_by</code> a function of your own. Python's <code>hash</code> of a text changes from one run to the next.</li>
+</ul>
+<h2 id="recent-data-here-old-data-there">Recent data here, old data there</h2>
+<p>Use this when most questions are about the last days and the rest is asked for now and then.</p>
+<pre><code>     writes, recent reads                   an old question
+            |                                     |
+       [hot server]  -- SAVE, once a night --&gt; [cold server]
+                          a file                started when needed, LOADs the file
+</code></pre>
+<p>A nightly job saves the day (<code>SAVE</code>), moves the file, and deletes the old rows from the hot server. The cold server is
+started on demand and <code>LOAD</code>s the file it is asked about.</p>
+<h2 id="copies-for-reading">Copies for reading</h2>
+<p>A <code>SAVE</code> file can be copied to other machines and loaded there. Such a copy is as old as the file: it does not follow
+the first server's changes. Version 0.9.0 shipped a small program, <code>cuttledb.replicate</code>, that tried to keep copies up
+to date. It could miss changes without saying so, and it was taken out in 1.1.0.</p>
+<h2 id="when-to-choose-something-else">When to choose something else</h2>
+<p>If every reader on every machine must see a write at once, if a transaction must span machines, or if a dead server
+must be replaced without a person, choose a database built for that, such as PostgreSQL with Citus, CockroachDB or
+FoundationDB.</p>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

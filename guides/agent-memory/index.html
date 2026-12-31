@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Give an AI agent a memory | CuttleDB</title>
+<meta name="description" content="A complete Python program that gives an AI agent a memory in CuttleDB: remember, recall by meaning or by word, and forget.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory/">
+<link rel="alternate" type="text/markdown" href="../../guides/agent-memory.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="Give an AI agent a memory | CuttleDB">
+<meta property="og:description" content="A complete Python program that gives an AI agent a memory in CuttleDB: remember, recall by meaning or by word, and forget.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Give an AI agent a memory | CuttleDB">
+<meta name="twitter:description" content="A complete Python program that gives an AI agent a memory in CuttleDB: remember, recall by meaning or by word, and forget.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Agent memory guide",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Give an AI agent a memory",
+   "description": "A complete Python program that gives an AI agent a memory in CuttleDB: remember, recall by meaning or by word, and forget.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/" aria-current="page">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../guides/agent-memory.md">This page in Markdown</a></p>
+
+<h1 id="give-an-ai-agent-a-memory">Give an AI agent a memory</h1>
+<p>An agent's memory is a table: what was said, who said it, when, and a vector that stands for its meaning. In CuttleDB
+that table answers by word and by meaning in the same <code>SELECT</code>, and a note you delete is gone from both searches at
+once, so the agent can't bring back what it was told to forget.</p>
+<p>Start the server with a folder for its log, so the memory is still there after a restart:</p>
+<pre><code class="language-bash">mkdir data
+./cuttledb-server --port 7780 --wal-dir ./data
+</code></pre>
+<h2 id="the-whole-program">The whole program</h2>
+<p>It runs as it is. Its <code>embed</code> only counts words, to keep the example free of a model; put your own embedding model
+there and set <code>SIZE</code> to the length of its vectors.</p>
+<pre><code class="language-python">import zlib
+from datetime import datetime, timezone
+from cuttledb import CuttleDB
+
+SIZE = 64
+
+def embed(text):
+    v = [0.0] * SIZE
+    for word in text.lower().split():
+        v[zlib.crc32(word.encode()) % SIZE] += 1.0
+    return v
+
+db = CuttleDB.connect(&quot;127.0.0.1&quot;, 7780)
+if int(db.info()[&quot;handles&quot;]) == 0:
+    db.open()                                  # the first run makes database 0; later runs find it
+h = 0
+db.sql(h, f&quot;&quot;&quot;CREATE TABLE IF NOT EXISTS memory
+              (id INTEGER PRIMARY KEY, at DATETIME, user TEXT, body TEXT, meaning VECTOR({SIZE}))&quot;&quot;&quot;)
+
+def remember(user, body):
+    now = datetime.now(timezone.utc).strftime(&quot;%Y-%m-%dT%H:%M:%SZ&quot;)
+    return db.sql(h, &quot;INSERT INTO memory (at, user, body, meaning) VALUES (?, ?, ?, ?)&quot;,
+                  [now, user, body, embed(body)]).last_id
+
+def recall(user, question, k=3):
+    return db.sql(h, &quot;&quot;&quot;SELECT id, body FROM memory WHERE user = ?
+                        ORDER BY meaning &lt;=&gt; ? LIMIT ?&quot;&quot;&quot;, [user, embed(question), k]).rows
+
+def recall_word(user, words, k=3):
+    return db.sql(h, &quot;&quot;&quot;SELECT id, body, SCORE() AS s FROM memory WHERE user = ? AND body MATCH ?
+                        ORDER BY s DESC LIMIT ?&quot;&quot;&quot;, [user, words, k]).rows
+
+def forget(note):
+    return db.sql(h, &quot;DELETE FROM memory WHERE id = ?&quot;, [note]).changed
+
+tea = remember(&quot;ana&quot;, &quot;Ana drinks green tea in the morning&quot;)
+remember(&quot;ana&quot;, &quot;Ana moved to Cebu in March&quot;)
+remember(&quot;ben&quot;, &quot;Ben drinks coffee&quot;)
+
+print(recall(&quot;ana&quot;, &quot;what tea in the morning&quot;, k=1))     # the note about tea
+print(recall_word(&quot;ana&quot;, &quot;Cebu&quot;))                        # the note about Cebu
+forget(tea)
+print(recall_word(&quot;ana&quot;, &quot;tea&quot;))                         # []
+</code></pre>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

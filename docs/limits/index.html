@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Limits | CuttleDB</title>
+<meta name="description" content="What CuttleDB does not do or stops at: sizes, isolation, transactions, durability, platforms, and where other tools are faster.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/limits/">
+<link rel="alternate" type="text/markdown" href="../../docs/limits.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="Limits | CuttleDB">
+<meta property="og:description" content="What CuttleDB does not do or stops at: sizes, isolation, transactions, durability, platforms, and where other tools are faster.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/limits/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Limits | CuttleDB">
+<meta name="twitter:description" content="What CuttleDB does not do or stops at: sizes, isolation, transactions, durability, platforms, and where other tools are faster.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Limits",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/limits/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Limits",
+   "description": "What CuttleDB does not do or stops at: sizes, isolation, transactions, durability, platforms, and where other tools are faster.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/limits/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/limits/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/" aria-current="page">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/limits.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#sizes">Sizes</a></li><li><a href="#behaviour-to-know">Behaviour to know</a></li><li><a href="#where-it-is-slower-than-others-measured-on-one-machine-benchmarks">Where it is slower than others (measured on one machine; Benchmarks)</a></li><li><a href="#platforms">Platforms</a></li></ul></details>
+<h1 id="limits">Limits</h1>
+<p>What CuttleDB does not do, or stops at. Each is stated so you can plan around it.</p>
+<h2 id="sizes">Sizes</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th></th>
+<th>limit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>open databases (handles) in one server</td>
+<td>256</td>
+</tr>
+<tr>
+<td>tables in a database</td>
+<td>256</td>
+</tr>
+<tr>
+<td>columns in a table</td>
+<td>32</td>
+</tr>
+<tr>
+<td>one command line</td>
+<td>65,534 bytes with its line end</td>
+</tr>
+<tr>
+<td>memory of one database</td>
+<td>2 GiB less 64 KiB; the data lives in memory. The last 128 KiB of it are kept for giving back the room of deleted text</td>
+</tr>
+<tr>
+<td>changes in one transaction</td>
+<td>4,096 undo entries and lines together: about 2,048 single-row inserts</td>
+</tr>
+<tr>
+<td><code>INSERTS</code></td>
+<td>tables of at most 16 columns, all INT or FLOAT, with no index</td>
+</tr>
+<tr>
+<td>subscriptions of one connection</td>
+<td>16</td>
+</tr>
+<tr>
+<td>changes kept for <code>LOG</code></td>
+<td>the last 1,024</td>
+</tr>
+<tr>
+<td>connections</td>
+<td>1,024 unless <code>--max-conn</code> says otherwise</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="behaviour-to-know">Behaviour to know</h2>
+<ul>
+<li><strong>Data lives in memory.</strong> The write-ahead log (<code>--wal-dir</code>) makes it survive a crash; without it, only <code>SAVE</code> does.
+  By default the log is synced every 20 ms: a power cut can lose that much and the time the disk takes for two syncs
+  (under a millisecond on an SSD, 0.1 to 0.7 s on a busy hard disk). <code>--wal-sync always</code> waits for the disk.</li>
+<li><strong>One write at a time.</strong> Reads run side by side; a write waits for the reads in progress and holds the next ones. A
+  long command holds up writes until it ends: a command has no time limit.</li>
+<li><strong>Deleted and replaced text</strong> is given back in one go, now and then: when the text store has doubled, or little room
+  is left. All clients wait meanwhile, 0.2 s for 100 MB of live text in a million rows (measured on one machine). Its
+  memory is used again by the same database and not returned to the system. An open transaction puts it off.</li>
+<li><strong>A text that many rows share</strong> (<code>UPDATES</code> sets it once for all of them) is kept once in memory. A snapshot has it
+  once a row, so the file can be much larger than the memory. From a file of 512 MB or less, <code>LOAD</code> and a restart make
+  a copy a row: the memory is then about the file's size. From a larger one they keep a text longer than 32 bytes once
+  again; loading such a file takes about 1.6 times as long.</li>
+<li><strong>Files that cannot be read stop the server</strong> at its start, with a message that names the file; nothing is changed. A
+  snapshot has no checksum: a letter changed inside it is not noticed. A log that is damaged in its middle ends there;
+  how much was cut off is said. Copy a database's <code>.cuttledb-snap</code> and <code>.cuttledb-wal</code> together: a snapshot without its
+  log is not read.</li>
+<li><strong>Near 2 GiB a restart can need more room than before.</strong> Texts of tens of thousands of letters in several columns may
+  be packed worse. The server then stops with the message above and the files are whole, but it cannot open them. Keep
+  a database with such texts under 1 GiB.</li>
+<li><strong>One transaction writes to a database at a time.</strong> From its first change to its end, writes from other connections
+  wait up to 5 seconds (<code>CDB_BUSY_MS</code> sets the milliseconds) and are then refused. A connection that leaves a
+  transaction open holds up every writer of that database. Other databases go on.</li>
+<li><strong>Reads are not isolated.</strong> They never wait, and they see the changes of a transaction that is still open. There is
+  no isolation level to choose.</li>
+<li><strong>Transactions</strong> see their own changes and are taken back whole. An <code>INSERT</code>
+  inside a transaction, and the <code>ROLLBACK</code> of a <code>DELETE</code>, drop the table's vector and text indexes. A text index is
+  made again by the next search. A vector index is yours to build again; until then a search looks at every row.</li>
+<li><strong>Numbers are 64-bit doubles.</strong> An <code>INT</code> column holds whole numbers under 2^53 (9,007,199,254,740,992) in magnitude,
+  exactly, and refuses the rest. A <code>FLOAT</code> column holds 15 to 17 digits: 0.1 is the nearest double, as in most programs,
+  so for money keep cents in an <code>INT</code> column. Larger or exact values belong in a text column.</li>
+<li><strong><code>SUM</code> of a column with fractions reads the whole column</strong>, about 5 ms a million rows; of whole numbers it is
+  instant. Group sums and averages of whole numbers past 2^53 are rounded.</li>
+<li><strong>A small SQL</strong>, with an exact list of what it takes and its own limits: <a href="../../docs/sql/">SQL</a>. Programs written for SQLite
+  or PostgreSQL do not run on it unchanged.</li>
+<li><strong>Security.</strong> The server is meant for a trusted network or this machine. Off this machine, use <code>--auth</code> with a long
+  random token, and TLS (an opt-in build).</li>
+</ul>
+<h2 id="where-it-is-slower-than-others-measured-on-one-machine-benchmarks">Where it is slower than others (measured on one machine; <a href="../../docs/benchmarks/">Benchmarks</a>)</h2>
+<ul>
+<li>Single-row inserts inside a transaction, reads of one row in a small table, and finding rows by an indexed word:
+  SQLite is faster.</li>
+<li>Vector search one query at a time through an index, many queries at once, and building an index: FAISS is faster.</li>
+<li>Text search for several words or a rare word: Tantivy is faster.</li>
+<li><code>GROUPBY</code> with 100,000 groups: DuckDB is faster (at ten million rows its 2.0.1; its 1.5.6 is level).</li>
+</ul>
+<h2 id="platforms">Platforms</h2>
+<ul>
+<li><strong>Windows, x86-64:</strong> every test runs here.</li>
+<li><strong>Linux, x86-64:</strong> builds from source with clang. The replies to 134 recorded streams (7.35 million) are the same
+  as on Windows, and the server's safety, log and writing checks pass. That was measured under WSL 1, Windows's own
+  implementation of Linux's calls, not yet on a Linux kernel.</li>
+<li><strong>macOS and ARM:</strong> not tested. On ARM the engine would be interpreted, far slower.</li>
+<li>There is no WebAssembly build of this engine.</li>
+</ul>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

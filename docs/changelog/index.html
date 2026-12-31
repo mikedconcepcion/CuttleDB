@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Changelog | CuttleDB</title>
+<meta name="description" content="What changed in each version of CuttleDB, with the faults that were fixed.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/changelog/">
+<link rel="alternate" type="text/markdown" href="../../docs/changelog.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="Changelog | CuttleDB">
+<meta property="og:description" content="What changed in each version of CuttleDB, with the faults that were fixed.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/changelog/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Changelog | CuttleDB">
+<meta name="twitter:description" content="What changed in each version of CuttleDB, with the faults that were fixed.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Changelog",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/changelog/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Changelog",
+   "description": "What changed in each version of CuttleDB, with the faults that were fixed.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/changelog/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/changelog/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/" aria-current="page">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/changelog.md">This page in Markdown</a></p>
+
+<h1 id="changelog">Changelog</h1>
+<p>What changed in CuttleDB, by version. The versions follow <a href="https://semver.org/">Semantic Versioning</a>.</p>
+<h2 id="110---2026-12-29">[1.1.0] - 2026-12-29</h2>
+<p>A new engine, and a small SQL on top of it. The engine now runs on
+<a href="https://github.com/mikedconcepcion/Trine">Trine</a> 1.1.2, a sandboxed virtual machine with a compiler inside. The
+commands, the client libraries and 0.9.0's files work as before, apart from what is listed here. The last published
+version was 0.9.0; 1.0.0 stayed on our machines. If you run 0.9.0, read <a href="../../docs/upgrading/">Upgrading from 0.9.0</a> first.</p>
+<h3 id="check-these-when-you-upgrade">Check these when you upgrade</h3>
+<ul>
+<li><strong>Numbers are kept as you write them.</strong> 0.9.0 read every number as a 32-bit whole number, so 2.75 was stored as 2 and
+  3000000000 as -1294967296. A <code>FLOAT</code> column now holds the nearest double, an <code>INT</code> column a whole number under 2^53,
+  and text where a number belongs is refused with <code>-ERR bad number: column N</code>.</li>
+<li><strong>The server answers this machine only</strong>, until <code>--bind</code> names another address.</li>
+<li><strong>A web page needs your permission to connect.</strong> List its site with <code>--allow-origin</code>.</li>
+<li><strong><code>SAVE</code> and <code>LOAD</code> stay inside a data folder</strong>, the one the server starts in or the one <code>--data-dir</code> names.</li>
+<li><strong>A misspelled option stops the server</strong> with a message. A forgotten <code>--auth</code> token used to start it without a
+  password.</li>
+<li><strong>TLS is 1.2 with forward secrecy only</strong>, so old clients that offer nothing newer cannot connect.</li>
+<li><strong>A subscriber that stops reading is disconnected.</strong> It used to freeze every writer.</li>
+<li><strong>An open transaction keeps other writers out of its database.</strong> They wait up to 5 seconds and are then refused with
+  <code>-ERR busy</code>. They used to go ahead, and a <code>ROLLBACK</code> could then damage their rows.</li>
+<li><strong>The experimental machine-learning commands are gone</strong> (<code>EXEC</code>, <code>MATMUL</code>, <code>MATMUL_B</code>, <code>FLASH_ATTN_B</code>), and so is
+  <code>cuttledb.replicate</code>, which could miss changes without saying so.</li>
+</ul>
+<h3 id="added">Added</h3>
+<ul>
+<li><strong>A small SQL.</strong> Tables with <code>PRIMARY KEY</code>, <code>UNIQUE</code>, <code>NOT NULL</code> and <code>DEFAULT</code>, <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>,
+  transactions, and <code>SELECT</code> with joins, grouping, sorting and limits. Search by word and by meaning works inside the
+  same <code>SELECT</code>. <a href="../../docs/sql/">SQL</a> is the exact list.</li>
+<li><strong><code>sql</code> and <code>sql_many</code></strong> in the Python client, <code>sql</code> and <code>sqlMany</code> in the JavaScript one.</li>
+<li><strong>CSV and JSON files.</strong> <code>python -m cuttledb import people.csv</code> makes a table from a file, and <code>export</code> writes a table
+  or the answer of a <code>SELECT</code>. Both clients do it from a program too. All rows go in or none, and an error names the
+  line. <a href="../../docs/files/">CSV and JSON files</a> has the rules.</li>
+<li><strong><code>INSERTS</code></strong>, which stores many rows of numbers from one line, all of them or none.</li>
+<li><strong>A library for C programs:</strong> <code>libcuttledb.a</code> and <code>cdb.h</code>, with the engine inside.</li>
+<li><strong>Server options:</strong> <code>--bind</code>, <code>--allow-origin</code>, <code>--data-dir</code>, <code>--file-paths</code>, <code>--auth-tries</code>, <code>--threads</code>.</li>
+</ul>
+<h3 id="faster">Faster</h3>
+<p>Large scans, group-bys and full vector searches spread over the machine's cores by themselves. Text search, joins and
+transactions on disk are faster too. <a href="../../docs/benchmarks/">Benchmarks</a> has the figures, with the cases where
+other tools win.</p>
+<h3 id="fixed">Fixed</h3>
+<p>Writes that could be lost:</p>
+<ul>
+<li>An acknowledged write could be missing or changed after a restart, when it held a NUL or a carriage return, ended in
+  <code>HTTP/1.1</code>, or followed a damaged piece of the log. A checkpoint could also save rows of a transaction still open.</li>
+<li>A write the log could not take was answered <code>+OK</code>. It is now <code>-ERR wal</code>, and the server stops.</li>
+<li>A server that could not read its files started empty and later wrote over them. It now names the file and stops.</li>
+<li>A connection that ended inside a transaction kept its changes in memory, and they never reached the log.</li>
+<li>Two connections that wrote to one database at once, one of them inside a transaction, could lose committed rows or
+  keep rows that <code>ROLLBACK</code> had taken back. A write now waits until the other connection's transaction ends.</li>
+</ul>
+<p>Wrong answers:</p>
+<ul>
+<li>After <code>ROLLBACK</code> of a <code>DELETE</code>, searches missed the rows that came back.</li>
+<li><code>FINDC</code> could return wrong rows after an <code>UPDATE</code> of a column in its index, or after a <code>ROLLBACK</code>.</li>
+<li>Strings of 8,192 bytes and more were misread from a snapshot.</li>
+<li><code>GROUPBY ... ORDER</code> and text search put equal results in an order that depended on the C library. The order is now
+  the same every time.</li>
+<li>Pushed events could cut into a long reply, and a long WebSocket reply could break the connection.</li>
+</ul>
+<p>Crashes and stalls:</p>
+<ul>
+<li><code>MIN</code> and <code>MAX</code> of a text or vector column, a <code>WHERE</code> on a vector column, an <code>ALTER</code> to a negative width and a deeply
+  nested <code>BSEARCH</code> each ended the server.</li>
+<li>On Windows two servers could run on one port, each with some of the clients. The second one now stops and says why.</li>
+<li>A client that did not read its replies blocked every write. A burst of idle connections could end a Linux server.</li>
+<li>The memory of deleted and replaced text was never used again.</li>
+</ul>
+<p>Clients:</p>
+<ul>
+<li>Python's <code>send_batch</code> stopped at the first refusal in a batch, and every later call got the answer of the one before.</li>
+<li>JavaScript over a WebSocket puts a long answer from an older server together again.</li>
+</ul>
+<h2 id="older-versions">Older versions</h2>
+<p>0.9.0 and everything before it are in
+<a href="https://github.com/mikedconcepcion/CuttleDB/blob/v0.9.0/CHANGELOG.md">the changelog of 0.9.0</a>.</p>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

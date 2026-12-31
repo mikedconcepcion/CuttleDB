@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CuttleDB — JavaScript / TypeScript SDK</title>
+<meta name="description" content="The cuttledb package for Node and the browser: connecting over TCP or WebSocket, SQL, search and live events.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/javascript/">
+<link rel="alternate" type="text/markdown" href="../../docs/javascript.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="CuttleDB — JavaScript / TypeScript SDK">
+<meta property="og:description" content="The cuttledb package for Node and the browser: connecting over TCP or WebSocket, SQL, search and live events.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/javascript/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="CuttleDB — JavaScript / TypeScript SDK">
+<meta name="twitter:description" content="The cuttledb package for Node and the browser: connecting over TCP or WebSocket, SQL, search and live events.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "JavaScript client",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/javascript/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "CuttleDB — JavaScript / TypeScript SDK",
+   "description": "The cuttledb package for Node and the browser: connecting over TCP or WebSocket, SQL, search and live events.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/javascript/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/javascript/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/" aria-current="page">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/javascript.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#quickstart">Quickstart</a></li><li><a href="#sql">SQL</a></li><li><a href="#csv-and-json">CSV and JSON</a></li><li><a href="#browser-websocket">Browser (WebSocket)</a></li><li><a href="#five-retrieval-modes">Five retrieval modes</a></li><li><a href="#cuttlesearch-client-optional">CuttleSearch client (optional)</a></li><li><a href="#whats-in-the-box">What&#x27;s in the box</a></li><li><a href="#compatibility">Compatibility</a></li><li><a href="#links">Links</a></li><li><a href="#license">License</a></li></ul></details>
+<h1 id="cuttledb--javascript--typescript-sdk">CuttleDB — JavaScript / TypeScript SDK</h1>
+<blockquote>
+<p>Embedded realtime database with vector search, BM25, hybrid retrieval,
+WAL durability, and per-table change streams. ESM only. Works in
+Node (TCP / WebSocket) and the browser (WebSocket).</p>
+</blockquote>
+<pre><code class="language-bash">npm install cuttledb
+</code></pre>
+<p>This package is the <strong>client SDK</strong>. It talks to a <code>cuttledb-server</code>
+process over TCP or WebSocket. Get the server binary from
+<a href="https://github.com/mikedconcepcion/CuttleDB/releases/latest">GitHub Releases</a>
+or pull the official Docker image:</p>
+<pre><code class="language-bash">docker run --rm -p 127.0.0.1:7780:7780 ghcr.io/mikedconcepcion/cuttledb-server:latest
+</code></pre>
+<h2 id="quickstart">Quickstart</h2>
+<pre><code class="language-js">import { CuttleDB, ColType } from &quot;cuttledb&quot;;
+
+const db = new CuttleDB({ transport: &quot;tcp&quot;, host: &quot;127.0.0.1&quot;, port: 7780 });
+await db.connect();
+
+const hid = await db.open();
+const tid = await db.create(hid, &quot;memory&quot;, [
+    [&quot;text&quot;,      ColType.STRING],
+    [&quot;embedding&quot;, ColType.VEC, 768],
+]);
+
+await db.insert(hid, tid, [&quot;hello world&quot;, new Array(768).fill(0.1)]);
+
+const hits = await db.knn(hid, tid, 1, 5, new Array(768).fill(0.1));
+console.log(hits);  // [{ rowId: 0, score: 1.0 }]
+</code></pre>
+<h2 id="sql">SQL</h2>
+<pre><code class="language-js">const { rows } = await db.sql(hid, &quot;SELECT id, name FROM people WHERE age &gt; ?&quot;, [30]);
+</code></pre>
+<p>Values travel apart from the statement, so what a user typed never becomes a command. What the SQL takes is
+listed in <a href="../../docs/sql/">SQL</a>.</p>
+<h2 id="csv-and-json">CSV and JSON</h2>
+<pre><code class="language-js">await db.importFile(hid, &quot;people&quot;, &quot;people.csv&quot;);           // makes the table when it is not there
+await db.exportFile(hid, &quot;SELECT name, age FROM people&quot;, &quot;people.json&quot;);
+</code></pre>
+<p>All rows go in, or none and the error names the line. In a browser, <code>importText</code> and <code>exportText</code> do the same with
+strings. The options are in <a href="../../docs/files/">CSV and JSON files</a>.</p>
+<h2 id="browser-websocket">Browser (WebSocket)</h2>
+<pre><code class="language-js">import { CuttleDB } from &quot;cuttledb&quot;;
+
+const db = new CuttleDB({ transport: &quot;ws&quot;, url: &quot;ws://localhost:7780&quot; });
+await db.connect();
+// ...same API as above
+</code></pre>
+<h2 id="five-retrieval-modes">Five retrieval modes</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Method</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>db.knn(hid, tid, col, k, query)</code></td>
+<td>Vector search — AVX2 cosine or HNSW</td>
+</tr>
+<tr>
+<td><code>db.lsearch(hid, tid, col, k, query)</code></td>
+<td>BM25 lexical search</td>
+</tr>
+<tr>
+<td><code>db.search(hid, tid, opts)</code></td>
+<td>RRF hybrid: vector + lexical fused server-side</td>
+</tr>
+<tr>
+<td><code>db.bsearch(hid, tid, k, expr)</code></td>
+<td>Boolean DSL — filters + scoring atoms</td>
+</tr>
+<tr>
+<td><code>db.knn(..., {where})</code></td>
+<td>Predicate-filtered KNN</td>
+</tr>
+</tbody>
+</table></div>
+<p>Real-time:</p>
+<pre><code class="language-js">const stream = await db.subscribe(hid, tid);
+for await (const evt of stream) {
+    // evt = { table, op: &quot;INSERT&quot;|&quot;UPDATE&quot;|&quot;DELETE&quot;, rowId, ... }
+}
+</code></pre>
+<h2 id="cuttlesearch-client-optional">CuttleSearch client (optional)</h2>
+<p>If you also run <a href="https://github.com/mikedconcepcion/CuttleSearch">CuttleSearch</a> —
+the read-only BM25 HTTP search service — this package ships a tiny client so
+you don't have to hand-roll <code>fetch</code> + JSON parsing. It's a <em>separate</em> service
+(HTTP, default port 8787), so it's a separate import, not a method on <code>CuttleDB</code>:</p>
+<pre><code class="language-js">import { CuttleSearchClient } from &quot;cuttledb/search&quot;;
+
+const cs = new CuttleSearchClient(&quot;http://localhost:8787&quot;);
+const res = await cs.search(&quot;quarterly revenue&quot;, { k: 5 });
+for (const hit of res.hits) console.log(hit.id, hit.score);
+</code></pre>
+<p>Errors surface as <code>CuttleSearchError</code> with <code>.status</code> and <code>.code</code> (e.g. <code>400</code>
+<code>bad_request</code>, <code>501</code> <code>not_implemented</code>). Zero deps — uses native <code>fetch</code>.</p>
+<h2 id="whats-in-the-box">What's in the box</h2>
+<ul>
+<li>ESM-only — <code>import</code>, no <code>require</code></li>
+<li>Zero runtime dependencies</li>
+<li>TCP + WebSocket transports</li>
+<li>Full verb coverage: KNN, LSEARCH, SEARCH, BSEARCH, FINDC, JOIN, GROUPBY,
+  transactions (incl. DDL), indexes, change feed, multi-token AUTH</li>
+<li><code>Cluster</code> adapter for client-side composition across multiple
+  CuttleDB instances</li>
+<li><code>CuttleSearchClient</code> for the optional CuttleSearch HTTP search service</li>
+</ul>
+<h2 id="compatibility">Compatibility</h2>
+<ul>
+<li>Node ≥ 18</li>
+<li>Browser: any with <code>WebSocket</code> + native <code>BigInt</code></li>
+<li>Server: take the client and the server of the same version. Numbers
+  with fractions and <code>sql()</code> need both at 1.1.0 or later.</li>
+</ul>
+<h2 id="links">Links</h2>
+<ul>
+<li>Repository: https://github.com/mikedconcepcion/CuttleDB</li>
+<li>Wire protocol: https://github.com/mikedconcepcion/CuttleDB/blob/main/PROTOCOL.md</li>
+<li>Architecture: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/ARCHITECTURE.md</li>
+<li>SQL: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/SQL.md</li>
+<li>CSV and JSON files: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/FILES.md</li>
+<li>Security + signature verification: https://github.com/mikedconcepcion/CuttleDB/blob/main/SECURITY.md</li>
+<li>Changelog: https://github.com/mikedconcepcion/CuttleDB/blob/main/CHANGELOG.md</li>
+</ul>
+<h2 id="license">License</h2>
+<p>Apache-2.0 — see <a href="https://github.com/mikedconcepcion/CuttleDB/blob/release-1.1.0/LICENSE"><code>LICENSE</code></a>.</p>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How CuttleDB is built</title>
+<meta name="description" content="How CuttleDB is built: a C server around an engine in Trine assembly, columns in memory, indexes, and a log on disk.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/architecture/">
+<link rel="alternate" type="text/markdown" href="../../docs/architecture.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="How CuttleDB is built">
+<meta property="og:description" content="How CuttleDB is built: a C server around an engine in Trine assembly, columns in memory, indexes, and a log on disk.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/architecture/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="How CuttleDB is built">
+<meta name="twitter:description" content="How CuttleDB is built: a C server around an engine in Trine assembly, columns in memory, indexes, and a log on disk.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Architecture",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/architecture/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "How CuttleDB is built",
+   "description": "How CuttleDB is built: a C server around an engine in Trine assembly, columns in memory, indexes, and a log on disk.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/architecture/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/architecture/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/" aria-current="page">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/architecture.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-engine">The engine</a></li><li><a href="#the-data">The data</a></li><li><a href="#finding-things">Finding things</a></li><li><a href="#staying-safe-on-disk">Staying safe on disk</a></li><li><a href="#one-write-at-a-time">One write at a time</a></li></ul></details>
+<h1 id="how-cuttledb-is-built">How CuttleDB is built</h1>
+<p>CuttleDB is one program. It holds the data in memory, writes a log to disk when you ask for one, and answers a simple
+line protocol over TCP and WebSocket on one port. It needs nothing else installed.</p>
+<pre><code>   your program: Python, JavaScript, or anything that opens a socket
+                              |
+                 one line in, one answer out        PROTOCOL.md
+                              |
+   +--------------------------v---------------------------+
+   |  the server, in C                    trine/host/     |
+   |  connections, TLS, tokens, limits, /health, /metrics |
+   |  the log on disk, worker threads                     |
+   +--------------------------+---------------------------+
+                              |
+   +--------------------------v---------------------------+
+   |  the engine, in Trine assembly       trine/engine/   |
+   |  tables, indexes, transactions, SQL, search          |
+   +------------------------------------------------------+
+</code></pre>
+<h2 id="the-engine">The engine</h2>
+<p>Everything that touches your data is written in the assembly language of
+<a href="https://github.com/mikedconcepcion/Trine">Trine</a>, a sandboxed virtual machine. At the start Trine checks the engine and
+compiles it to machine code, which takes about 23 ms. The engine reaches only the memory the server lends it, and every
+access is checked, so a mistake in the engine stops a command instead of reading or writing where it should not.</p>
+<h2 id="the-data">The data</h2>
+<p>A database is a set of tables, and a table is a set of columns. Each column keeps its values side by side in memory,
+which makes reading one column of many rows fast.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Kept as</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>whole number, decimal number, point in time</td>
+<td>a 64-bit double</td>
+</tr>
+<tr>
+<td>text</td>
+<td>its bytes in the database's text store</td>
+</tr>
+<tr>
+<td>vector</td>
+<td>32-bit numbers, side by side</td>
+</tr>
+</tbody>
+</table></div>
+<p>The database keeps the row count and the sums of whole-number columns as rows change, so <code>COUNT</code> and <code>SUM</code> do not read
+the rows. Deleting a row moves the last row into its place.</p>
+<h2 id="finding-things">Finding things</h2>
+<ul>
+<li><strong>A value:</strong> a hash index on a text column, or on several columns together. <code>PRIMARY KEY</code> and <code>UNIQUE</code> are such
+  indexes with a rule.</li>
+<li><strong>Words:</strong> an inverted index with BM25 scores.</li>
+<li><strong>Meaning:</strong> cosine similarity over every vector, or an HNSW graph, which is faster on many rows and approximate.</li>
+<li><strong>Everything else</strong> is a scan. Large scans, group-bys and vector searches are divided among the machine's cores.</li>
+</ul>
+<h2 id="staying-safe-on-disk">Staying safe on disk</h2>
+<p>With <code>--wal-dir</code> every change goes to a log before it is acknowledged, and the server reads it back when it starts. A
+transaction is one unit there: a crash in its middle leaves none of it. When the log has grown, the server writes a
+snapshot and starts a new log. How often the log is forced to the disk is <code>--wal-sync</code>: every 20 ms unless you say
+otherwise, or <code>always</code>.</p>
+<h2 id="one-write-at-a-time">One write at a time</h2>
+<p>Reads run side by side and writes take turns. A reply is sent after the write lock is given back, so a slow client
+holds up nobody else.</p>
+<p>What it stops at is in <a href="../../docs/limits/">Limits</a>.</p>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CuttleDB&#x27;s engine and server</title>
+<meta name="description" content="How to build CuttleDB&#x27;s server and C library from source on Windows and Linux, and how to run its checks.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/build/">
+<link rel="alternate" type="text/markdown" href="../../docs/build.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="CuttleDB&#x27;s engine and server">
+<meta property="og:description" content="How to build CuttleDB&#x27;s server and C library from source on Windows and Linux, and how to run its checks.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/build/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="CuttleDB&#x27;s engine and server">
+<meta name="twitter:description" content="How to build CuttleDB&#x27;s server and C library from source on Windows and Linux, and how to run its checks.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Build from source",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/build/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "CuttleDB's engine and server",
+   "description": "How to build CuttleDB's server and C library from source on Windows and Linux, and how to run its checks.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/build/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/build/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/" aria-current="page">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/build.md">This page in Markdown</a></p>
+
+<h1 id="cuttledbs-engine-and-server">CuttleDB's engine and server</h1>
+<p>The database is written in the assembly language of <a href="https://github.com/mikedconcepcion/Trine">Trine</a>, a sandboxed
+virtual machine with a compiler inside. At start, Trine checks the engine and compiles it to machine code. The server
+around it is C.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>folder</th>
+<th>what is in it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>engine/</code></td>
+<td>the engine: <code>*.tasm</code>, joined into one file by <code>build.py</code>, which lists them in their order</td>
+</tr>
+<tr>
+<td><code>host/</code></td>
+<td>the server and the library in C: connections, TLS, the write-ahead log, worker threads</td>
+</tr>
+<tr>
+<td><code>check/</code></td>
+<td>checks that need nothing but this repository and Trine</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="build">Build</h2>
+<p>You need Python 3, a C compiler (Windows: MSYS2's mingw64 <code>gcc</code>; Linux, x86-64: <code>clang</code>) and Trine 1.1.2's source:</p>
+<pre><code class="language-bash">git clone --branch v1.1.2 https://github.com/mikedconcepcion/Trine ../Trine-1.1.2
+cd trine
+export TRINE_SRC=/full/path/to/Trine-1.1.2      # the library and its check read it too
+sh host/build.sh                                # on Linux: CC=clang before it
+./build/cuttledb-server --port 7780
+</code></pre>
+<p><code>CDB_WITH_TLS=1</code> adds <code>cuttledb-server-tls</code>, over BearSSL 0.6 (<code>BEARSSL</code> names its folder). <code>sh host/lib.sh</code>, after the
+build, makes the library a C program links: <code>build/kit/lib/libcuttledb.a</code> and <code>include/cdb.h</code>.</p>
+<h2 id="check">Check</h2>
+<pre><code class="language-bash">python -I check/sqlhand.py                                         # SQL: cases worked out by hand
+python -I check/sql1.py --n 20000 --seed 1                         # SQL: random expressions, beside SQLite
+python -I check/sql1.py --dbs 100 --n 200 --seed 1                 # SQL: random databases, beside SQLite
+python -I check/sqledge.py                                         # SQL: the greatest and the oddest numbers
+python -I check/sqlnear.py --dbs 60 --seed 1                       # SQL: words and distances
+python -I check/txwait.py                                          # transactions of several connections at once
+python -I check/num1.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-8          # numbers
+python -I check/num1_find.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-40    # finds, joins, filters
+bash check/lib_check.sh                                                                         # the library
+</code></pre>
+<p>On Windows the programs end in <code>.exe</code> and the scripts want full paths (<code>C:/...</code>). The clients' tests are in
+<code>adapters/python/tests</code> and <code>adapters/tests</code>; start their server with <code>--file-paths any</code>, since some of them save to a
+temporary folder.</p>
+<h2 id="two-rules-the-comments-name">Two rules the comments name</h2>
+<ul>
+<li><strong>The hot-loop rule.</strong> A loop that runs once a row keeps its references in <code>r16</code>, <code>r21</code> and <code>r28</code>. The compiler checks
+  those once, before the loop, and not at every access.</li>
+<li><strong>The placement rule.</strong> Where the compiled code falls in memory changes a command's time by up to 17%. New code goes
+  into a file of <code>LAST</code> in <code>build.py</code>, after everything else; in the files before it only the targets of calls change,
+  or an instruction is replaced by one of the same length. A way out of such a file into older code is a <code>tail</code>.</li>
+</ul>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

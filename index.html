@@ -1,882 +1,344 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CuttleDB — embedded realtime database with vector search</title>
-<meta name="description" content="Embedded realtime database with vector search, WAL durability, and event streaming. One self-contained binary, no external runtime dependencies. Five-mode retrieval, ACID transactions, sigstore-signed releases.">
-<meta name="keywords" content="embedded database, vector database, vector search, HNSW, BM25, hybrid retrieval, reciprocal rank fusion, RRF, Boolean DSL, realtime database, WAL, write-ahead log, ACID, pub-sub, agent memory, RAG, retrieval-augmented generation, SQLite alternative, Redis alternative, Pinecone alternative, Elasticsearch alternative, sigstore, cosign, Apache-2.0">
-<meta name="author" content="Mike Dela Concepcion">
-<meta property="og:title" content="CuttleDB — embedded realtime database with vector search">
-<meta property="og:description" content="Embedded realtime database with vector search, WAL durability, and event streaming. One self-contained binary. No external runtime dependencies.">
+<title>CuttleDB: a SQL database with word search, vector search and live updates</title>
+<meta name="description" content="CuttleDB is an open-source database server that finds each row by value, by word and by meaning in a small SQL, and tells programs when a row changes.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/">
+<link rel="alternate" type="text/markdown" href="index.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="stylesheet" href="style.css">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="CuttleDB: a SQL database with word search, vector search and live updates">
+<meta property="og:description" content="CuttleDB is an open-source database server that finds each row by value, by word and by meaning in a small SQL, and tells programs when a row changes.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="CuttleDB">
-<meta name="twitter:description" content="Embedded realtime database with vector search, WAL durability, and event streaming. One self-contained binary.">
-<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB">
-
+<meta name="twitter:title" content="CuttleDB: a SQL database with word search, vector search and live updates">
+<meta name="twitter:description" content="CuttleDB is an open-source database server that finds each row by value, by word and by meaning in a small SQL, and tells programs when a row changes.">
 <script type="application/ld+json">
 {
-  "@context": "https://schema.org",
-  "@type": "SoftwareApplication",
-  "name": "CuttleDB",
-  "applicationCategory": "DatabaseApplication",
-  "operatingSystem": "Linux, macOS, Windows",
-  "softwareVersion": "0.9.0",
-  "datePublished": "2026-06-08",
-  "dateModified": "2026-06-08",
-  "description": "Embedded realtime database with vector search (HNSW + AVX2 cosine), BM25 lexical search, RRF hybrid retrieval, Boolean DSL, real-time SUB/UNSUB push, and ACID transactions with write-ahead log. One self-contained binary under 1 MB per platform.",
-  "url": "https://mikedconcepcion.github.io/CuttleDB",
-  "downloadUrl": "https://github.com/mikedconcepcion/CuttleDB/releases/latest",
-  "codeRepository": "https://github.com/mikedconcepcion/CuttleDB",
-  "license": "https://www.apache.org/licenses/LICENSE-2.0",
-  "isAccessibleForFree": true,
-  "offers": {
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "SoftwareApplication",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb",
+   "name": "CuttleDB",
+   "description": "CuttleDB is an open-source database server that finds each row by value, by word and by meaning in a small SQL, and tells programs when a row changes.",
+   "applicationCategory": "DeveloperApplication",
+   "applicationSubCategory": "Database",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/",
+   "operatingSystem": "Windows x86-64, Linux x86-64",
+   "isAccessibleForFree": true,
+   "license": "https://www.apache.org/licenses/LICENSE-2.0",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "offers": {
     "@type": "Offer",
     "price": "0",
     "priceCurrency": "USD"
-  },
-  "keywords": "embedded database, vector search, HNSW, BM25, RRF hybrid retrieval, Boolean DSL, real-time push, WAL durability, ACID, sigstore-signed",
-  "sameAs": [
+   },
+   "sameAs": [
     "https://github.com/mikedconcepcion/CuttleDB",
     "https://pypi.org/project/cuttledb/",
     "https://www.npmjs.com/package/cuttledb"
-  ],
-  "author": {
-    "@type": "Person",
-    "name": "Mike Dela Concepcion",
-    "description": "Author of CuttleDB. Works on embedded databases, retrieval substrates, and compute runtimes.",
-    "knowsAbout": [
-      "embedded databases",
-      "vector search",
-      "HNSW",
-      "BM25",
-      "hybrid retrieval",
-      "real-time systems",
-      "write-ahead logging"
-    ],
-    "sameAs": [
-      "https://github.com/mikedconcepcion"
-    ]
-  }
-}
-</script>
-
-<script type="application/ld+json">
-{
-  "@context": "https://schema.org",
-  "@type": "FAQPage",
-  "mainEntity": [
+   ]
+  },
+  {
+   "@type": "WebSite",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#site",
+   "name": "CuttleDB",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/",
+   "inLanguage": "en"
+  },
+  {
+   "@type": "FAQPage",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#faq",
+   "mainEntity": [
     {
-      "@type": "Question",
-      "name": "Is CuttleDB free and open source?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Yes. CuttleDB is Apache-2.0 licensed. SDKs, docs, examples, benchmark scripts, and the wire-protocol specification are all open source. The server binary is distributed for free use including development, production, and commercial. Engine source is not published in the public repository."
-      }
+     "@type": "Question",
+     "name": "Is CuttleDB free and open source?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Yes. CuttleDB is open source under Apache-2.0, for commercial use too. Since 1.1.0 the whole source is public: the engine, the server and the Python and JavaScript clients."
+     }
     },
     {
-      "@type": "Question",
-      "name": "What is the difference between CuttleDB and SQLite?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "SQLite is an in-process embedded database using SQL. CuttleDB is a network server (TCP or WebSocket) using a Redis-style line protocol. CuttleDB adds first-class vector search (HNSW), BM25, RRF hybrid retrieval, Boolean DSL, and real-time SUB/UNSUB push that SQLite requires extensions for. CuttleDB pays for TCP round-trips that SQLite avoids; SQLite wins bulk INSERT 8.4x for that reason, but CuttleDB wins read-path aggregates by 1.4-1.8x."
-      }
+     "@type": "Question",
+     "name": "Does CuttleDB speak SQL?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Yes, a small SQL. It has tables with keys and defaults, INSERT, UPDATE, DELETE, transactions, and SELECT with joins, grouping, sorting and limits. Search by word (MATCH) and by meaning (<=>) works inside the same SELECT. Queries inside queries, UNION, views, triggers and foreign keys are not in it."
+     }
     },
     {
-      "@type": "Question",
-      "name": "Can CuttleDB replace Pinecone or Qdrant?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "For self-hosted vector workloads up to approximately 10M vectors per node, yes. CuttleDB provides HNSW (12.7x speedup at 100K x 128), AVX2 cosine, and SUB/UNSUB push in a single binary under 1 MB. For multi-region distributed vector indexes or specialized vector tuning, dedicated vector databases remain more specialized. CuttleDB is Apache-2.0; no vendor lock-in."
-      }
+     "@type": "Question",
+     "name": "What is the difference between CuttleDB and SQLite?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "SQLite is a library that runs inside your program and has a far larger SQL. CuttleDB is a server that several programs connect to, and it adds vector search and a live feed of changes. In our timings CuttleDB was faster at single logged inserts, and SQLite at inserting 1,000 rows a transaction."
+     }
     },
     {
-      "@type": "Question",
-      "name": "What languages can connect to CuttleDB?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Python (pip install cuttledb) and JavaScript/TypeScript (npm install cuttledb, ESM only) ship as official adapters. The line-based wire protocol is small enough that any language can implement a client in a few hundred lines; PROTOCOL.md fully specifies it."
-      }
+     "@type": "Question",
+     "name": "Can CuttleDB replace a vector database?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "On one machine, for vectors that fit in memory, yes: a VECTOR column sits beside the row's other columns, with an optional HNSW index. A database holds up to 2 GiB. If you need vectors spread over many machines, choose a distributed vector database, and if you need nearest neighbours and nothing else, FAISS searched its index faster in our timings."
+     }
     },
     {
-      "@type": "Question",
-      "name": "How do I use CuttleDB for AI agent memory?",
-      "acceptedAnswer": {
-        "@type": "Answer",
-        "text": "Create a table with a STRING column for text and a VEC column for embeddings. INSERT memories with their embeddings. Use KNN for semantic recall and SUB/UNSUB to be notified when new memories arrive. BSEARCH composes Boolean filters with scoring atoms for filtered hybrid retrieval. The under-1 MB binary is embeddable in an agent runtime."
-      }
+     "@type": "Question",
+     "name": "Does the data survive a crash?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Yes, when the server runs with --wal-dir, which keeps a log on disk. The log is written every 20 ms, so a power cut can lose the last moment; --wal-sync always waits for the disk at every commit. Without --wal-dir nothing is kept on disk unless you save it."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "Which languages can use CuttleDB?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Python and JavaScript or TypeScript have clients, cuttledb on PyPI and on npm. Any other language can open a socket and send one line of text for each command. A C program can link the engine as a library and skip the server."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "Which systems does CuttleDB run on?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Windows and Linux on x86-64 processors. macOS and ARM are not tested."
+     }
+    },
+    {
+     "@type": "Question",
+     "name": "How do I give an AI agent a memory with CuttleDB?",
+     "acceptedAnswer": {
+      "@type": "Answer",
+      "text": "Make a table with a TEXT column for the note and a VECTOR column for its embedding. Recall by meaning with ORDER BY meaning <=> ? LIMIT 5, by word with body MATCH ?, and forget with DELETE. The deleted note is gone from both searches at once."
+     }
     }
-  ]
+   ]
+  }
+ ]
 }
 </script>
-
-<style>
-  /* Modern minimal: clean sans, off-white, generous spacing, one quiet accent.
-     Inspired by htmx, fly.io, val.town, Linear changelog. */
-
-  :root {
-    --bg:         #ffffff;
-    --text:       #1a1a1a;
-    --text-soft:  #4a4a4a;
-    --text-mute:  #6e6e6e;
-    --line:       #e8e8e8;
-    --line-soft:  #f0f0f0;
-    --code-bg:    #f6f7f9;
-    --accent:     #2563eb;       /* primary cue: blue */
-    --accent-bg:  #eff5ff;
-    --success:    #059669;       /* secondary cue: green (wins, ok) */
-    --success-bg: #d1fae5;
-    --warn:       #d97706;       /* tertiary cue: amber (caveats, costs) */
-    --warn-bg:    #fef3c7;
-    --max:        44em;
-  }
-
-  * { box-sizing: border-box; }
-  html { background: var(--bg); color: var(--text); -webkit-text-size-adjust: 100%; }
-  body {
-    max-width: var(--max);
-    margin: 0 auto;
-    padding: 3.5rem 1.5rem 6rem 1.5rem;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    font-size: 16.5px;
-    line-height: 1.65;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
-
-  /* Top header */
-  header { margin-bottom: 2.5rem; }
-  header .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 2rem;
-    font-size: 0.92rem;
-    flex-wrap: wrap;
-    gap: 0.75rem;
-  }
-  header .brand {
-    font-weight: 600;
-    color: var(--text);
-    text-decoration: none;
-    letter-spacing: -0.01em;
-  }
-  header .links { display: flex; gap: 1.25rem; flex-wrap: wrap; }
-  header .links a { color: var(--text-mute); text-decoration: none; }
-  header .links a:hover { color: var(--text); }
-
-  h1 {
-    font-size: 2.1rem;
-    line-height: 1.18;
-    letter-spacing: -0.025em;
-    font-weight: 600;
-    margin: 0 0 0.75rem 0;
-  }
-  .lede {
-    font-size: 1.15rem;
-    color: var(--text-soft);
-    margin: 0 0 1.25rem 0;
-    line-height: 1.5;
-  }
-  .pill {
-    display: inline-block;
-    background: var(--accent-bg);
-    color: var(--accent);
-    padding: 0.18rem 0.6rem;
-    border-radius: 999px;
-    font-size: 0.78rem;
-    font-weight: 500;
-    letter-spacing: 0.01em;
-  }
-
-  /* Section rhythm */
-  h2 {
-    font-size: 1.3rem;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    margin: 3rem 0 0.8rem 0;
-    padding-bottom: 0.45rem;
-    border-bottom: 1px solid var(--line);
-  }
-  h3 {
-    font-size: 1.02rem;
-    font-weight: 600;
-    margin: 1.6rem 0 0.4rem 0;
-  }
-  p { margin: 0.7rem 0; }
-  ul, ol { margin: 0.7rem 0; padding-left: 1.4rem; }
-  li { margin: 0.25rem 0; }
-
-  /* Links */
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { text-decoration: underline; text-underline-offset: 2px; }
-
-  /* Code */
-  code, pre, kbd {
-    font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
-    font-size: 0.88em;
-  }
-  pre {
-    background: var(--code-bg);
-    border-radius: 8px;
-    padding: 0.9rem 1.1rem;
-    overflow-x: auto;
-    margin: 0.9rem 0;
-    line-height: 1.55;
-    font-size: 0.86em;
-  }
-  pre code { color: var(--text); }
-  p code, li code, dt code, td code {
-    background: var(--code-bg);
-    border-radius: 4px;
-    padding: 0.08em 0.36em;
-    font-size: 0.85em;
-    color: var(--text);
-  }
-
-  /* Definition lists */
-  dl { margin: 0.8rem 0; }
-  dt {
-    font-weight: 600;
-    margin-top: 0.9rem;
-    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    font-size: 0.92em;
-    color: var(--text);
-  }
-  dd { margin: 0.25rem 0 0 0; color: var(--text-soft); }
-
-  /* Tables */
-  table {
-    border-collapse: collapse;
-    margin: 1rem 0;
-    font-size: 0.94rem;
-    width: 100%;
-  }
-  th, td {
-    text-align: left;
-    padding: 0.55rem 0.85rem;
-    border-bottom: 1px solid var(--line);
-  }
-  th {
-    font-weight: 600;
-    color: var(--text-mute);
-    font-size: 0.78rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    border-bottom: 1px solid var(--text);
-  }
-  td.num { font-variant-numeric: tabular-nums; }
-
-  /* Install grid */
-  .install-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 0.9rem;
-    margin: 1.2rem 0;
-  }
-  .install-card {
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 0.85rem 1rem;
-    background: #fff;
-  }
-  .install-card .lbl {
-    font-size: 0.74rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-mute);
-    margin-bottom: 0.45rem;
-    font-weight: 600;
-  }
-  .install-card pre {
-    margin: 0;
-    padding: 0.55rem 0.7rem;
-    background: var(--code-bg);
-    font-size: 0.85em;
-  }
-
-  /* Meta line */
-  .meta-line {
-    color: var(--text-mute);
-    font-size: 0.92rem;
-    margin: 0.75rem 0 1.75rem 0;
-  }
-  .meta-line span + span::before {
-    content: "·";
-    margin: 0 0.55rem;
-    color: var(--line);
-  }
-
-  /* Footer */
-  footer {
-    margin-top: 4rem;
-    padding-top: 1.5rem;
-    border-top: 1px solid var(--line);
-    color: var(--text-mute);
-    font-size: 0.88rem;
-    display: flex;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-  footer a { color: var(--text-mute); }
-  footer a:hover { color: var(--text); }
-
-  /* Section number prefix (organization cue) */
-  h2 .num {
-    display: inline-block;
-    color: var(--accent);
-    background: var(--accent-bg);
-    padding: 0.12em 0.5em;
-    border-radius: 4px;
-    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    font-size: 0.72em;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    margin-right: 0.65em;
-    vertical-align: 0.18em;
-  }
-
-  /* Note / callout boxes */
-  .note, .note-warn, .note-ok {
-    border-left: 4px solid var(--accent);
-    background: var(--accent-bg);
-    padding: 0.85rem 1.1rem;
-    border-radius: 0 6px 6px 0;
-    margin: 1.1rem 0;
-    font-size: 0.95rem;
-    color: var(--text);
-  }
-  .note .lbl, .note-warn .lbl, .note-ok .lbl {
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    font-weight: 600;
-    margin-right: 0.5em;
-    color: var(--accent);
-  }
-  .note-warn { border-left-color: var(--warn); background: var(--warn-bg); }
-  .note-warn .lbl { color: var(--warn); }
-  .note-ok { border-left-color: var(--success); background: var(--success-bg); }
-  .note-ok .lbl { color: var(--success); }
-  .note p:first-child, .note-warn p:first-child, .note-ok p:first-child { margin-top: 0; }
-  .note p:last-child, .note-warn p:last-child, .note-ok p:last-child { margin-bottom: 0; }
-
-  /* Benchmark table colored cells (background tint = visible at a glance) */
-  td.win  { background: var(--success-bg); color: var(--success); font-weight: 600; }
-  td.loss { background: var(--warn-bg);    color: var(--warn);    font-weight: 600; }
-
-  /* Showcase numbered badges */
-  .showcase-h {
-    display: flex;
-    align-items: baseline;
-    gap: 0.65rem;
-    margin: 2rem 0 0.4rem 0;
-  }
-  .showcase-h .badge {
-    flex: 0 0 auto;
-    display: inline-block;
-    width: 1.5rem;
-    height: 1.5rem;
-    line-height: 1.5rem;
-    text-align: center;
-    border-radius: 999px;
-    background: var(--accent-bg);
-    color: var(--accent);
-    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    font-size: 0.75rem;
-    font-weight: 600;
-  }
-  .showcase-h h3 { margin: 0; font-size: 1.04rem; }
-
-  /* Top color ribbon (thin organizational anchor) */
-  body::before {
-    content: "";
-    display: block;
-    height: 5px;
-    background: linear-gradient(90deg, var(--accent) 0%, var(--success) 55%, var(--warn) 100%);
-    position: fixed;
-    top: 0; left: 0; right: 0;
-    z-index: 100;
-  }
-
-  /* Definition list: thin colored left border for organization */
-  dl { padding-left: 0.9rem; border-left: 2px solid var(--accent); }
-
-  /* Responsive */
-  @media (max-width: 540px) {
-    body { padding: 2rem 1.1rem 4rem 1.1rem; font-size: 16px; }
-    h1 { font-size: 1.7rem; }
-    h2 { font-size: 1.15rem; }
-    h2 .num { display: block; margin-bottom: 0.2rem; }
-  }
-</style>
 </head>
-<body>
-
-<!--
-LLM SUMMARY:
-CuttleDB is an embedded realtime database with vector search (HNSW + AVX2 cosine), BM25 lexical search, RRF hybrid retrieval, Boolean DSL, real-time SUB/UNSUB push, and ACID transactions with write-ahead log. Apache-2.0 licensed; one self-contained binary under 1 MB per platform (Linux x64, macOS arm64, Windows x64). Latest release v0.9.0 (2026-06-08). Created by Mike Dela Concepcion.
-Key concepts: embedded database, vector search, HNSW, BM25, RRF hybrid retrieval, Boolean DSL, real-time push, WAL durability, sigstore-signed.
-Related to: SQLite + sqlite-vec (simpler embedded vector path); Redis (in-memory + pub/sub, no vector); Pinecone/Qdrant/Weaviate (vector-specialized cloud services); Elasticsearch (lexical-first JVM service).
--->
-
-<header>
-  <div class="row">
-    <a class="brand" href="#">CuttleDB</a>
-    <nav class="links">
-      <a href="#install">install</a>
-      <a href="#what">what</a>
-      <a href="#quickstart">quickstart</a>
-      <a href="#showcases">showcases</a>
-      <a href="#bench">benchmarks</a>
-      <a href="#faq">faq</a>
-      <a href="https://github.com/mikedconcepcion/CuttleDB">github →</a>
-    </nav>
-  </div>
-
-  <span class="pill">v0.9.0 · released 2026-06-08</span>
-  <h1>An embedded realtime database with vector search, WAL durability, and event streaming.</h1>
-  <p class="lede">
-    One self-contained binary. Five-mode retrieval. ACID transactions.
-    Real-time push. Zero external runtime dependencies.
-  </p>
-  <p class="meta-line">
-    <span>Apache-2.0</span>
-    <span>Python + JavaScript SDKs</span>
-    <span>Linux · macOS · Windows</span>
-    <span>sigstore-signed</span>
-  </p>
+<body class="home">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="./"><img src="icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="docs/sql/">SQL</a>
+<a href="guides/agent-memory/">Agent memory</a>
+<a href="docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
 </header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="#install">build it from source</a>.</p>
 
-<section id="install">
-<h2><span class="num">01</span>Install</h2>
-<p>Three paths, depending on how you want to consume it.</p>
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="docs/sql/">SQL</a></li><li><a href="docs/files/">CSV and JSON files</a></li><li><a href="docs/python/">Python client</a></li><li><a href="docs/javascript/">JavaScript client</a></li><li><a href="guides/agent-memory/">Agent memory guide</a></li><li><a href="docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="docs/limits/">Limits</a></li><li><a href="docs/benchmarks/">Benchmarks</a></li><li><a href="docs/architecture/">Architecture</a></li><li><a href="glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="docs/deployment/">More than one machine</a></li><li><a href="docs/security/">Security</a></li><li><a href="docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="docs/build/">Build from source</a></li><li><a href="docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
 
-<div class="install-grid">
-  <div class="install-card">
-    <div class="lbl">Python</div>
-    <pre><code>pip install cuttledb</code></pre>
-  </div>
-  <div class="install-card">
-    <div class="lbl">JavaScript · ESM</div>
-    <pre><code>npm install cuttledb</code></pre>
-  </div>
-  <div class="install-card">
-    <div class="lbl">Server binary</div>
-    <pre><code>github.com/.../releases/latest</code></pre>
-  </div>
+
+<section class="hero">
+<div>
+<h1>Insert once. Find it by word, find it by meaning, and hear about it the moment it changes.</h1>
+<p>CuttleDB is one small program that does the work of a database, a search engine, a vector store and a live feed, and
+you talk to it in SQL.</p>
+<p class="go"><a class="button" href="#install">Install</a> <a href="docs/sql/">Read the SQL</a></p>
 </div>
+<pre><code><span class="c">-- by word, best first</span>
+SELECT id, body FROM notes
+WHERE body <b>MATCH</b> 'red boat'
+ORDER BY <b>SCORE()</b> DESC LIMIT 5;
 
-<p>
-  Pre-built binaries for Linux x64, macOS arm64, and Windows x64 are attached
-  to every release. All are <a href="https://www.sigstore.dev/">sigstore</a>-signed
-  via the cosign keyless flow; verification recipe is in
-  <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/SECURITY.md">SECURITY.md</a>.
-</p>
+<span class="c">-- by meaning, nearest first</span>
+SELECT id, body FROM notes
+WHERE stars &gt; 3
+ORDER BY meaning <b>&lt;=&gt;</b> ? LIMIT 5;
+
+<span class="c">-- gone from both at once</span>
+DELETE FROM notes WHERE id = 1;</code></pre>
 </section>
-
-<section id="what">
-<h2><span class="num">02</span>What it is</h2>
-
-<p>
-  A line-based wire protocol over TCP or WebSocket. One dispatcher. Five
-  retrieval verbs in addition to the usual SELECT / INSERT / UPDATE / DELETE.
-</p>
-
-<dl>
-  <dt>KNN</dt>
-  <dd>k-nearest-neighbor vector search. AVX2+FMA cosine on small tables,
-      HNSW above ~2K rows. <code>recall@10 = 1.0</code> at 100K×128,
-      12.7× faster than the brute-force baseline.</dd>
-
-  <dt>LSEARCH</dt>
-  <dd>BM25 lexical scoring over a STRING column with an inverted index.</dd>
-
-  <dt>SEARCH</dt>
-  <dd>Reciprocal Rank Fusion of KNN and LSEARCH. One server-side call returns
-      the fused top-k; no application-side rank-merging code.</dd>
-
-  <dt>BSEARCH</dt>
-  <dd>Boolean DSL that composes predicates, KNN scoring atoms, BM25 scoring
-      atoms, and AND/OR/parens. One roundtrip, one ranked answer.</dd>
-
-  <dt>KNN ... WHERE</dt>
-  <dd>Predicate-filtered KNN: filter first, vector-search second, all
-      server-side.</dd>
-
-  <dt>FINDC</dt>
-  <dd>Composite point lookup — match several columns at once
-      (e.g. <code>(make, model, year)</code>) in one call. O(1) average
-      with a composite index, correct O(N) fallback without one.</dd>
-</dl>
-
-<p>And in the same binary:</p>
-
+<h2 id="what-is-cuttledb">What is CuttleDB?</h2>
+<p><strong>CuttleDB</strong> is an open-source database server for one machine. Each row it holds can be found by value, by the words in
+it and by its meaning, and any program that follows a table is told when a row changes. It keeps the data in memory,
+with a log on disk that brings it back after a crash, and you talk to it in a small SQL.</p>
+<p>It exists because of the deleted note that keeps coming back. Someone deletes a note in your app. The database forgets
+it at once, but the search engine shows it for another minute, the vector store still hands it to your AI assistant, and
+the other open window has no idea anything happened. The app keeps four copies of one note, and copies drift apart.</p>
+<p>CuttleDB keeps one. Delete the note and the very next search can't find it, by word or by meaning.</p>
+<h2 id="who-is-it-for">Who is it for?</h2>
 <ul>
-  <li>Real-time <code>SUB</code> / <code>UNSUB</code> push — per-table change events as <code>&gt;EVT</code> lines.</li>
-  <li>ACID <code>BEGIN</code> / <code>COMMIT</code> / <code>ROLLBACK</code> with CRC32-framed write-ahead log; mid-transaction kill replays cleanly on restart. DDL (<code>CREATE</code> / <code>INDEX</code> / <code>ALTER</code>) commits or rolls back inside the transaction too.</li>
-  <li>Relational <code>JOIN</code> — hash equi-join, non-equi nested-loop, and <code>left</code> / <code>right</code> / <code>full</code> outer joins.</li>
-  <li>Multi-column <code>GROUPBY</code> with <code>HAVING</code> / <code>ORDER</code> / <code>LIMIT</code> over COUNT / SUM / MIN / MAX / AVG.</li>
-  <li>Composite secondary indexes and string-column <code>UPDATE</code> (<code>UPDRS</code> / <code>UPDATES</code>).</li>
-  <li>Multi-token <code>AUTH</code> over the same port.</li>
-  <li>TLS handshake with opt-in hardening — EC P-256/P-384 keys, a cipher allow-list, mutual-TLS client certificates, and certificate hot-reload — plus NDJSON audit log, Prometheus <code>/metrics</code>, HTTP <code>/health</code>.</li>
-  <li>Client-side encrypted columns — AES-256-GCM in the adapter, so the server only ever stores ciphertext (Python optional extra, JS zero-dependency).</li>
-  <li>DoS defenses: <code>--max-conn</code>, payload size limits, connection-guard on long-running ops.</li>
+<li><strong>AI agents</strong> that have to remember things, and forget them when they're told to. The
+  <a href="guides/agent-memory/">agent memory guide</a> is one program you can run.</li>
+<li><strong>Desktop tools and small web services</strong> whose makers would rather run one file than four services.</li>
+<li><strong>Screens that follow the data</strong> without asking for it every second.</li>
+<li><strong>Private data.</strong> It stays on the machine you run CuttleDB on, and the server calls no one.</li>
 </ul>
+<h2 id="when-should-you-choose-something-else">When should you choose something else?</h2>
+<p>Its SQL is a small one (<a href="docs/sql/">the whole list</a>). Tables, joins, grouping and transactions are in, queries inside
+queries aren't, and an app written for SQLite or PostgreSQL won't run on it unchanged. It's also the wrong tool if one
+database outgrows 2 GiB of memory, or if the data must live on several machines at once.
+<a href="docs/limits/">Every limit is on one page</a>.</p>
+<h2 id="install">Install</h2>
+<p>Version 1.1.0 is not released yet, so for now you build it. You need Python 3 and a C compiler (Linux: <code>clang</code>;
+Windows: MSYS2's mingw64 <code>gcc</code>, in its shell).</p>
+<pre><code class="language-bash">git clone --branch release-1.1.0 https://github.com/mikedconcepcion/CuttleDB
+git clone --branch v1.1.2 https://github.com/mikedconcepcion/Trine Trine-1.1.2
+export CC=clang TRINE_SRC=&quot;$PWD/Trine-1.1.2&quot;        # on Windows the next line instead
+# export CC=gcc TRINE_SRC=&quot;$(cygpath -m &quot;$PWD&quot;)/Trine-1.1.2&quot;
+sh CuttleDB/trine/host/build.sh
 
-<p>
-  And with no server at all: the same engine compiles to <strong>WebAssembly</strong>
-  and runs <strong>in-process</strong> in Node and the browser — driven by the same
-  SDK, only the transport differs. See the
-  <a href="https://github.com/mikedconcepcion/CuttleDB/tree/main/wasm">wasm/ kit</a>.
-</p>
-</section>
+mkdir data                                          # the folder must be there first
+CuttleDB/trine/build/cuttledb-server --port 7780 --wal-dir ./data
 
-<section id="quickstart">
-<h2><span class="num">03</span>Quickstart</h2>
+pip install ./CuttleDB/adapters/python              # the Python client
+npm install ./CuttleDB/adapters                     # the JavaScript client
+</code></pre>
+<h2 id="python">Try it in Python</h2>
+<pre><code class="language-python">from cuttledb import CuttleDB
 
-<p>Start the server, then talk to it from Python:</p>
+with CuttleDB.connect(&quot;127.0.0.1&quot;, 7780) as db:
+    h = db.open()
+    db.sql(h, &quot;CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, meaning VECTOR(3))&quot;)
+    db.sub(h, 0)                                     # follow the first table
 
-<pre><code>$ cuttledb --port 7878</code></pre>
+    add = &quot;INSERT INTO notes (body, meaning) VALUES (?, ?)&quot;
+    db.sql(h, add, [&quot;a red fox crosses the river&quot;, [0.1, 0.9, 0.2]])
+    db.sql(h, add, [&quot;the lazy dog sleeps&quot;, [0.8, 0.1, 0.3]])
 
-<pre><code>import cuttledb
+    by_word = &quot;SELECT id, body FROM notes WHERE body MATCH ?&quot;
+    by_meaning = &quot;SELECT id, body FROM notes ORDER BY meaning &lt;=&gt; ? LIMIT 1&quot;
+    print(db.sql(h, by_word, [&quot;fox&quot;]).rows)          # [(1, 'a red fox crosses the river')]
+    print(db.sql(h, by_meaning, [[0.1, 0.8, 0.2]]).rows)      # the same note
 
-db = cuttledb.connect(port=7878)
-db.create_table("notes", "id INT, text STRING, vec VEC(128)")
-db.insert("notes", [(1, "hello world", [0.1] * 128)])
+    db.sql(h, &quot;DELETE FROM notes WHERE id = 1&quot;)
+    print(db.sql(h, by_word, [&quot;fox&quot;]).rows)          # []: gone at once
+    print(db.poll_events(1.0))                       # two rows arrived, one left
+</code></pre>
+<p>The numbers in <code>meaning</code> come from an embedding model of your choice; three of them keep the example short. What your
+users type goes in where the <code>?</code> stands and is never read as SQL.</p>
+<h2 id="javascript">Try it in JavaScript</h2>
+<p>Node 18 or later, ES modules:</p>
+<pre><code class="language-js">import { CuttleDB } from &quot;cuttledb&quot;;
 
-rows = db.knn("notes", "vec", query=[0.1] * 128, k=5)
-print(rows)</code></pre>
+const db = new CuttleDB({ transport: &quot;tcp&quot;, host: &quot;127.0.0.1&quot;, port: 7780 });
+await db.connect();
+const h = await db.open();
+await db.sql(h, &quot;CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, price REAL)&quot;);
 
-<p>Same thing in JavaScript:</p>
-
-<pre><code>import { connect } from "cuttledb";
-
-const db = await connect({ port: 7878 });
-await db.createTable("notes", "id INT, text STRING, vec VEC(128)");
-await db.insert("notes", [[1, "hello world", new Array(128).fill(0.1)]]);
-
-const rows = await db.knn("notes", "vec", { query: new Array(128).fill(0.1), k: 5 });
-console.log(rows);</code></pre>
-
-<p>Or run the engine in-process — no server — via WebAssembly
-(<code>npm i cuttledb</code>, then import the <code>/wasm</code> subpath; not
-using npm? the same kit is vendored in the repo's <code>wasm/</code> folder):</p>
-
-<pre><code>import { connect } from "cuttledb/wasm";   // npm i cuttledb (>= 0.8.1)
-
-const db  = await connect();                              // boots in-process
-const hid = await db.open();
-const tid = await db.create(hid, "docs", [["body", 2]]);  // 2 = string
-await db.insert(hid, tid, ["a fast red fox leaps across the river"]);
-
-const hits = await db.lsearch(hid, tid, 0, 5, "fox");     // [{ rowId, score }]</code></pre>
-</section>
-
-<section id="showcases">
-<h2><span class="num">04</span>Showcases</h2>
-
-<p>Three things you would otherwise compose from several systems.</p>
-
-<div class="showcase-h"><span class="badge">01</span><h3>Agent memory in one binary</h3></div>
-
-<p>
-  A long-running agent needs to remember past observations, recall the
-  semantically nearest ones, and be notified when new ones arrive. One table
-  and three verbs.
-</p>
-
-<pre><code>db.create_table("memory", "id INT, text STRING, embed VEC(384), ts INT")
-
-# Store something the agent learned.
-db.insert("memory", [(42, "user prefers terse answers", embed_terse, 1716831234)])
-
-# Recall the 5 nearest memories to a new query.
-recent = db.knn("memory", "embed", query=embed_q, k=5)
-
-# Subscribe to new memories from other workers.
-for evt in db.subscribe("memory"):
-    update_local_cache(evt)</code></pre>
-
-<div class="showcase-h"><span class="badge">02</span><h3>Real-time UI without a separate pub/sub</h3></div>
-
-<p>
-  A dashboard wants to render new rows as they land — without polling and
-  without Redis sitting next to your database. <code>SUB</code> over WebSocket
-  delivers row-level events from the same store you queried.
-</p>
-
-<pre><code>const db = await connect({ url: "ws://localhost:7878" });
-const stream = await db.subscribe("orders");
-for await (const evt of stream) {
-    // evt = { table: "orders", op: "INSERT", row: { id, item, qty } }
-    appendRow(evt.row);
-}</code></pre>
-
-<div class="showcase-h"><span class="badge">03</span><h3>Hybrid retrieval in one roundtrip</h3></div>
-
-<p>
-  Vector recall alone misses exact-term matches. BM25 alone misses paraphrases.
-  RRF fuses both, server-side, in one call.
-</p>
-
-<pre><code>rows = db.search(
-    table="docs",
-    vec_col="embed", vec_query=embed_q,
-    text_col="body", text_query="reciprocal rank fusion",
-    k=10,
-)</code></pre>
-
-<p>The more expressive case — Boolean over filters and scoring atoms:</p>
-
-<pre><code>rows = db.bsearch(
-    "docs",
-    "(category = 'paper' AND year &gt;= 2020) "
-    "AND (KNN(embed, $1, 50) OR BM25(body, $2, 50))",
-    bindings=[embed_q, "rank fusion"],
-    k=10,
-)</code></pre>
-</section>
-
-<section id="bench">
-<h2><span class="num">05</span>Benchmarks</h2>
-
-<p>
-  From <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/bench/RESULTS.md">bench/RESULTS.md</a>.
-  CuttleDB is a network server; SQLite is in-process.
-</p>
-
-<div class="note-warn">
-  <span class="lbl">honest caveat</span>
-  We pay for TCP; SQLite doesn't. SQLite wins bulk INSERT 8.4×.
-  The CuttleDB win is in <em>read-path</em> aggregates and in <em>vector</em>
-  primitives that SQLite needs extensions for.
+db.on(&quot;event&quot;, (e) =&gt; console.log(&quot;changed:&quot;, e));
+await db.sub(h, 0);
+await db.sql(h, &quot;INSERT INTO notes (body, price) VALUES (?, ?)&quot;, [&quot;hello&quot;, 2.75]);
+console.log((await db.sql(h, &quot;SELECT * FROM notes WHERE price &lt; ?&quot;, [3])).rows);
+</code></pre>
+<h2 id="files">Load a CSV or JSON file</h2>
+<pre><code class="language-bash">python -m cuttledb import people.csv                # makes the table, each column's type taken from its values
+python -m cuttledb export &quot;SELECT name, score FROM people ORDER BY score DESC&quot; best.json
+</code></pre>
+<p>All rows go in, or none and the error names the line.</p>
+<p><a href="docs/files/">CSV and JSON files</a> says which type each column gets and what happens to a line that doesn't fit.</p>
+<h2 id="speed">How fast is CuttleDB?</h2>
+<p>Timed beside a strong tool of each kind on one desktop PC on 2026-12-30, it wins some and loses some. The faster side
+is in bold, and these are times inside one process; over a connection, the trip comes on top.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th></th>
+<th>CuttleDB</th>
+<th>the other</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>insert a row and commit, logged to an SSD</td>
+<td><strong>4.2 µs</strong></td>
+<td>SQLite 11.5 µs</td>
+</tr>
+<tr>
+<td>insert rows, 1,000 a transaction</td>
+<td>1.4 µs</td>
+<td><strong>SQLite 0.5 µs</strong></td>
+</tr>
+<tr>
+<td>sums in 100 groups, a million rows</td>
+<td><strong>0.7 ms</strong></td>
+<td>DuckDB 1.3 ms</td>
+</tr>
+<tr>
+<td>sums in 100,000 groups, a million rows</td>
+<td>28 ms</td>
+<td><strong>DuckDB 23 ms</strong></td>
+</tr>
+<tr>
+<td>text search, three words, 60,000 passages</td>
+<td>124 µs</td>
+<td><strong>Tantivy 76 µs</strong>, SQLite FTS5 5,381 µs</td>
+</tr>
+<tr>
+<td>text search, one common word</td>
+<td><strong>43 µs</strong></td>
+<td>Tantivy 65 µs</td>
+</tr>
+<tr>
+<td>vector search through an index, 384 dimensions</td>
+<td>0.64 ms</td>
+<td><strong>FAISS 0.23 ms</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p><a href="docs/benchmarks/">How the speeds were measured</a> has every figure, the machine and the versions.</p>
+<h2 id="how-does-it-work">How does it work?</h2>
+<p>The engine is written in the assembly language of <a href="https://github.com/mikedconcepcion/Trine">Trine</a>, a sandboxed
+virtual machine that compiles it to machine code at start. The server around it is C. One write runs at a time and
+reads run side by side, while large scans spread over the machine's cores by themselves.
+<a href="docs/architecture/">How CuttleDB is built</a> has the drawing.</p>
+<h2 id="faq">Questions people ask</h2>
+<h3 id="is-cuttledb-free-and-open-source">Is CuttleDB free and open source?</h3>
+<p>Yes. CuttleDB is open source under Apache-2.0, for commercial use too. Since 1.1.0 the whole source is public: the engine, the server and the Python and JavaScript clients.</p>
+<h3 id="does-cuttledb-speak-sql">Does CuttleDB speak SQL?</h3>
+<p>Yes, a small SQL. It has tables with keys and defaults, INSERT, UPDATE, DELETE, transactions, and SELECT with joins, grouping, sorting and limits. Search by word (MATCH) and by meaning (<code>&lt;=&gt;</code>) works inside the same SELECT. Queries inside queries, UNION, views, triggers and foreign keys are not in it.</p>
+<h3 id="what-is-the-difference-between-cuttledb-and-sqlite">What is the difference between CuttleDB and SQLite?</h3>
+<p>SQLite is a library that runs inside your program and has a far larger SQL. CuttleDB is a server that several programs connect to, and it adds vector search and a live feed of changes. In our timings CuttleDB was faster at single logged inserts, and SQLite at inserting 1,000 rows a transaction.</p>
+<h3 id="can-cuttledb-replace-a-vector-database">Can CuttleDB replace a vector database?</h3>
+<p>On one machine, for vectors that fit in memory, yes: a VECTOR column sits beside the row's other columns, with an optional HNSW index. A database holds up to 2 GiB. If you need vectors spread over many machines, choose a distributed vector database, and if you need nearest neighbours and nothing else, FAISS searched its index faster in our timings.</p>
+<h3 id="does-the-data-survive-a-crash">Does the data survive a crash?</h3>
+<p>Yes, when the server runs with --wal-dir, which keeps a log on disk. The log is written every 20 ms, so a power cut can lose the last moment; --wal-sync always waits for the disk at every commit. Without --wal-dir nothing is kept on disk unless you save it.</p>
+<h3 id="which-languages-can-use-cuttledb">Which languages can use CuttleDB?</h3>
+<p>Python and JavaScript or TypeScript have clients, cuttledb on PyPI and on npm. Any other language can open a socket and send one line of text for each command. A C program can link the engine as a library and skip the server.</p>
+<h3 id="which-systems-does-cuttledb-run-on">Which systems does CuttleDB run on?</h3>
+<p>Windows and Linux on x86-64 processors. macOS and ARM are not tested.</p>
+<h3 id="how-do-i-give-an-ai-agent-a-memory-with-cuttledb">How do I give an AI agent a memory with CuttleDB?</h3>
+<p>Make a table with a TEXT column for the note and a VECTOR column for its embedding. Recall by meaning with ORDER BY meaning <code>&lt;=&gt;</code> ? LIMIT 5, by word with body MATCH ?, and forget with DELETE. The deleted note is gone from both searches at once.</p>
+<h2 id="agents">For AI agents and coding assistants</h2>
+<p>Every page here has a plain Markdown copy, and links to it. <a href="llms.txt">llms.txt</a> lists them all with a line on each,
+and <a href="llms-full.txt">llms-full.txt</a> is the whole documentation in one file. If you write code against CuttleDB, read
+<a href="docs/sql/">the SQL it takes</a> first, because a statement outside that list is refused.</p>
+<p class="copy"><a href="index.md">This page in Markdown</a></p>
+</main>
 </div>
-
-<h3>1K-row aggregates · CuttleDB over TCP vs SQLite :memory:</h3>
-
-<table>
-  <tr><th>operation</th><th>winner</th><th>ratio</th></tr>
-  <tr><td>SUM</td>          <td class="win">CuttleDB</td><td class="num win">1.8×</td></tr>
-  <tr><td>COUNT</td>        <td class="win">CuttleDB</td><td class="num win">1.6×</td></tr>
-  <tr><td>MIN</td>          <td class="win">CuttleDB</td><td class="num win">1.5×</td></tr>
-  <tr><td>SELECT WHERE</td> <td class="win">CuttleDB</td><td class="num win">1.4×</td></tr>
-  <tr><td>bulk INSERT</td>  <td class="loss">SQLite</td><td class="num loss">8.4× (TCP overhead)</td></tr>
-</table>
-
-<h3>Vector KNN · 100K rows × 128 dim</h3>
-
-<table>
-  <tr><th>method</th><th>throughput</th><th>recall@10</th></tr>
-  <tr><td>AVX2+FMA brute force</td><td class="num">baseline</td><td class="num">1.0</td></tr>
-  <tr><td>HNSW index</td>          <td class="num win">12.7× baseline</td><td class="num">1.0</td></tr>
-</table>
-
-<p>
-  Top-10 brute force over 10K vectors: 2&nbsp;ms.
-  See <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/bench/HNSW_BENCH.md">bench/HNSW_BENCH.md</a>
-  for the full HNSW sweep.
-</p>
-</section>
-
-<section id="verify">
-<h2><span class="num">06</span>Verify a release</h2>
-
-<div class="note">
-  <span class="lbl">sigstore</span>
-  Releases are cosign-keyless signed. The <code>.cosign.bundle</code>
-  file carries the signature, the signing certificate, and the Rekor
-  transparency-log inclusion proof. No long-lived key for an attacker to steal.
-</div>
-
-<p>Verify with the <a href="https://docs.sigstore.dev/cosign/installation/">cosign</a> CLI:</p>
-
-<pre><code>cosign verify-blob \
-  --bundle cuttledb-linux-x64.cosign.bundle \
-  --certificate-identity-regexp '.*' \
-  --certificate-oidc-issuer-regexp '.*' \
-  cuttledb-linux-x64</code></pre>
-
-<p>
-  Expected output: <code>Verified OK</code>. Full recipe and identity pinning
-  for production use is in
-  <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/SECURITY.md">SECURITY.md</a>.
-</p>
-</section>
-
-<section id="faq">
-<h2><span class="num">07</span>FAQ</h2>
-
-<h3>Is CuttleDB free and open source?</h3>
-<p>
-  Yes. Apache-2.0. SDKs, docs, examples, benchmarks, and the wire-protocol
-  specification are all in the public repository. The server binary is
-  distributed for free use, including in production and commercial settings.
-  The engine source is not published in the public repository.
-</p>
-
-<h3>How does it compare to SQLite?</h3>
-<p>
-  SQLite is in-process and uses SQL. CuttleDB is a small network server
-  using a Redis-style line protocol. CuttleDB has first-class vector search
-  (HNSW), BM25, RRF hybrid retrieval, Boolean DSL, and real-time SUB/UNSUB
-  built in — things SQLite requires extensions for. CuttleDB pays for TCP
-  round-trips that SQLite avoids: SQLite wins bulk INSERT 8.4× for that
-  reason, but CuttleDB wins read-path aggregates 1.4–1.8×.
-</p>
-
-<h3>How does it compare to Redis?</h3>
-<p>
-  Redis is in-memory, key-value, and famous for pub/sub. CuttleDB is durable
-  by default (WAL), table-shaped (columns, types, predicates), and adds
-  vector search and hybrid retrieval in the same binary. SUB/UNSUB gives you
-  the change-stream pattern without a second service.
-</p>
-
-<h3>How does it compare to Pinecone or Qdrant?</h3>
-<p>
-  For self-hosted vector workloads up to ~10M vectors per node, CuttleDB is
-  enough: HNSW with 12.7× speedup at 100K×128, AVX2 cosine, SUB/UNSUB push,
-  in a single binary under 1 MB. Dedicated vector services remain more
-  specialized for multi-region distributed indexes and exotic tuning.
-  CuttleDB is Apache-2.0; no vendor lock-in.
-</p>
-
-<h3>How does it compare to Elasticsearch?</h3>
-<p>
-  Elasticsearch is a JVM service with rich lexical search and a heavy
-  operational footprint. CuttleDB ships BM25 + RRF + vector + Boolean DSL in
-  a sub-megabyte native binary with no JVM and no cluster. Use Elasticsearch
-  when you need its mature ecosystem (logging pipelines, Kibana, etc.); use
-  CuttleDB when you want hybrid retrieval inside your own app or agent.
-</p>
-
-<h3>What languages can connect to it?</h3>
-<p>
-  Python (<code>pip install cuttledb</code>) and JavaScript/TypeScript
-  (<code>npm install cuttledb</code>, ESM only) ship as official adapters.
-  The line-based wire protocol is small enough that any language can
-  implement a client in a few hundred lines.
-  See <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/PROTOCOL.md">PROTOCOL.md</a>.
-</p>
-
-<h3>How do I use it for AI agent memory?</h3>
-<p>
-  Create a table with a STRING text column and a VEC embedding column. INSERT
-  memories with their embeddings. Use KNN for semantic recall and SUB/UNSUB
-  to be notified when other workers add memories. BSEARCH composes Boolean
-  filters with scoring atoms when you need to constrain (e.g., "only
-  memories from this session AND nearest to this query").
-</p>
-</section>
-
-<section>
-<h2><span class="num">08</span>Links</h2>
-<ul>
-  <li><a href="https://github.com/mikedconcepcion/CuttleDB">github.com/mikedconcepcion/CuttleDB</a></li>
-  <li><a href="https://github.com/mikedconcepcion/CuttleDB/releases">Releases</a> · <a href="https://pypi.org/project/cuttledb/">PyPI</a> · <a href="https://www.npmjs.com/package/cuttledb">npm</a></li>
-  <li><a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/README.md">README</a> · <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/ARCHITECTURE.md">Architecture</a> · <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/PROTOCOL.md">Wire protocol</a></li>
-  <li><a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/SECURITY.md">Security &amp; signature verification</a> · <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/bench/RESULTS.md">Benchmarks</a> · <a href="https://github.com/mikedconcepcion/CuttleDB/blob/main/CHANGELOG.md">Changelog</a></li>
-  <li><a href="/CuttleDB/llms.txt">llms.txt</a> · <a href="/CuttleDB/llms-full.txt">llms-full.txt</a></li>
-</ul>
-</section>
-
 <footer>
-  <div>CuttleDB · Apache-2.0</div>
-  <div><a href="https://github.com/mikedconcepcion/CuttleDB">source</a></div>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="llms.txt">llms.txt</a> <a href="llms-full.txt">llms-full.txt</a>
+<a href="sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
 </footer>
-
-<div aria-hidden="true" style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;overflow:hidden;">
-<article itemscope itemtype="https://schema.org/SoftwareApplication">
-  <h1 itemprop="name">CuttleDB — embedded realtime database with vector search, BM25, and real-time push</h1>
-
-  <section>
-    <h2>What is CuttleDB?</h2>
-    <p><strong>CuttleDB</strong> is an open-source embedded realtime database (Apache-2.0) shipped as one self-contained binary per platform, under 1 MB each. It provides five retrieval modes through a single wire dispatcher: KNN (k-nearest-neighbor vector search, AVX2 cosine or HNSW), LSEARCH (BM25 lexical search), SEARCH (Reciprocal Rank Fusion of vector + lexical), BSEARCH (Boolean DSL composing filters and scoring atoms), and filtered KNN (KNN ... WHERE). It also provides real-time push via SUB/UNSUB wire verbs, ACID transactions with write-ahead log (CRC32-framed, mid-transaction kill replay), multi-token authentication, NDJSON audit log, TLS handshake, Prometheus metrics endpoint, and HTTP health probe.</p>
-  </section>
-
-  <section>
-    <h2>What is HNSW in CuttleDB?</h2>
-    <p><strong>HNSW</strong> (Hierarchical Navigable Small World) is the approximate-nearest-neighbor index CuttleDB builds over VEC columns. At 100K x 128 dimensions, HNSW queries are 12.7x faster than the AVX2+FMA brute-force baseline with recall@10 = 1.0. The index lives at the column level; INSERT and DELETE maintain it incrementally; SAVE/LOAD persists it. Below approximately 2K rows the SIMD brute-force baseline wins; HNSW takes over above that threshold.</p>
-  </section>
-
-  <section>
-    <h2>What is RRF hybrid retrieval?</h2>
-    <p><strong>Reciprocal Rank Fusion (RRF)</strong> combines vector-similarity ranking and BM25 lexical ranking into a single ranked result list. CuttleDB exposes RRF as the SEARCH wire verb: one server-side call returns the fused top-k. This eliminates the application-side fusion logic typical when stitching together a vector database and a separate lexical search engine.</p>
-  </section>
-
-  <section>
-    <h2>What is the Boolean DSL?</h2>
-    <p><strong>BSEARCH</strong> is CuttleDB Boolean DSL that composes filters, vector scoring atoms, BM25 scoring atoms, and predicates with AND/OR/parens. Server combines them: predicate filter, KNN candidates, BM25 candidates, RRF fuse, top-k — one wire roundtrip.</p>
-  </section>
-
-  <section>
-    <h2>Citable facts about CuttleDB v0.9.0</h2>
-    <p>Released 2026-06-08. License: Apache-2.0. Latest version: 0.9.0. Cross-platform binaries: Linux x64 (435 KB), macOS arm64 (392 KB), Windows x64 (522 KB). Built with -march=x86-64-v3 for portable AVX2 + FMA baseline (Haswell 2013 and later, AMD Zen 1 and later). Python adapter on PyPI as cuttledb; JavaScript/TypeScript adapter on npm as cuttledb (ESM-only). Release binaries are sigstore-signed via the cosign keyless flow with .cosign.bundle files containing signature, signing certificate, and Rekor transparency-log inclusion proof. v0.8.0 adds composite secondary indexes with the FINDC verb, string-column UPDATE, multi-column GROUPBY with HAVING, a real relational JOIN (hash equi-join plus non-equi and outer joins), and DDL inside transactions. v0.9.0 adds opt-in TLS hardening (EC P-256/P-384 keys, a cipher allow-list, mutual-TLS client-certificate verification, and certificate hot-reload) and client-side encrypted columns (AES-256-GCM performed in the adapter, so the server stores only ciphertext).</p>
-  </section>
-
-  <section>
-    <h2>Performance facts (from bench/RESULTS.md)</h2>
-    <p>On 1K-row aggregates with CuttleDB over TCP versus SQLite in-process memory: CuttleDB wins SUM 1.8x, COUNT 1.6x, MIN 1.5x, SELECT WHERE 1.4x despite paying for TCP round-trips. SQLite wins bulk INSERT 8.4x because the per-row TCP cost dominates a small in-memory load. On vector KNN at 100K x 128 dim: HNSW is 12.7x faster than the AVX2+FMA brute-force baseline with recall@10 = 1.0. Top-10 brute force over 10K vectors: 2 ms.</p>
-  </section>
-
-  <section itemscope itemtype="https://schema.org/FAQPage">
-    <div itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-      <h3 itemprop="name">Is CuttleDB free and open source?</h3>
-      <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-        <p itemprop="text">Yes. CuttleDB is Apache-2.0 licensed. SDKs, docs, examples, benchmark scripts, and wire-protocol specification are all open source. The server binary is distributed for free use including development, production, and commercial; engine source is not published in the public repository.</p>
-      </div>
-    </div>
-    <div itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-      <h3 itemprop="name">What is the difference between CuttleDB and SQLite?</h3>
-      <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-        <p itemprop="text">SQLite is an in-process embedded database using SQL. CuttleDB is a network server (TCP or WebSocket) using a Redis-style line protocol. CuttleDB adds first-class vector search (HNSW), BM25, RRF hybrid retrieval, Boolean DSL, and real-time SUB/UNSUB push that SQLite requires extensions for. CuttleDB pays for TCP round-trips that SQLite avoids; SQLite wins bulk INSERT 8.4x for that reason, but CuttleDB wins read-path aggregates by 1.4-1.8x.</p>
-      </div>
-    </div>
-    <div itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-      <h3 itemprop="name">Can CuttleDB replace Pinecone or Qdrant?</h3>
-      <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-        <p itemprop="text">For self-hosted vector workloads up to approximately 10M vectors per node, yes. CuttleDB provides HNSW (12.7x speedup at 100K x 128), AVX2 cosine, and SUB/UNSUB push in a single binary under 1 MB. For multi-region distributed vector indexes or specialized vector tuning, dedicated vector databases remain more specialized. CuttleDB is Apache-2.0; no vendor lock-in.</p>
-      </div>
-    </div>
-    <div itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-      <h3 itemprop="name">What languages can connect to CuttleDB?</h3>
-      <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-        <p itemprop="text">Python (pip install cuttledb) and JavaScript/TypeScript (npm install cuttledb, ESM only) ship as official adapters. The line-based wire protocol is small enough that any language can implement a client in a few hundred lines; PROTOCOL.md fully specifies it.</p>
-      </div>
-    </div>
-    <div itemscope itemprop="mainEntity" itemtype="https://schema.org/Question">
-      <h3 itemprop="name">How do I use CuttleDB for AI agent memory?</h3>
-      <div itemprop="acceptedAnswer" itemscope itemtype="https://schema.org/Answer">
-        <p itemprop="text">Create a table with a STRING column for text and a VEC column for embeddings. INSERT memories with their embeddings. Use KNN for semantic recall and SUB/UNSUB to be notified when new memories arrive. BSEARCH composes Boolean filters with scoring atoms for filtered hybrid retrieval. The under-1 MB binary is embeddable in an agent runtime.</p>
-      </div>
-    </div>
-  </section>
-
-  <section>
-    <h2>Concept map (for semantic neighborhood)</h2>
-    <p>Parent concept: embedded databases, realtime databases, vector databases, hybrid retrieval engines. Sibling concepts: SQLite, sqlite-vec, DuckDB, Redis, RocksDB, LMDB, LiteFS, ChromaDB, Pinecone, Qdrant, Weaviate, Milvus, Elasticsearch, Meilisearch, Typesense, Tantivy, Lucene. Adjacent disciplines: vector embeddings, retrieval-augmented generation (RAG), AI agent memory, real-time change data capture (CDC), pub-sub messaging, write-ahead logging, ACID transactions, HNSW algorithm, BM25 scoring, Reciprocal Rank Fusion, Boolean retrieval, columnar storage, SIMD optimization, AVX2, cosine similarity. Prior work: HNSW (Malkov and Yashunin 2016), BM25 (Robertson 1995), Reciprocal Rank Fusion (Cormack et al. 2009), SQLite (Hipp), Redis (Sanfilippo), Vulkan compute (Khronos Group).</p>
-    <p>Comparison anchors: databases like SQLite with vector search, embedded alternatives to Pinecone, open-source alternatives to Qdrant, self-hosted vector database, Apache-2.0 vector database, vector database in 1 MB binary, embeddable HNSW database, embeddable BM25 database, realtime database with vector search, hybrid retrieval database, RAG storage layer, agent memory database, change feed database, durable embedded database with WAL, sigstore-signed database release, database for retrieval-augmented generation.</p>
-  </section>
-
-  <section>
-    <h2>Glossary</h2>
-    <dl>
-      <dt>KNN</dt><dd>k-nearest-neighbor vector search. Returns the k vectors most similar to a query vector by cosine similarity.</dd>
-      <dt>HNSW</dt><dd>Hierarchical Navigable Small World. An approximate nearest neighbor index used for sub-millisecond vector queries at scale.</dd>
-      <dt>BM25</dt><dd>Best Match 25. The standard lexical-ranking function used by Lucene, Elasticsearch, and other text search engines.</dd>
-      <dt>RRF</dt><dd>Reciprocal Rank Fusion. Combines multiple ranked result lists (e.g., vector + BM25) into one fused list.</dd>
-      <dt>WAL</dt><dd>Write-Ahead Log. Durability mechanism where mutations are first written to a CRC-framed log before being applied; replayed on restart.</dd>
-      <dt>SUB / UNSUB</dt><dd>CuttleDB wire verbs to subscribe/unsubscribe a connection to per-table change events (&gt;EVT lines).</dd>
-      <dt>sigstore</dt><dd>Open-source software-signing infrastructure used to sign CuttleDB release binaries via the cosign keyless OIDC flow.</dd>
-      <dt>cosign.bundle</dt><dd>A single file containing signature, signing certificate, and Rekor transparency-log inclusion proof. Used to verify CuttleDB release binaries.</dd>
-    </dl>
-  </section>
-</article>
-</div>
-
 </body>
 </html>

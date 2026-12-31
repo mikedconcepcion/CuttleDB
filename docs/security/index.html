@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security Policy | CuttleDB</title>
+<meta name="description" content="CuttleDB&#x27;s safe defaults, the options that harden a server, how to check a download&#x27;s signature and how to report a fault.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/security/">
+<link rel="alternate" type="text/markdown" href="../../docs/security.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="Security Policy | CuttleDB">
+<meta property="og:description" content="CuttleDB&#x27;s safe defaults, the options that harden a server, how to check a download&#x27;s signature and how to report a fault.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/security/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Security Policy | CuttleDB">
+<meta name="twitter:description" content="CuttleDB&#x27;s safe defaults, the options that harden a server, how to check a download&#x27;s signature and how to report a fault.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Security",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/security/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Security Policy",
+   "description": "CuttleDB's safe defaults, the options that harden a server, how to check a download's signature and how to report a fault.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/security/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/security/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/" aria-current="page">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/security.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#supported-versions">Supported Versions</a></li><li><a href="#reporting-a-vulnerability">Reporting a Vulnerability</a></li><li><a href="#scope">Scope</a></li><li><a href="#hardening-defaults">Hardening Defaults</a></li><li><a href="#verifying-a-release-binary">Verifying a Release Binary</a></li><li><a href="#disclosure">Disclosure</a></li></ul></details>
+<h1 id="security-policy">Security Policy</h1>
+<h2 id="supported-versions">Supported Versions</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Version</th>
+<th>Supported</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1.1.x</td>
+<td>:white_check_mark:</td>
+<td>Current. Security fixes come as patch releases.</td>
+</tr>
+<tr>
+<td>0.9.x and older</td>
+<td>:x:</td>
+<td>Upgrade to 1.1: <a href="../../docs/upgrading/">Upgrading from 0.9.0</a>.</td>
+</tr>
+</tbody>
+</table></div>
+<p>CuttleDB follows <a href="https://semver.org/">Semantic Versioning</a>.</p>
+<h2 id="reporting-a-vulnerability">Reporting a Vulnerability</h2>
+<p><strong>Please do not report security vulnerabilities through public GitHub
+issues, discussions, or pull requests.</strong></p>
+<p>Use <strong>GitHub's private vulnerability reporting</strong> for this repository:</p>
+<blockquote>
+<p>https://github.com/mikedconcepcion/CuttleDB/security/advisories/new</p>
+</blockquote>
+<p>That form opens a private channel visible only to repository
+maintainers. It supports threaded conversation, embargoed fix
+coordination, and the eventual public advisory in one place. No
+email handling required on either side.</p>
+<p>Include in your report:</p>
+<ul>
+<li>A clear description of the issue and its impact.</li>
+<li>Reproduction steps or a proof-of-concept (PoC).</li>
+<li>The CuttleDB version (<code>cuttledb-server --version</code> or contents of
+  <code>VERSION</code>) and build flags (e.g. <code>CDB_WITH_TLS</code>, <code>--auth</code>,
+  <code>--rate-limit</code>).</li>
+<li>Your assessment of severity (CVSS v3.1 score welcome, not required).</li>
+<li>Whether you'd like public credit when the fix lands.</li>
+</ul>
+<p>We will acknowledge receipt within <strong>3 business days</strong> and aim to
+give a substantive response within <strong>10 business days</strong>. We
+coordinate on embargo + disclosure timeline through the same private
+advisory thread.</p>
+<h2 id="scope">Scope</h2>
+<p>In scope:</p>
+<ul>
+<li>The <code>cuttledb-server</code> binary and its source (<code>trine/</code>).</li>
+<li>The wire protocol (line-based + WebSocket transport).</li>
+<li>The Python adapter (<code>cuttledb</code> on PyPI).</li>
+<li>The JavaScript adapter.</li>
+<li>The HNSW, BM25, DSL, and WAL implementations.</li>
+<li>Authentication (<code>AUTH</code>, <code>TOKEN ADD/LIST/REVOKE</code>) and the audit log.</li>
+</ul>
+<p>Out of scope:</p>
+<ul>
+<li>Vulnerabilities in third-party software you connect to CuttleDB.</li>
+<li>Self-DoS via misconfiguration (rate-limit, audit-dir filesystem
+  space).</li>
+<li>Issues that require physical access to the host or root-level
+  access to the CuttleDB process.</li>
+<li>Plain-TCP transport — TLS is delivered via <code>CDB_WITH_TLS=1</code>
+  builds or via a TLS sidecar (stunnel/nginx). Operating without TLS
+  on untrusted networks is a configuration choice, not a vulnerability.</li>
+</ul>
+<h2 id="hardening-defaults">Hardening Defaults</h2>
+<p>Since 1.1.0 the server is closed until you open it. By default it
+listens on this machine only (<code>--bind</code> changes that), refuses web pages
+(<code>--allow-origin</code>), keeps <code>SAVE</code> and <code>LOAD</code> inside its data folder
+(<code>--data-dir</code>, <code>--file-paths</code>), slows down and cuts off wrong passwords
+(<code>--auth-tries</code>) and takes at most 1,024 connections (<code>--max-conn</code>).</p>
+<p>These are <strong>opt-in</strong>:</p>
+<ul>
+<li><code>--auth &lt;token&gt;</code> — require AUTH before any non-PING/HELLO verb.</li>
+<li><code>--rate-limit N</code> — per-connection commands-per-second sliding window.</li>
+<li><code>--slow-log-ms N</code> — log queries slower than N ms to stderr.</li>
+<li><code>--idle-timeout-ms N</code> — close idle connections (default 300 000 ms).</li>
+<li><code>--audit-dir &lt;path&gt;</code> — NDJSON-per-UTC-day dispatched-command log.</li>
+<li><code>--tls-cert / --tls-key</code> — TLS handshake (requires
+  <code>CDB_WITH_TLS=1</code>).</li>
+<li><code>--wal-dir &lt;path&gt;</code> — durability (replay on restart).</li>
+</ul>
+<p>A production-grade deployment SHOULD set, at minimum:</p>
+<pre><code class="language-bash">cuttledb-server --port 7780 \
+  --auth $CUTTLEDB_TOKEN \
+  --rate-limit 1000 \
+  --max-conn 512 \
+  --slow-log-ms 5 \
+  --idle-timeout-ms 60000 \
+  --audit-dir /var/log/cuttledb/audit \
+  --wal-dir /var/lib/cuttledb/wal
+</code></pre>
+<p>See <a href="../../docs/deployment/">More than one machine</a> for the full hardening
+guide and reference deployment topologies.</p>
+<h2 id="verifying-a-release-binary">Verifying a Release Binary</h2>
+<p>CuttleDB release binaries are signed via
+<a href="https://www.sigstore.dev/">sigstore</a> (<code>cosign sign-blob</code> keyless
+flow). Every binary in a GitHub Release ships with a matching
+<code>.cosign.bundle</code> file containing the signature, the short-lived
+signing certificate, and the Rekor transparency-log inclusion proof.</p>
+<p>To verify a download (requires
+<a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign v2.0+</a>):</p>
+<pre><code class="language-bash"># 1. Checksum
+sha256sum -c SHA256SUMS.txt
+
+# 2. Signature
+cosign verify-blob \
+  --bundle cuttledb-server-linux-x64.cosign.bundle \
+  --certificate-identity-regexp &quot;^https://github.com/mikedconcepcion/CuttleDB/&quot; \
+  --certificate-oidc-issuer &quot;https://token.actions.githubusercontent.com&quot; \
+  cuttledb-server-linux-x64
+</code></pre>
+<p>From 1.1.0 on, the binaries are built and signed by this repository's
+own release workflow, and the two certificate flags accept nothing else.
+Releases up to 0.9.0 were signed by hand; their signer is in the bundle
+(<code>cat *.cosign.bundle | jq</code>). Cross-reference
+the Rekor entry against the
+<a href="https://search.sigstore.dev/">Rekor transparency log</a> for an
+independent audit trail.</p>
+<h2 id="disclosure">Disclosure</h2>
+<p>Once a fix is ready and an embargo period (typically 30–90 days) has
+elapsed, we publish the advisory in the GitHub Security Advisories tab and link
+to it from <code>CHANGELOG.md</code> at the patched version.</p>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

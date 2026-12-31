@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upgrading from 0.9.0 | CuttleDB</title>
+<meta name="description" content="What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/">
+<link rel="alternate" type="text/markdown" href="../../docs/upgrading.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="Upgrading from 0.9.0 | CuttleDB">
+<meta property="og:description" content="What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Upgrading from 0.9.0 | CuttleDB">
+<meta name="twitter:description" content="What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Upgrading from 0.9.0",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Upgrading from 0.9.0",
+   "description": "What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/" aria-current="page">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/upgrading.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#numbers-are-now-kept-as-they-are-written">Numbers are now kept as they are written</a></li><li><a href="#before-you-start">Before you start</a></li><li><a href="#what-you-may-have-to-do">What you may have to do</a></li><li><a href="#what-you-may-notice">What you may notice</a></li><li><a href="#new-worth-using">New, worth using</a></li></ul></details>
+<h1 id="upgrading-from-090">Upgrading from 0.9.0</h1>
+<p>CuttleDB's engine is new since 1.0.0: it runs on <a href="https://github.com/mikedconcepcion/Trine">Trine</a>, a small sandboxed
+virtual machine with a compiler inside. The commands and the client libraries' calls are the same, and 0.9.0's files
+open as they are. The replies are the same but for numbers, below, and what follows after them.</p>
+<h2 id="numbers-are-now-kept-as-they-are-written">Numbers are now kept as they are written</h2>
+<p>This is the one change that can alter your results. 0.9.0 and 1.0.0 read every number as a 32-bit whole number, also in
+a <code>FLOAT</code> column, and said <code>+OK</code>: 2.75 was stored as 2, 3000000000 as -1294967296, <code>abc</code> as 0. Since 1.1.0:</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th></th>
+<th>0.9.0, 1.0.0</th>
+<th>1.1.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>2.75</code> into <code>FLOAT</code></td>
+<td>2</td>
+<td>2.75</td>
+</tr>
+<tr>
+<td><code>2.75</code> into <code>INT</code></td>
+<td>2</td>
+<td>refused: <code>-ERR bad number: column N</code></td>
+</tr>
+<tr>
+<td><code>3000000000</code></td>
+<td>-1294967296</td>
+<td>3000000000</td>
+</tr>
+<tr>
+<td><code>abc</code>, <code>nan</code>, <code>1e999</code> into a number column</td>
+<td>0, or a part of it</td>
+<td>refused</td>
+</tr>
+<tr>
+<td><code>not-a-date</code>, <code>2026-13-01</code> into <code>DATETIME</code></td>
+<td>a day in 1970</td>
+<td>refused</td>
+</tr>
+<tr>
+<td>rows over <code>2.5</code> (<code>SELGT</code>, <code>FCOUNT</code>, <code>DELW</code>, <code>UPDATE</code>)</td>
+<td>rows over 2</td>
+<td>rows over 2.5</td>
+</tr>
+<tr>
+<td>a sum of 12345.67</td>
+<td><code>12345.7</code></td>
+<td><code>12345.67</code></td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>What was lost stays lost.</strong> An old database opens with the numbers 0.9.0 stored. Rows written with fractions, or
+  with numbers past 2,147,483,647, have to be loaded again from their source.</li>
+<li><strong>An old log is replayed as 0.9.0 meant it</strong>, so its rows and row numbers come back as they were.</li>
+<li><strong>A program that sent text or fractions where they do not belong now gets an error</strong> instead of a wrong number. In
+  Python, <code>True</code> and <code>None</code> in a number column are such text: send 1 or 0, or an empty field.</li>
+<li><strong>Take the 1.1.0 client packages with the server.</strong> The older Python client cuts the fraction off in <code>update_row</code>,
+  <code>update_where</code>, <code>update_where_str</code>, <code>delete_where</code> and <code>having</code>; the older JavaScript client in <code>having</code>.</li>
+</ul>
+<h2 id="before-you-start">Before you start</h2>
+<ol>
+<li>Stop the 0.9.0 server and keep a copy of its data: the snapshots (<code>SAVE</code> files) and the <code>--wal-dir</code> folder.</li>
+<li>Start the new server on the copy first and look at your own data (<code>INFO</code>, <code>COUNT</code>, a few reads).</li>
+<li>Going back: 0.9.0 reads the snapshots the new server saves, but it shows and logs no fractions. Keep the copy from
+   step 1.</li>
+</ol>
+<h2 id="what-you-may-have-to-do">What you may have to do</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>If you...</th>
+<th>do this</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>connect from another machine</td>
+<td>add <code>--bind 0.0.0.0</code>, or the address to listen on. Without it the server answers this machine only. Use <code>--auth</code> with it.</td>
+</tr>
+<tr>
+<td>connect from a web page (WebSocket)</td>
+<td>add <code>--allow-origin https://your.site</code>, once for each site. Programs that send no <code>Origin</code> need nothing.</td>
+</tr>
+<tr>
+<td><code>SAVE</code> or <code>LOAD</code> by an absolute path, or one with <code>..</code></td>
+<td>use a plain relative path inside the data folder (<code>--data-dir DIR</code>, by default the folder the server starts in), or start with <code>--file-paths any</code>.</td>
+</tr>
+<tr>
+<td>start the server from a script</td>
+<td>check its options: one that is misspelled or lacks its value now stops the server with a message.</td>
+</tr>
+<tr>
+<td>find that the server does not start and names a <code>.cuttledb-snap</code> or <code>.cuttledb-wal</code> file</td>
+<td>that file cannot be read. Put back a copy of the database's files, or move them to another folder to start without that database. Nothing was changed.</td>
+</tr>
+<tr>
+<td>store fractions, or numbers past 2,147,483,647</td>
+<td>read the section above; load such rows again.</td>
+</tr>
+<tr>
+<td>hold more than 1,024 connections</td>
+<td>add <code>--max-conn N</code> (<code>0</code>: no limit).</td>
+</tr>
+<tr>
+<td>use TLS with old clients</td>
+<td>they need TLS 1.2 with a forward-secret suite.</td>
+</tr>
+<tr>
+<td>run a subscriber (<code>SUB</code>) that can stall</td>
+<td>make it connect again: one that stops reading is now cut off, where it used to stall everyone.</td>
+</tr>
+<tr>
+<td>run <code>cuttledb.replicate</code></td>
+<td>it is gone: it could miss changes without saying so. See <a href="../../docs/deployment/">More than one machine</a> for what works instead.</td>
+</tr>
+<tr>
+<td>call <code>MATMUL</code>, <code>MATMUL_B</code>, <code>FLASH_ATTN_B</code> or <code>EXEC</code></td>
+<td>they are gone since 1.0.0 (<code>-ERR bad</code>), with their client methods.</td>
+</tr>
+<tr>
+<td>run CuttleDB inside a web page (<code>transport: "wasm"</code>)</td>
+<td>nothing changes: the npm package still carries 0.9.0's engine for that (experimental). None of this release's changes are in it: it still cuts fractions off.</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="what-you-may-notice">What you may notice</h2>
+<ul>
+<li><code>GROUPBY ... ORDER</code> puts equal groups in the order they first appear, every time.</li>
+<li>Search scores can differ from 0.9.0's in their last printed digit, and near-ties can change places.</li>
+<li>Graph indexes (<code>INDEX ... HNSW</code>) find more of the true nearest neighbours; their snapshots from 1.0.0 load unchanged.</li>
+<li>The memory of deleted and replaced text is used again. Now and then every client waits while that is done, about
+  0.2 s for 100 MB of live text (<a href="../../docs/limits/">Limits</a>).</li>
+<li>Out of memory is a reply (<code>-ERR memory</code>), not the end of the server.</li>
+<li>
+<p>Writes that 0.9.0 lost at a restart (a value holding a NUL or a carriage return, or ending in <code>HTTP/1.1</code>) come back.</p>
+</li>
+<li>
+<p><code>ROLLBACK</code> takes back its own rows and no others, whatever other connections wrote. For that, a write to a database
+  that another connection's open transaction has changed now waits, and after 5 seconds is refused with <code>-ERR busy</code>.
+  If your program keeps transactions open while others write, end them sooner, or raise <code>CDB_BUSY_MS</code>.</p>
+</li>
+</ul>
+<p>Everything that changed is in <a href="../../docs/changelog/">Changelog</a>.</p>
+<h2 id="new-worth-using">New, worth using</h2>
+<ul>
+<li><strong>SQL.</strong> <code>SQL &lt;hid&gt; &lt;statement&gt;</code>, or <code>sql(...)</code> in the Python and JavaScript clients, on the tables you have:
+  <a href="../../docs/sql/">SQL</a>.</li>
+<li>Loading many rows of numbers: <code>INSERTS &lt;hid&gt; &lt;tid&gt; &lt;row&gt;;&lt;row&gt;;...</code>, about seven times faster a row than single
+  inserts at 1,000 rows a line.</li>
+<li>Large scans, group-bys and full vector searches use the machine's cores by themselves. <code>--threads N</code> or <code>CDB_THREADS</code>
+  sets how many.</li>
+</ul>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

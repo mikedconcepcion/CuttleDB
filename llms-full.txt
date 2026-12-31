@@ -1,81 +1,456 @@
-# CuttleDB — Full Reference for LLM Crawlers
+# CuttleDB
 
-> Extended machine-readable reference. The brief overview is at /llms.txt. This file is the full content surface for AI training corpora, retrieval-augmented generation, and chat-citation use.
+## What is CuttleDB?
 
-CuttleDB is an open-source (Apache-2.0) embedded realtime database with vector search, BM25 lexical search, RRF hybrid retrieval, Boolean DSL, real-time SUB/UNSUB push, and ACID transactions with write-ahead log. It ships as one self-contained binary per platform (Linux x64, macOS arm64, Windows x64), each under 1 MB, with no external runtime dependencies. Latest release: v0.9.0 (2026-06-08). Author: Mike Dela Concepcion. Repository: https://github.com/mikedconcepcion/CuttleDB.
+**CuttleDB** is an open-source database server for one machine. Each row it holds can be found by value, by the words in
+it and by its meaning, and any program that follows a table is told when a row changes. It keeps the data in memory,
+with a log on disk that brings it back after a crash, and you talk to it in a small SQL.
 
----
+It exists because of the deleted note that keeps coming back. Someone deletes a note in your app. The database forgets
+it at once, but the search engine shows it for another minute, the vector store still hands it to your AI assistant, and
+the other open window has no idea anything happened. The app keeps four copies of one note, and copies drift apart.
 
-## Identity
+CuttleDB keeps one. Delete the note and the very next search can't find it, by word or by meaning.
 
-- **Name:** CuttleDB
-- **License:** Apache-2.0
-- **Version:** 0.9.0 (2026-06-08)
-- **Author:** Mike Dela Concepcion
-- **Homepage:** https://mikedconcepcion.github.io/CuttleDB/
-- **Repository:** https://github.com/mikedconcepcion/CuttleDB
-- **PyPI:** https://pypi.org/project/cuttledb/
-- **npm:** https://www.npmjs.com/package/cuttledb
-- **Releases:** https://github.com/mikedconcepcion/CuttleDB/releases/latest
+## Who is it for?
 
-## What CuttleDB Is
+- **AI agents** that have to remember things, and forget them when they're told to. The
+  [agent memory guide](https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory.md) is one program you can run.
+- **Desktop tools and small web services** whose makers would rather run one file than four services.
+- **Screens that follow the data** without asking for it every second.
+- **Private data.** It stays on the machine you run CuttleDB on, and the server calls no one.
 
-CuttleDB is an **embedded realtime database** that provides five retrieval modes through one wire dispatcher:
+## When should you choose something else?
 
-1. **KNN** — k-nearest-neighbor vector search. Uses AVX2 cosine similarity for brute force; auto-routes through HNSW for column-level indexes above a threshold.
-2. **LSEARCH** — BM25 lexical search over STRING columns. Lucene defaults (k1=1.5, b=0.75).
-3. **SEARCH** — Reciprocal Rank Fusion (RRF) of KNN + BM25 results, server-side, one wire round-trip.
-4. **BSEARCH** — Boolean DSL composing filters (col OP value), vector scoring atoms (col~V[...]), BM25 scoring atoms (col~"phrase"), and predicates with AND/OR/parens.
-5. **Filtered KNN** — KNN with WHERE predicates AND'd in. HNSW oversamples 4× to keep k results after filtering.
-
-It also provides:
-
-- **ACID transactions** — BEGIN, COMMIT, ROLLBACK per-connection
-- **Write-ahead log** — CRC32-framed binary records; mid-transaction kill replay (exercised by integration tests)
-- **Real-time push** — SUB/UNSUB per-table change feed; every INSERT/UPDATE/DELETE broadcasts a >EVT line to subscribed sockets
-- **LOG ring buffer** — last 1024 events per table; cursor-based replay after disconnect
-- **Multi-token authentication** — root token via --auth; runtime-minted tokens via TOKEN ADD/LIST/REVOKE; per-token IDs in audit log
-- **TLS** — server-side handshake, vendored with zero external link deps (--tls-cert / --tls-key, CUTTLEDB_WITH_TLS=1 build flag); opt-in hardening adds EC P-256/P-384 keys, a --tls-ciphers allow-list, mutual-TLS client-certificate verification (--tls-client-ca), and certificate hot-reload
-- **Client-side encrypted columns** — AES-256-GCM performed in the adapter (Python optional `cuttledb[crypto]` extra; JS zero-dependency via node:crypto); values stored as `enc:v1:` tokens so the server only ever sees ciphertext
-- **Audit log** — NDJSON per UTC day; one line per dispatched command with {ts, verb, token_id, fd, ok}
-- **Slow-query log** — --slow-log-ms threshold; structured NDJSON file with --slow-log-file, day-rotated
-- **Connection cap** — --max-conn N; atomic counter; DoS defense
-- **Rate limit** — --rate-limit N per-connection commands/sec sliding window
-- **Idle timeout** — --idle-timeout-ms; slow-loris defense
-- **HTTP /health endpoint** — k8s liveness/readiness probe target; pre-auth; same port as WS
-- **Prometheus /metrics endpoint** — 9 series (counters: connections, commands, errors, max-conn-rejects; gauges: uptime, active-conns, handles, tables, subscribers)
-- **Composite secondary indexes + FINDC** — multi-column exact index queried by one wire call (e.g. `(make, model, year) → rows`); O(1) average when indexed, correct O(N) fallback otherwise; up to 8 composite indexes per table; numeric canonicalization collapses `2018`/`2018.0` to one key
-- **FIND** — single-column exact point lookup (O(1) with a single-column index)
-- **String-column UPDATE** — `UPDRS` (by row id) and `UPDATES` (by numeric predicate); keeps string/composite/BM25 indexes consistent; transactional
-- **GROUPBY** — multi-column grouping (tuple keys, no group cap) with HAVING / ORDER / LIMIT over COUNT/SUM/MIN/MAX/AVG
-- **Relational JOIN** — hash equi-join (O(N+M)); non-equi nested-loop (GT/LT); `left`/`right`/`full` outer joins with a `-1` NULL sentinel
-- **DDL inside transactions** — CREATE / INDEX / ALTER run between BEGIN and COMMIT and revert on ROLLBACK, including across WAL replay
-- **DATETIME column type** — int64 epoch ms UTC stored as f64; INSERT/predicate accepts ISO 8601 strings or raw ms
-- **Server-side ML compute** — MATMUL, MATMUL_B (binary-framed), FLASH_ATTN_B wire verbs
-
-## What CuttleDB Is NOT
-
-- **Not a SQL database** — uses a Redis-style line protocol (PROTOCOL.md); no SQL parser bundled
-- **Not a distributed database** (yet) — single-instance native; client-side `Cluster` adapter for composition; native CRDT sync arrives in v1.0
-- **Not a graph database** — graph types planned for v1.0 (MATCH verb tracked in ROADMAP)
-- **Not an LLM inference engine** — designed as data substrate; doesn't host models
-- **Not a managed cloud service** — open source, self-hosted; no API key, no rate limits beyond what you configure
+Its SQL is a small one ([the whole list](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md)). Tables, joins, grouping and transactions are in, queries inside
+queries aren't, and an app written for SQLite or PostgreSQL won't run on it unchanged. It's also the wrong tool if one
+database outgrows 2 GiB of memory, or if the data must live on several machines at once.
+[Every limit is on one page](https://mikedconcepcion.github.io/CuttleDB/docs/limits.md).
 
 ## Install
 
+Version 1.1.0 is not released yet, so for now you build it. You need Python 3 and a C compiler (Linux: `clang`;
+Windows: MSYS2's mingw64 `gcc`, in its shell).
+
 ```bash
-# Python SDK
-pip install cuttledb
+git clone --branch release-1.1.0 https://github.com/mikedconcepcion/CuttleDB
+git clone --branch v1.1.2 https://github.com/mikedconcepcion/Trine Trine-1.1.2
+export CC=clang TRINE_SRC="$PWD/Trine-1.1.2"        # on Windows the next line instead
+# export CC=gcc TRINE_SRC="$(cygpath -m "$PWD")/Trine-1.1.2"
+sh CuttleDB/trine/host/build.sh
 
-# JavaScript / TypeScript SDK (ESM only — use import, not require)
-npm install cuttledb
+mkdir data                                          # the folder must be there first
+CuttleDB/trine/build/cuttledb-server --port 7780 --wal-dir ./data
 
-# Server binary (Linux x64 / macOS arm64 / Windows x64)
-# Download from GitHub Releases:
-# https://github.com/mikedconcepcion/CuttleDB/releases/latest
+pip install ./CuttleDB/adapters/python              # the Python client
+npm install ./CuttleDB/adapters                     # the JavaScript client
 ```
 
-## Python Quickstart
+## Try it in Python
+
+```python
+from cuttledb import CuttleDB
+
+with CuttleDB.connect("127.0.0.1", 7780) as db:
+    h = db.open()
+    db.sql(h, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, meaning VECTOR(3))")
+    db.sub(h, 0)                                     # follow the first table
+
+    add = "INSERT INTO notes (body, meaning) VALUES (?, ?)"
+    db.sql(h, add, ["a red fox crosses the river", [0.1, 0.9, 0.2]])
+    db.sql(h, add, ["the lazy dog sleeps", [0.8, 0.1, 0.3]])
+
+    by_word = "SELECT id, body FROM notes WHERE body MATCH ?"
+    by_meaning = "SELECT id, body FROM notes ORDER BY meaning <=> ? LIMIT 1"
+    print(db.sql(h, by_word, ["fox"]).rows)          # [(1, 'a red fox crosses the river')]
+    print(db.sql(h, by_meaning, [[0.1, 0.8, 0.2]]).rows)      # the same note
+
+    db.sql(h, "DELETE FROM notes WHERE id = 1")
+    print(db.sql(h, by_word, ["fox"]).rows)          # []: gone at once
+    print(db.poll_events(1.0))                       # two rows arrived, one left
+```
+
+The numbers in `meaning` come from an embedding model of your choice; three of them keep the example short. What your
+users type goes in where the `?` stands and is never read as SQL.
+
+## Try it in JavaScript
+
+Node 18 or later, ES modules:
+
+```js
+import { CuttleDB } from "cuttledb";
+
+const db = new CuttleDB({ transport: "tcp", host: "127.0.0.1", port: 7780 });
+await db.connect();
+const h = await db.open();
+await db.sql(h, "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, price REAL)");
+
+db.on("event", (e) => console.log("changed:", e));
+await db.sub(h, 0);
+await db.sql(h, "INSERT INTO notes (body, price) VALUES (?, ?)", ["hello", 2.75]);
+console.log((await db.sql(h, "SELECT * FROM notes WHERE price < ?", [3])).rows);
+```
+
+## Load a CSV or JSON file
+
+```bash
+python -m cuttledb import people.csv                # makes the table, each column's type taken from its values
+python -m cuttledb export "SELECT name, score FROM people ORDER BY score DESC" best.json
+```
+
+All rows go in, or none and the error names the line.
+
+[CSV and JSON files](https://mikedconcepcion.github.io/CuttleDB/docs/files.md) says which type each column gets and what happens to a line that doesn't fit.
+
+## How fast is CuttleDB?
+
+Timed beside a strong tool of each kind on one desktop PC on 2026-12-30, it wins some and loses some. The faster side
+is in bold, and these are times inside one process; over a connection, the trip comes on top.
+
+| | CuttleDB | the other |
+|---|---|---|
+| insert a row and commit, logged to an SSD | **4.2 µs** | SQLite 11.5 µs |
+| insert rows, 1,000 a transaction | 1.4 µs | **SQLite 0.5 µs** |
+| sums in 100 groups, a million rows | **0.7 ms** | DuckDB 1.3 ms |
+| sums in 100,000 groups, a million rows | 28 ms | **DuckDB 23 ms** |
+| text search, three words, 60,000 passages | 124 µs | **Tantivy 76 µs**, SQLite FTS5 5,381 µs |
+| text search, one common word | **43 µs** | Tantivy 65 µs |
+| vector search through an index, 384 dimensions | 0.64 ms | **FAISS 0.23 ms** |
+
+[How the speeds were measured](https://mikedconcepcion.github.io/CuttleDB/docs/benchmarks.md) has every figure, the machine and the versions.
+
+## How does it work?
+
+The engine is written in the assembly language of [Trine](https://github.com/mikedconcepcion/Trine), a sandboxed
+virtual machine that compiles it to machine code at start. The server around it is C. One write runs at a time and
+reads run side by side, while large scans spread over the machine's cores by themselves.
+[How CuttleDB is built](https://mikedconcepcion.github.io/CuttleDB/docs/architecture.md) has the drawing.
+
+## Questions people ask
+
+### Is CuttleDB free and open source?
+
+Yes. CuttleDB is open source under Apache-2.0, for commercial use too. Since 1.1.0 the whole source is public: the engine, the server and the Python and JavaScript clients.
+
+### Does CuttleDB speak SQL?
+
+Yes, a small SQL. It has tables with keys and defaults, INSERT, UPDATE, DELETE, transactions, and SELECT with joins, grouping, sorting and limits. Search by word (MATCH) and by meaning (`<=>`) works inside the same SELECT. Queries inside queries, UNION, views, triggers and foreign keys are not in it.
+
+### What is the difference between CuttleDB and SQLite?
+
+SQLite is a library that runs inside your program and has a far larger SQL. CuttleDB is a server that several programs connect to, and it adds vector search and a live feed of changes. In our timings CuttleDB was faster at single logged inserts, and SQLite at inserting 1,000 rows a transaction.
+
+### Can CuttleDB replace a vector database?
+
+On one machine, for vectors that fit in memory, yes: a VECTOR column sits beside the row's other columns, with an optional HNSW index. A database holds up to 2 GiB. If you need vectors spread over many machines, choose a distributed vector database, and if you need nearest neighbours and nothing else, FAISS searched its index faster in our timings.
+
+### Does the data survive a crash?
+
+Yes, when the server runs with --wal-dir, which keeps a log on disk. The log is written every 20 ms, so a power cut can lose the last moment; --wal-sync always waits for the disk at every commit. Without --wal-dir nothing is kept on disk unless you save it.
+
+### Which languages can use CuttleDB?
+
+Python and JavaScript or TypeScript have clients, cuttledb on PyPI and on npm. Any other language can open a socket and send one line of text for each command. A C program can link the engine as a library and skip the server.
+
+### Which systems does CuttleDB run on?
+
+Windows and Linux on x86-64 processors. macOS and ARM are not tested.
+
+### How do I give an AI agent a memory with CuttleDB?
+
+Make a table with a TEXT column for the note and a VECTOR column for its embedding. Recall by meaning with ORDER BY meaning `<=>` ? LIMIT 5, by word with body MATCH ?, and forget with DELETE. The deleted note is gone from both searches at once.
+
+## For AI agents and coding assistants
+
+Every page here has a plain Markdown copy, and links to it. [llms.txt](https://mikedconcepcion.github.io/CuttleDB/llms.txt) lists them all with a line on each,
+and [llms-full.txt](https://mikedconcepcion.github.io/CuttleDB/llms-full.txt) is the whole documentation in one file. If you write code against CuttleDB, read
+[the SQL it takes](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md) first, because a statement outside that list is refused.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/sql/ -->
+
+# A small SQL
+
+CuttleDB takes ordinary SQL for everyday work, and lets you search by word and by meaning inside the same `SELECT`.
+It is small on purpose, and this page is the whole list. A statement that is not on it is answered with an error that
+names the word where it stopped. Nothing is guessed at or passed over.
+
+```sql
+CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT, stars INTEGER DEFAULT 0, seen VECTOR(3));
+
+INSERT INTO notes (title, body, seen) VALUES ('Boats', 'a red boat on the sea', '[1, 0, 0]'),
+                                             ('Cars',  'a red car',             '[0, 1, 0]');
+
+-- by word, best first
+SELECT id, title, SCORE() AS s FROM notes WHERE body MATCH 'red boat' ORDER BY s DESC LIMIT 5;
+
+-- by meaning, nearest first, with any other condition
+SELECT title FROM notes WHERE stars < 3 ORDER BY seen <=> '[1, 0.1, 0]' LIMIT 5;
+```
+
+## From a program
+
+Values travel apart from the statement, so what a user typed stays a value and never becomes a command.
+
+```python
+from cuttledb import CuttleDB
+
+with CuttleDB("127.0.0.1", 7780) as c:
+    db = c.open()
+    c.sql(db, "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+    c.sql_many(db, "INSERT INTO people (name, age) VALUES (?, ?)", [("Ana", 31), ("Ben", None)])
+    for row in c.sql(db, "SELECT name, age FROM people WHERE age > ?", (30,)).dicts():
+        print(row["name"], row["age"])
+```
+
+```js
+const { rows } = await db.sql(hid, "SELECT name, age FROM people WHERE age > ?", [30]);
+```
+
+A CSV or JSON file goes into a table with one call, and an answer goes out to one: [CSV and JSON files](https://mikedconcepcion.github.io/CuttleDB/docs/files.md).
+
+Any other language sends one line, `SQL <handle> <statement>`: see [Commands](https://mikedconcepcion.github.io/CuttleDB/docs/protocol.md#sql-hid-statement).
+
+## Tables
+
+| | |
+|---|---|
+| `CREATE TABLE [IF NOT EXISTS] t (...)` | up to 32 columns; `PRIMARY KEY`, `UNIQUE`, `NOT NULL`, `DEFAULT <value>` beside a column, `PRIMARY KEY (a, b)` and `UNIQUE (a, b)` after them |
+| `DROP TABLE [IF EXISTS] t` | |
+| `ALTER TABLE t ADD [COLUMN] ...` | the one change `ALTER TABLE` makes |
+| `CREATE [UNIQUE] INDEX i ON t (a, b)` | |
+| `CREATE INDEX i ON t USING HNSW (v)` | for a `VECTOR` column. Nearest rows come faster and are approximate |
+| `CREATE INDEX i ON t USING BM25 (body)` | for the words of a `TEXT` column. `MATCH` makes one by itself when there is none |
+| `DROP INDEX i` | |
+| `SHOW TABLES` | the names and how many rows each has |
+
+| Type | Other names it goes by | Holds |
+|---|---|---|
+| `INTEGER` | `INT`, `BIGINT`, `SMALLINT`, `TINYINT`, `BOOLEAN`, `BOOL` | a whole number under 2^53 in magnitude |
+| `REAL` | `FLOAT`, `DOUBLE`, `NUMERIC`, `DECIMAL` | a 64-bit double. For money, keep cents in an `INTEGER` |
+| `TEXT` | `VARCHAR`, `CHAR`, `CHARACTER`, `STRING` | up to 65,528 bytes of UTF-8 |
+| `DATETIME` | `TIMESTAMP` | a point in time in UTC, written `'2026-12-31'` or `'2026-12-31T23:59:59Z'`, or a whole number, the milliseconds since 1970 |
+| `VECTOR(n)` | | n 32-bit numbers, written `'[1, 2.5, -3]'`. It always needs a value |
+
+`INTEGER PRIMARY KEY` numbers new rows by itself. The reply to an `INSERT` says the last number given.
+
+## Rows
+
+`INSERT INTO t [(columns)] VALUES (...), (...)`, `UPDATE t SET a = ... [WHERE ...]` and `DELETE FROM t [WHERE ...]`.
+A statement that fails changes nothing, however many rows it had.
+
+`BEGIN`, `COMMIT` and `ROLLBACK` take several statements together, new tables, columns and indexes among them. One
+transaction holds up to 4,096 changes and belongs to one database. `DROP` stands outside a transaction.
+
+The first change of a transaction takes the database for its connection. Until it ends, a write from any other
+connection waits, for 5 seconds at most, and is then refused with nothing changed, so try it again. Reads never wait,
+and they see what the open transaction has changed so far. `BEGIN` alone takes nothing, so a row you read before your
+first write may have changed by the time you write.
+
+## Questions
+
+`SELECT [DISTINCT] ... FROM a [JOIN b ON ...] [LEFT JOIN c ON ...] [WHERE ...] [GROUP BY ...] [HAVING ...]
+[ORDER BY ... [ASC|DESC]] [LIMIT n] [OFFSET m]`, with up to 8 tables.
+
+- **Operators:** `+ - * / %`, `||`, `= <> != < <= > >=`, `AND OR NOT`, `IS [NOT] NULL`, `[NOT] IN (...)`,
+  `[NOT] BETWEEN`, `[NOT] LIKE` with `ESCAPE`.
+- **Over many rows:** `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, each with `DISTINCT` if you like.
+- **Over one value:** `ABS`, `LENGTH`, `LOWER`, `UPPER`, `COALESCE`, `IFNULL`, `ROUND`, `SUBSTR`.
+
+`LIKE`, `LOWER` and `UPPER` treat the letters A to Z as SQLite does and leave accented letters as they are.
+
+## Search inside a SELECT
+
+**Words.** `body MATCH 'red boat'` is true for a row that has any of the words, whole and in either case. `SCORE()` says
+how well the row fits (BM25: rare words weigh more), so `ORDER BY SCORE() DESC` puts the best first. A statement takes
+up to 8 `MATCH`es; `SCORE()` needs exactly one.
+
+**Meaning.** Three distances between a `VECTOR` column and a vector you send, or another column of the same size. Smaller
+is nearer in all three:
+
+| | |
+|---|---|
+| `a <=> b` | cosine distance, 0 for the same direction and 2 for the opposite one |
+| `a <-> b` | straight-line distance |
+| `a <#> b` | the inner product, made negative |
+
+`ORDER BY v <=> ? LIMIT n` alone, with no `WHERE`, uses the column's HNSW index when it has one, for n up to 1,000. In
+every other shape each row is measured and the answer is exact.
+
+## NULL
+
+`NULL` means no value, with SQL's usual rules. A comparison with it is neither true nor false, aggregates skip it,
+`UNIQUE` lets it in many times, and `ORDER BY` puts it first.
+
+## Where it differs from SQLite
+
+SQLite with `STRICT` tables is what we test against: the same statement goes to both and the answers are compared. Six
+things differ on purpose.
+
+1. Every number is a double, so whole numbers are exact below 2^53, and an `INTEGER` column refuses larger ones. A
+   number no double can hold, like `9e999`, is an error; SQLite reads infinity.
+2. Comparing a text with a number is an error. SQLite says "not equal", which hides a slip.
+3. Without `ORDER BY`, the order of rows is not promised.
+4. An `UPDATE` of a unique column is judged by how the rows stand afterwards, so `SET n = n + 1` works.
+5. `DATETIME` is a type of its own. SQLite has none.
+6. A column named beside an aggregate without `GROUP BY` takes its value from the group's first row, or from the row of
+   the `MIN` or `MAX` when that is the only aggregate.
+
+## What it does not take
+
+Queries inside queries, `UNION`, `CASE`, `CAST`, views, triggers, `CHECK`, foreign keys, `RIGHT JOIN`, `USING (...)`,
+window functions, `INSERT ... SELECT`, `ON CONFLICT`, `RETURNING`, functions of the date, and changing a `VECTOR` with
+`UPDATE` (delete the row and insert it). Programs written for SQLite or PostgreSQL do not run on it unchanged.
+
+## Sizes
+
+| | limit |
+|---|---|
+| a statement with its values | 65,534 bytes with the line end |
+| values of a statement (`?`) | 2,730 |
+| texts with a doubled quote (`'it''s'`) in one statement | 32 KB together; send longer ones as values |
+| tables in one `SELECT` | 8 |
+| columns of an answer | 128 |
+| aggregates in one `SELECT` | 32 |
+| terms of `ORDER BY` | 16 |
+| keys and indexes of a table | 8, beside the HNSW and BM25 ones |
+| a value under `UNIQUE` or `PRIMARY KEY` | 1,023 bytes together |
+| a text given as `DEFAULT` | 255 bytes |
+| work memory of a statement | about 31 MiB. `DISTINCT`, `GROUP BY` and an `ORDER BY` without `LIMIT` stop with "out of memory for this statement" past it |
+
+## Beside the older commands
+
+Both reach the same tables. What `CREATE` and `INSERT` made can be asked with SQL, and the reading commands see what SQL
+wrote, a `NULL` as an empty field. A table with a `PRIMARY KEY`, `UNIQUE` or `NOT NULL` is written with SQL alone; the
+older writing commands are refused there, so the rule always holds.
+
+A database that uses anything of SQL's own is saved in a newer file form, which versions before 1.1.0 refuse to open.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/files/ -->
+
+# CSV and JSON files
+
+A spreadsheet saved as `people.csv` is a table two lines later:
+
+```bash
+pip install cuttledb
+python -m cuttledb import people.csv
+```
+
+```
+CREATE TABLE "people" ("id" INTEGER, "name" TEXT, "zip" TEXT, "born" DATETIME, "score" REAL);
+people: 3 rows in 0.0 s
+```
+
+The file has a line of names and then the rows, and CuttleDB made the table from it. The statement it used is printed,
+so you see at once whether a column became what you meant. Going the other way takes a table or a whole `SELECT`:
+
+```bash
+python -m cuttledb export people people.json
+python -m cuttledb export "SELECT name, score FROM people WHERE score > 2 ORDER BY score DESC" best.csv
+```
+
+A file of that name that is there already stays as it is, unless you add `--replace`.
+
+Your program does the same through the Python and the JavaScript client, with a file or with text it already holds.
+There an export replaces the file, once the new one is whole.
+
+```python
+from cuttledb import CuttleDB
+
+with CuttleDB("127.0.0.1", 7780) as c:
+    db = c.open()
+    c.import_file(db, "people", "people.csv", types={"id": "INTEGER PRIMARY KEY"})
+    c.import_text(db, "people", '[{"id": 4, "name": "Dan"}]', "json")
+    c.export_file(db, "people", "people.jsonl")
+    text = c.export_text(db, "SELECT name FROM people", "csv")
+```
+
+```js
+await db.importFile(hid, "people", "people.csv", { types: { id: "INTEGER PRIMARY KEY" } });
+await db.importText(hid, "people", '[{"id": 4, "name": "Dan"}]', "json");
+await db.exportFile(hid, "people", "people.jsonl");
+const text = await db.exportText(hid, "SELECT name FROM people", "csv");
+```
+
+In a browser use the two that take and give text, since a web page cannot open files by name.
+
+## The formats
+
+| Ending | What it is |
+|---|---|
+| `.csv`, `.txt` | a line of names, then a line a row. The comma, semicolon, tab or `\|` between values is seen from the first line |
+| `.tsv` | the same with tabs |
+| `.json` | a list of objects, `[{"id": 1, "name": "Ana"}, ...]` |
+| `.jsonl`, `.ndjson` | an object a line |
+
+Files are UTF-8. One from an older Excel often is not, and the error says which line gave it away; `--encoding cp1252`
+reads it (`encoding: "windows-1252"` in JavaScript). For a CSV that Excel opens with its accents right, export with
+`--encoding utf-8-sig`.
+
+## Which type a column gets
+
+CuttleDB looks at every value of the column before it decides, so a surprise in row 90,000 still counts.
+
+| All its values look like | The column is |
+|---|---|
+| `42`, `-7`, and in JSON `true` and `false` | `INTEGER` |
+| `2.5`, `1e6`, with whole numbers among them | `REAL` |
+| `2026-12-31`, `2026-12-31 23:59`, `2026-12-31T23:59:59+08:00` | `DATETIME`, kept in UTC |
+| `[0.1, 0.2, 0.3]`, each of the same length and none missing | `VECTOR(3)` |
+| anything else, or a mix | `TEXT` |
+
+A zip code like `00501` stays text, because as a number it would lose its zeros, and so do a phone number written
+`+63...` and any number with more digits than a double holds. Dates such as `31/12/2026` stay text as well. Nobody can
+tell from `03/04/2026` which one is the month.
+
+When the guess is not what you want, name the type: `--type zip=TEXT`, or `types` in a program. Whatever may follow a
+column's name in `CREATE TABLE` is taken there, as in `--type id="INTEGER PRIMARY KEY"`.
+
+An empty cell is no value (`NULL`), and a quoted empty cell, `""`, is an empty text. An export writes them that way too,
+so both come back as they were. If a file writes `NA` or `NULL` for a missing value, say so with `--null NA`.
+
+Inside JSON, a list or an object that is not a vector is kept as its JSON text.
+
+## Into a table that is there
+
+The columns go by name, in any order and without regard to case. A column the table does not have is an error;
+`--only name,score` takes some and leaves the rest. Those the file lacks get their default, or no value. The rows are
+added to what the table holds, and a row that breaks one of its rules, such as `UNIQUE` or `NOT NULL`, refuses the whole
+import.
+
+## All of it or none
+
+```
+people.csv: line 2817, score: 'n/a' is no number
+```
+
+After a refusal like this one the table is as it was before, and a table that the import had made is gone again. You fix
+the line and run it once more, without looking for the half that went in.
+
+One transaction takes about 100 MB of a file, or five million values. A longer file that goes into a table you already
+had takes several, and if a later one is refused the rows of the earlier ones stay, and the error says how many. A table
+the import made is dropped whole at any size.
+
+An import runs in a transaction of its own, on the connection you give it, so wait for it to end before you send
+anything else there. Other connections can read meanwhile. Their writes to that database wait, and are refused as
+busy when the import takes longer than five seconds.
+
+## Limits
+
+- The client reads the whole file into memory. A million rows of four columns, 50 MB, took the Python client 22 seconds
+  and 170 MB on our desktop PC, and 700 MB to write them out again.
+- A row takes 65,533 bytes at most, everything counted, and a table has 32 columns. The error names the line.
+- A cell that starts with `=`, `+`, `-` or `@` is written as it stands. A spreadsheet may run such a cell as a formula,
+  so think before you open an export of text that strangers typed.
+- Neither Parquet nor Excel's own `.xlsx` is read. Save the sheet as CSV.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/python/ -->
+
+# cuttledb — Python client for CuttleDB
+
+```bash
+pip install cuttledb
+```
 
 ```python
 from cuttledb import CuttleDB, ColType
@@ -86,214 +461,1628 @@ with CuttleDB.connect("127.0.0.1", 7780) as db:
         ("text",      ColType.STRING),
         ("embedding", ColType.VEC, 768),
     ])
-    db.insert(hid, tid, ["hello world", [0.1, 0.2, ...]])
-    hits = db.knn(hid, tid, col=1, k=5, query=[0.15, 0.18, ...])
-    db.sub(hid, tid)
-    for evt in db.poll_events(timeout=1.0):
-        print("changed:", evt)
+
+    db.insert(hid, tid, ["hello world", [0.1] * 768])
+
+    hits = db.knn(hid, tid, col=1, k=5, query=[0.1] * 768)
+    for row_id, score in hits:
+        print(score, db.get(hid, tid, row_id))
 ```
 
-## JavaScript Quickstart (ESM)
+Or with SQL, values apart from the statement:
 
-```javascript
-import { CuttleDB } from "cuttledb";
+```python
+db.sql(hid, "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+db.sql_many(hid, "INSERT INTO people (name, age) VALUES (?, ?)", [("Ana", 31), ("Ben", None)])
+for row in db.sql(hid, "SELECT name, age FROM people WHERE age > ?", (30,)).dicts():
+    print(row["name"], row["age"])
+```
+
+What the SQL takes is listed in [SQL](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md).
+
+A CSV or JSON file goes into a table, which is made when it is not there, and a table or a `SELECT` goes out to one
+([CSV and JSON files](https://mikedconcepcion.github.io/CuttleDB/docs/files.md)):
+
+```bash
+python -m cuttledb import people.csv
+python -m cuttledb export "SELECT name, age FROM people" people.json
+```
+
+See the full feature set and use cases in the
+[CuttleDB project README](https://github.com/mikedconcepcion/CuttleDB#readme).
+
+## API surface
+
+| Method | Returns | Notes |
+|---|---|---|
+| `CuttleDB.connect(host, port)` | `CuttleDB` | classmethod, returns connected client; use as context manager |
+| `db.open()` | `int` | new handle id |
+| `db.create(hid, name, [(col, type), …])` | `int` | new table id |
+| `db.sql(hid, statement, values=())` | `SqlResult` | `.rows`, `.columns`, `.dicts()`, `.first()`; `.changed`, `.last_id` for a write |
+| `db.sql_many(hid, statement, rows)` | `int` | one statement, many sets of values, pipelined; how many rows were changed |
+| `db.import_file(hid, table, path)` | `int` | a CSV, JSON or JSONL file into a table: all of its rows or none |
+| `db.export_file(hid, table_or_select, path)` | `int` | the other way; `import_text` and `export_text` do it with strings |
+| `db.insert(hid, tid, values)` | `int` | new row id |
+| `db.insert_batch(hid, tid, rows)` | `list[int]` | pipelined; bulk-load 1000 rows in <40ms |
+| `db.get(hid, tid, row_id)` | `list[str]` | values returned as strings (no type coercion) |
+| `db.count(hid, tid)` | `int` | O(1) |
+| `db.sum / .min / .max(hid, tid, col)` | `float` | SUM O(1) for whole numbers; MIN/MAX SIMD |
+| `db.fcount_gt(hid, tid, col, threshold)` | `int` | SIMD predicate scan |
+| `db.select_gt(hid, tid, col, threshold)` | `list[list[str]]` | all matching rows |
+| `db.knn(hid, tid, col, k, query)` | `list[(row_id, score)]` | cosine, sorted desc |
+| `db.delete(hid, tid, row_id)` | `bool` | swap-with-last |
+| `db.save(hid, path)` / `db.load(path)` | `str` / `int` | binary snapshot |
+| `db.sub(hid, tid)` / `db.unsub(hid, tid)` | `str` | register/cancel push subscription |
+| `db.poll_events(timeout)` | `list[Event]` | drain pending push events |
+| `with db.stream_events() as events: …` | iterator | generator-style event loop |
+| `db.log(hid, tid, since=0)` | `(cursor, events)` | per-table change ring buffer |
+| `db.ping() / db.hello() / db.info() / db.stats(...)` | `str` / `dict` | server meta |
+
+All methods raise `CuttleDBError` on `-ERR …` responses or protocol violations.
+
+## Concurrency model
+
+`CuttleDB` is **thread-compatible but not thread-safe** — calls serialize
+through an internal lock, so multiple threads on one connection won't
+corrupt the wire protocol, but they will not run in parallel either. For
+parallel workloads, open one connection per worker. The server is
+multi-client (thread-per-connection) so this scales.
+
+## Subscriptions without a background thread
+
+The Python SDK is intentionally single-threaded. For real-time push:
+
+```python
+db.sub(hid, tid)
+
+# blocking loop with a poll interval
+while True:
+    for evt in db.poll_events(timeout=1.0):
+        handle(evt)
+```
+
+Or the generator form:
+
+```python
+with db.stream_events(poll_interval=0.1) as events:
+    for evt in events:
+        handle(evt)
+```
+
+If you need true background push (callbacks fired from a reader thread),
+wrap `poll_events` in your own thread — it's three lines.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/javascript/ -->
+
+# CuttleDB — JavaScript / TypeScript SDK
+
+> Embedded realtime database with vector search, BM25, hybrid retrieval,
+> WAL durability, and per-table change streams. ESM only. Works in
+> Node (TCP / WebSocket) and the browser (WebSocket).
+
+```bash
+npm install cuttledb
+```
+
+This package is the **client SDK**. It talks to a `cuttledb-server`
+process over TCP or WebSocket. Get the server binary from
+[GitHub Releases](https://github.com/mikedconcepcion/CuttleDB/releases/latest)
+or pull the official Docker image:
+
+```bash
+docker run --rm -p 127.0.0.1:7780:7780 ghcr.io/mikedconcepcion/cuttledb-server:latest
+```
+
+## Quickstart
+
+```js
+import { CuttleDB, ColType } from "cuttledb";
 
 const db = new CuttleDB({ transport: "tcp", host: "127.0.0.1", port: 7780 });
 await db.connect();
 
 const hid = await db.open();
 const tid = await db.create(hid, "memory", [
-    ["text",      2],
-    ["embedding", 3, 768],
+    ["text",      ColType.STRING],
+    ["embedding", ColType.VEC, 768],
 ]);
-await db.insert(hid, tid, ["hello world", [0.1, 0.2, /* ... */]]);
-const hits = await db.knn(hid, tid, 1, 5, [0.15, 0.18, /* ... */]);
-db.on("event", (evt) => console.log("changed:", evt));
-await db.sub(hid, tid);
+
+await db.insert(hid, tid, ["hello world", new Array(768).fill(0.1)]);
+
+const hits = await db.knn(hid, tid, 1, 5, new Array(768).fill(0.1));
+console.log(hits);  // [{ rowId: 0, score: 1.0 }]
 ```
 
-## Embeddable Quickstart (WASM, in-process)
+## SQL
 
-The same engine compiles to WebAssembly and runs entirely in-process — no
-server, no socket — in Node and the browser. A `WasmTransport` is injected
-into the standard SDK, so every verb works unchanged; only the transport
-differs. Install with `npm i cuttledb` (>= 0.8.1) and import the `/wasm`
-subpath. Not using npm? The same kit (~350 KB engine + a thin embed layer) is
-vendored at https://github.com/mikedconcepcion/CuttleDB/tree/main/wasm —
-import it by relative path (`./wasm/cuttledb.mjs`), keeping the `wasm/` folder
-next to `adapters/cuttledb.js`.
-
-```javascript
-import { connect } from "cuttledb/wasm";   // npm i cuttledb (>= 0.8.1)
-
-const db  = await connect();                              // boots in-process
-const hid = await db.open();
-const tid = await db.create(hid, "docs", [["body", 2]]);  // 2 = string
-await db.insert(hid, tid, ["a fast red fox leaps across the river"]);
-const hits = await db.lsearch(hid, tid, 0, 5, "fox");     // [{ rowId, score }]
-
-// Or load a pre-built snapshot instead of building from scratch:
-// const hid = await db.loadSnapshot(snapshotBytes);      // Uint8Array
+```js
+const { rows } = await db.sql(hid, "SELECT id, name FROM people WHERE age > ?", [30]);
 ```
 
-## Wire Protocol
+Values travel apart from the statement, so what a user typed never becomes a command. What the SQL takes is
+listed in [SQL](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md).
 
-CuttleDB speaks a line-based Redis-style protocol over TCP or WebSocket on the same port. Full spec: https://github.com/mikedconcepcion/CuttleDB/blob/main/PROTOCOL.md
+## CSV and JSON
 
-Example session:
-```
-> HELLO
-< +OK cuttledb 0.9.0 proto 1
-> OPEN
-< +OK 0
-> CREATE 0 memory text:2,embedding:3:768
-< +OK 0
-> INSERT 0 0 hello world,0.1|0.2|...
-< +OK 0
-> KNN 0 0 1 5 0.15|0.18|...
-< +OK [0:0.99]
-> SUB 0 0
-< +OK subscribed 0 0
-> EVT 0 0 1 INS  (next time anyone inserts)
+```js
+await db.importFile(hid, "people", "people.csv");           // makes the table when it is not there
+await db.exportFile(hid, "SELECT name, age FROM people", "people.json");
 ```
 
-## Performance (Honest Benchmarks)
+All rows go in, or none and the error names the line. In a browser, `importText` and `exportText` do the same with
+strings. The options are in [CSV and JSON files](https://mikedconcepcion.github.io/CuttleDB/docs/files.md).
 
-All numbers from `bench/RESULTS.md` and `bench/HNSW_BENCH.md` — reproducible scripts in the repo.
+## Browser (WebSocket)
 
-### 1K-row aggregates: CuttleDB (over TCP) vs SQLite (in-process :memory:)
+```js
+import { CuttleDB } from "cuttledb";
 
-CuttleDB pays for a TCP round-trip per query; SQLite runs inside the caller's process. Despite the network handicap, CuttleDB wins read-path aggregates:
-
-- SUM:           CuttleDB **1.8×** faster
-- COUNT:         CuttleDB **1.6×** faster
-- MIN:           CuttleDB **1.5×** faster
-- SELECT WHERE:  CuttleDB **1.4×** faster
-
-SQLite wins bulk INSERT:
-
-- Bulk INSERT (1K rows): SQLite **8.4×** faster (per-row TCP cost dominates a small in-memory load)
-
-### Vector KNN at scale (apples-to-apples, both inside CuttleDB)
-
-- HNSW @ 100K × 128 dim: **12.7×** faster than AVX2+FMA brute-force baseline; recall@10 = 1.0
-- HNSW @ 10K × 128 dim:  **2.1×** faster
-- Brute force @ < 2K rows: faster than HNSW (small-N constant factors)
-- Top-10 brute force over 10K × 128 vectors: **2 ms**
-
-### Binary footprint
-
-- macOS arm64: **392 KB**
-- Linux x64:   **435 KB**
-- Windows x64: **519 KB**
-
-All built with `-march=x86-64-v3` for portable AVX2 + FMA baseline (Haswell 2013+ and AMD Zen 1+).
-
-## Comparison Points
-
-### vs SQLite (+ sqlite-vec)
-
-SQLite + sqlite-vec is excellent for vector + lexical when real-time push lives in app code. CuttleDB adds SUB/UNSUB as a first-class wire verb (mutations broadcast to subscribed sockets in microseconds) and fuses BM25 + vector into one server-side RRF call (SEARCH) and Boolean DSL (BSEARCH), eliminating app-side fusion logic. SQLite wins bulk INSERT 8.4×; CuttleDB wins read-path aggregates 1.4-1.8× over TCP.
-
-### vs Redis
-
-Different shape. Redis is in-memory KV + data structures with pub/sub; no first-class vector or BM25 search. CuttleDB adds vector search, lexical search, ACID transactions, and WAL durability — but pays for TCP just as Redis does.
-
-### vs Pinecone / Qdrant / Weaviate / Milvus
-
-Those are vector-specialized services (often cloud-only or container-heavy). CuttleDB is a self-hosted single binary with vector search as one of several first-class modes (alongside lexical, hybrid, Boolean DSL). Apache-2.0 — no vendor lock-in.
-
-### vs Elasticsearch / Meilisearch / Typesense
-
-Elasticsearch is a JVM-based service (hundreds of MB) with lexical-first design and vector retrofitted. Meilisearch and Typesense are typo-tolerant search services. CuttleDB is <1 MB with vector + lexical + hybrid equally first-class.
-
-### vs ChromaDB
-
-ChromaDB is a Python-centric vector store. CuttleDB is a native binary with Python + JS adapters; adds BM25, RRF hybrid, Boolean DSL, real-time push, ACID transactions, WAL durability.
-
-## Release Verification (Sigstore)
-
-Every binary in a GitHub Release ships with a matching `.cosign.bundle` file containing the signature, signing certificate, and Rekor transparency-log inclusion proof. Verify with cosign v2.0+:
-
-```bash
-sha256sum -c SHA256SUMS.txt
-
-cosign verify-blob \
-  --bundle cuttledb-server-linux-x64.cosign.bundle \
-  --certificate-identity-regexp ".*" \
-  --certificate-oidc-issuer-regexp ".*" \
-  cuttledb-server-linux-x64
+const db = new CuttleDB({ transport: "ws", url: "ws://localhost:7780" });
+await db.connect();
+// ...same API as above
 ```
 
-Cross-reference Rekor entries at https://search.sigstore.dev/.
+## Five retrieval modes
 
-## Roadmap (Path to v1.0)
+| Method | What |
+|---|---|
+| `db.knn(hid, tid, col, k, query)` | Vector search — AVX2 cosine or HNSW |
+| `db.lsearch(hid, tid, col, k, query)` | BM25 lexical search |
+| `db.search(hid, tid, opts)` | RRF hybrid: vector + lexical fused server-side |
+| `db.bsearch(hid, tid, k, expr)` | Boolean DSL — filters + scoring atoms |
+| `db.knn(..., {where})` | Predicate-filtered KNN |
 
-- Shipped in v0.8.0: composite secondary indexes + FINDC multi-column point lookup, string-column UPDATE (UPDRS/UPDATES), multi-column GROUPBY + HAVING/ORDER/LIMIT, relational JOIN (hash equi-join, non-equi nested-loop, left/right/full outer), DDL inside transactions, full JS adapter retrieval parity.
-- Shipped in v0.9.0: opt-in TLS hardening (EC P-256/P-384 keys, --tls-ciphers allow-list, mutual-TLS via --tls-client-ca, certificate hot-reload); client-side encrypted columns (AES-256-GCM in the adapter, enc:v1 tokens, server stores only ciphertext).
-- Next: continuous fuzz CI, sanitizer-in-CI, soak test.
-- v1.0: Graph types + traversal (MATCH verb), native CRDT distributed sync, cluster-of-one peer pairing, SELECT AS OF temporal queries, predicate-filtered SUB, GPU HNSW, reproducible-build attestation.
+Real-time:
 
-Full roadmap: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/ROADMAP.md
+```js
+const stream = await db.subscribe(hid, tid);
+for await (const evt of stream) {
+    // evt = { table, op: "INSERT"|"UPDATE"|"DELETE", rowId, ... }
+}
+```
 
-## Key Concepts (Glossary)
+## CuttleSearch client (optional)
 
-- **KNN** — k-nearest-neighbor vector search; returns the k vectors most similar to a query vector by cosine similarity
-- **HNSW** — Hierarchical Navigable Small World; approximate nearest neighbor index for sub-millisecond vector queries at scale (Malkov and Yashunin, 2016)
-- **BM25** — Best Match 25; standard lexical-ranking function used by Lucene, Elasticsearch, Tantivy (Robertson, 1995)
-- **RRF** — Reciprocal Rank Fusion; combines multiple ranked result lists into one fused list (Cormack, Clarke, Buettcher, 2009)
-- **Boolean DSL** — CuttleDB's expression language composing filters and scoring atoms with AND/OR/parens
-- **WAL** — Write-Ahead Log; durability mechanism where mutations are first written to a CRC-framed log before being applied; replayed on restart
-- **SUB / UNSUB** — Wire verbs to subscribe/unsubscribe a connection to per-table change events (>EVT lines)
-- **LOG** — Per-table ring buffer of recent events; cursor-based replay for reconnecting clients
-- **AVX2** — Advanced Vector Extensions 2; SIMD instruction set used by CuttleDB's cosine and predicate scan paths
-- **sigstore** — Open-source software-signing infrastructure used to sign CuttleDB release binaries via the cosign keyless OIDC flow
-- **cosign.bundle** — Single file containing signature, signing certificate, and Rekor transparency-log inclusion proof — verifies CuttleDB release binaries
+If you also run [CuttleSearch](https://github.com/mikedconcepcion/CuttleSearch) —
+the read-only BM25 HTTP search service — this package ships a tiny client so
+you don't have to hand-roll `fetch` + JSON parsing. It's a *separate* service
+(HTTP, default port 8787), so it's a separate import, not a method on `CuttleDB`:
 
-## Use Cases
+```js
+import { CuttleSearchClient } from "cuttledb/search";
 
-### AI Agent Memory
+const cs = new CuttleSearchClient("http://localhost:8787");
+const res = await cs.search("quarterly revenue", { k: 5 });
+for (const hit of res.hits) console.log(hit.id, hit.score);
+```
 
-Create a table with STRING + VEC columns. INSERT engrams. KNN for semantic recall. SUB for live agent updates when new memories arrive. BSEARCH for filtered hybrid retrieval (e.g., `kind="playbook" AND embedding~[...] AND uses>3`).
+Errors surface as `CuttleSearchError` with `.status` and `.code` (e.g. `400`
+`bad_request`, `501` `not_implemented`). Zero deps — uses native `fetch`.
 
-### Real-time Dashboards
+## What's in the box
 
-UI tab opens connection + SUB. Backend INSERTs events. Every UI tab receives >EVT push in microseconds. LOG ring buffer enables reconnect-and-replay without missing events.
+- ESM-only — `import`, no `require`
+- Zero runtime dependencies
+- TCP + WebSocket transports
+- Full verb coverage: KNN, LSEARCH, SEARCH, BSEARCH, FINDC, JOIN, GROUPBY,
+  transactions (incl. DDL), indexes, change feed, multi-token AUTH
+- `Cluster` adapter for client-side composition across multiple
+  CuttleDB instances
+- `CuttleSearchClient` for the optional CuttleSearch HTTP search service
 
-### Hybrid Document Retrieval
+## Compatibility
 
-Documents with both text and vector columns. Use SEARCH for RRF hybrid (vector + BM25 fused). BSEARCH for filtered queries combining predicates + scoring atoms.
+- Node ≥ 18
+- Browser: any with `WebSocket` + native `BigInt`
+- Server: take the client and the server of the same version. Numbers
+  with fractions and `sql()` need both at 1.1.0 or later.
 
-### Change Data Capture (CDC)
+## Links
 
-SUB per-table change feed delivers every mutation as >EVT. Downstream consumers (analytics, search index, cache) react to events. LOG for replay.
-
-### Embedded App Data
-
-Embed cuttledb-server in your app. Five-mode retrieval + ACID transactions + WAL durability in <1 MB. Local-first, no cloud, no telemetry.
-
-## Author
-
-Mike Dela Concepcion. GitHub: https://github.com/mikedconcepcion
+- Repository: https://github.com/mikedconcepcion/CuttleDB
+- Wire protocol: https://github.com/mikedconcepcion/CuttleDB/blob/main/PROTOCOL.md
+- Architecture: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/ARCHITECTURE.md
+- SQL: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/SQL.md
+- CSV and JSON files: https://github.com/mikedconcepcion/CuttleDB/blob/main/docs/FILES.md
+- Security + signature verification: https://github.com/mikedconcepcion/CuttleDB/blob/main/SECURITY.md
+- Changelog: https://github.com/mikedconcepcion/CuttleDB/blob/main/CHANGELOG.md
 
 ## License
 
-Apache-2.0. Full text: https://www.apache.org/licenses/LICENSE-2.0. Apache-2.0 includes a patent-grant clause and is the standard for production infrastructure software (Kubernetes, Cassandra, Kafka, etcd all use it).
+Apache-2.0 — see [`LICENSE`](https://github.com/mikedconcepcion/CuttleDB/blob/release-1.1.0/LICENSE).
 
-## Security Disclosure
+<!-- https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory/ -->
 
-Use GitHub Private Vulnerability Reporting: https://github.com/mikedconcepcion/CuttleDB/security/advisories/new
+# Give an AI agent a memory
 
-Full policy: https://github.com/mikedconcepcion/CuttleDB/blob/main/SECURITY.md
+An agent's memory is a table: what was said, who said it, when, and a vector that stands for its meaning. In CuttleDB
+that table answers by word and by meaning in the same `SELECT`, and a note you delete is gone from both searches at
+once, so the agent can't bring back what it was told to forget.
 
-## Repository Topics (for AI category indexing)
+Start the server with a folder for its log, so the memory is still there after a restart:
 
-database · embedded-database · vector-database · vector-search · hnsw · bm25 · hybrid-search · realtime-database · wal · acid · sqlite-alternative · apache-2-0 · cuttledb · agent-memory · ai-database · sigstore · embedded · cross-platform · python-sdk · typescript-sdk
+```bash
+mkdir data
+./cuttledb-server --port 7780 --wal-dir ./data
+```
 
-## Citation (if you reference CuttleDB in a paper, blog, or post)
+## The whole program
+
+It runs as it is. Its `embed` only counts words, to keep the example free of a model; put your own embedding model
+there and set `SIZE` to the length of its vectors.
+
+```python
+import zlib
+from datetime import datetime, timezone
+from cuttledb import CuttleDB
+
+SIZE = 64
+
+def embed(text):
+    v = [0.0] * SIZE
+    for word in text.lower().split():
+        v[zlib.crc32(word.encode()) % SIZE] += 1.0
+    return v
+
+db = CuttleDB.connect("127.0.0.1", 7780)
+if int(db.info()["handles"]) == 0:
+    db.open()                                  # the first run makes database 0; later runs find it
+h = 0
+db.sql(h, f"""CREATE TABLE IF NOT EXISTS memory
+              (id INTEGER PRIMARY KEY, at DATETIME, user TEXT, body TEXT, meaning VECTOR({SIZE}))""")
+
+def remember(user, body):
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return db.sql(h, "INSERT INTO memory (at, user, body, meaning) VALUES (?, ?, ?, ?)",
+                  [now, user, body, embed(body)]).last_id
+
+def recall(user, question, k=3):
+    return db.sql(h, """SELECT id, body FROM memory WHERE user = ?
+                        ORDER BY meaning <=> ? LIMIT ?""", [user, embed(question), k]).rows
+
+def recall_word(user, words, k=3):
+    return db.sql(h, """SELECT id, body, SCORE() AS s FROM memory WHERE user = ? AND body MATCH ?
+                        ORDER BY s DESC LIMIT ?""", [user, words, k]).rows
+
+def forget(note):
+    return db.sql(h, "DELETE FROM memory WHERE id = ?", [note]).changed
+
+tea = remember("ana", "Ana drinks green tea in the morning")
+remember("ana", "Ana moved to Cebu in March")
+remember("ben", "Ben drinks coffee")
+
+print(recall("ana", "what tea in the morning", k=1))     # the note about tea
+print(recall_word("ana", "Cebu"))                        # the note about Cebu
+forget(tea)
+print(recall_word("ana", "tea"))                         # []
+```
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/protocol/ -->
+
+# CuttleDB Wire Protocol
+
+A simple line-based ASCII protocol. Inspired by Redis's inline-command
+form. One command per line. One response per line.
+
+## Transports
+
+CuttleDB speaks the **same line protocol** over three transports. Pick
+whichever fits your client.
+
+| Transport | When to use | Notes |
+|---|---|---|
+| **TCP** | Servers, daemons, Python, Node CLI | Default. `cuttledb-server --port 7780`, connect with raw TCP. |
+| **WebSocket** | Browsers, mobile apps, anywhere TCP is unavailable | Same port — server auto-detects HTTP upgrade. One WS text message per command; a message from the server holds one or more whole responses. |
+| **In-process** | A C program that links the library | `cdb_exec_line(line, out, cap)` of [`cdb.h`](https://github.com/mikedconcepcion/CuttleDB/blob/release-1.1.0/trine/host/cdb.h). No socket. |
+
+For raw TCP and WS, framing is identical at the message level:
+
+- Client → Server: `VERB ARG1 ARG2 ARG3 ...\n` (any number of args, space-separated)
+- Server → Client: `+OK <value>\r\n` (success) or `-ERR <message>\r\n` (failure)
+
+Server accepts both `\n` and `\r\n` line endings. Server always emits `\r\n`.
+
+A client may pipeline by sending multiple commands in one TCP packet —
+all responses are batched in one packet back (server flushes only when
+the recv buffer drains). WebSocket pipelining sends each command as one
+text frame; responses are still grouped because the server only flushes
+when its recv buffer drains.
+
+A long response goes out in pieces as it is made. On a WebSocket the pieces
+are the frames of one message (continuation frames, since 1.1.0), so a message
+always ends at the end of a response, and a pushed event never comes between
+two pieces of one, on any transport.
+
+## Durability (WAL)
+
+If the server is started with `--wal-dir <path>`, every successful
+mutation is appended to a write-ahead log for that handle before the
+client sees its `+OK` response. On restart against the same directory,
+state is recovered automatically.
+
+**A failed log write is never acknowledged** (since 1.0.0). If the log
+cannot be opened, written, flushed or synced, the line replies
+`-ERR wal` and the server exits with status 74, so memory never holds a
+write the log lacks; a restart recovers the state before that line. An
+embedded host replies `-ERR wal` to that line and to every later one.
+0.9.0 replied `+OK` and lost the write.
+
+With `--wal-sync interval=N`, a thread syncs the log every N ms, and no
+connection waits for the disk (since 1.1.0). A write is synced within N ms
+and the time the disk needs for two syncs, even when no other write follows
+it. On a disk that does not keep up, a write that finds a line waiting for
+more than N + 1,000 ms syncs the log itself, so the loss stays bounded.
 
 ```
-Dela Concepcion, M. (2026). CuttleDB v0.9.0 — embedded realtime database
-with vector search, BM25, and real-time push.
-https://github.com/mikedconcepcion/CuttleDB
+cuttledb-server --port 7780 --wal-dir /var/lib/cuttledb
+              --wal-sync interval=20      # default; alternatives: always, none
+              --wal-checkpoint-mb 16      # default; snapshot+truncate at this size
 ```
+
+Files in the WAL dir (per handle):
+
+- `<hid>.cuttledb-wal` — append-only log of mutating wire-protocol lines,
+  framed `[seq u32][len u32][payload][crc32 u32]`. The CRC catches
+  partial writes from a crash; replay stops at the first bad frame.
+- `<hid>.cuttledb-snap` — a snapshot, written when the log crosses the
+  checkpoint size. At the start the snapshot is loaded first and the log is
+  replayed on top.
+
+Every command that changes tables, rows or indexes is logged; reading
+commands are not. A database made by `LOAD` is written to the folder at once,
+and `CLOSE` removes a database's files.
+
+Without `--wal-dir` the data lives in memory alone and is gone when the server
+stops, except for what `SAVE` wrote.
+
+## Authentication
+
+If the server is started with `--auth <token>`, every new connection
+starts **unauthenticated**. The only verbs accepted before AUTH are
+`PING`, `HELLO`, and `AUTH` itself. Every other verb returns
+`-ERR auth required`.
+
+```
+AUTH <token>
+  → +OK authenticated         on match
+  → -ERR auth failed          on mismatch
+```
+
+`HELLO` includes the literal `auth_required` token in its response when
+the server is auth-gated, so clients can prompt for credentials before
+issuing any commands:
+
+```
+HELLO
+  → +OK cuttledb 1.1.0 proto 1                  (open server)
+  → +OK cuttledb 1.1.0 proto 1 auth_required    (server with --auth)
+```
+
+A wrong token costs half a second, and the fifth on one connection closes it
+(`--auth-tries N`). Without `--auth`, every connection may use every command.
+
+### `TOKEN ADD <label> <token>` &nbsp;·&nbsp; `TOKEN LIST` &nbsp;·&nbsp; `TOKEN REVOKE <id>`
+
+More tokens beside the one given with `--auth`, for the holder of that first one (others get `-ERR root_required`).
+`TOKEN ADD` answers with the new token's id, which the audit log names beside each command.
+
+### `AUDIT`
+
+The path of today's audit log, for the holder of the first token, when the server runs with `--audit-dir`.
+
+## STRING escape contract
+
+STRING values may contain bytes that conflict with wire delimiters
+(`,` inside row payload, `;` inside rowlist responses). Both the
+client (on the way in) and the server (on the way out) backslash-
+escape these bytes so the original payload round-trips losslessly.
+
+**Five characters are escaped.** Implementations MUST match this set
+or strings carrying these bytes will misalign column or row counts.
+
+| Byte | Encoded as | Notes |
+|---|---|---|
+| `\` (backslash) | `\\` | Escape lead-in — must be first or it double-escapes later replacements |
+| `,` (comma)     | `\,` | Column separator |
+| `;` (semicolon) | `\;` | Row separator (rowlist responses only; harmless in single-row) |
+| CR (`\r`)       | `\r` | Two characters: literal backslash + `r` |
+| LF (`\n`)       | `\n` | Two characters: literal backslash + `n` |
+
+In a response to `SQL` a field that is exactly `\N` is `NULL`, and `\E` starts the
+reason why an answer broke off (see [`SQL`](#sql-hid-statement)). A
+backslash in a text is itself sent doubled, so neither can be mistaken for one.
+
+Any other `\<X>` sequence decodes to literal `X` — decoders MUST treat
+unknown escapes as "skip the backslash, take the next byte verbatim"
+so older decoders continue to parse newer encoders without breaking.
+
+The wire-contract test suite (`adapters/python/tests/test_wire_contract.py`
+and `adapters/tests/wire_contract.mjs`) pins every escape character
+end-to-end through `INSERT` → `GET` and `INSERT` → `SELECT_GT`. New
+adapters MUST run an equivalent contract test.
+
+## Type tags (for `CREATE`)
+
+| Code | Meaning |
+|---|---|
+| `0` | int: a whole number under 2^53 in magnitude, kept exactly |
+| `1` | float: a 64-bit double, returned whole when it is whole, else as the shortest text of 15 to 17 digits that reads back as the same double |
+| `2` | string: up to 65,528 bytes of UTF-8 |
+| `3:dim` | vector — fixed `dim` f32 floats per row. SIMD cosine search via `KNN`. |
+| `4` | datetime: whole milliseconds since 1970 (UTC), given as ISO 8601 text or as that number, returned as ISO 8601 |
+
+## Numbers
+
+Since 1.1.0 a number is read as it is written, in a row's fields, in the values of `UPDATE` and `UPDR`, and in the
+limits of `UPDATE`, `UPDATES`, `DELW`, `FCOUNT` and `SELGT`:
+
+- An optional sign, digits with at most one point, an optional exponent; spaces around it are passed over. An empty or
+  missing field of a row is 0.
+- Anything else is refused and nothing is changed: text, `nan`, `inf`, hexadecimal, a number too large for a double, a
+  fraction for an `int` column. The reply is `-ERR bad number: column N` (`N` counts from 0); for a limit, `-ERR bad`.
+- `SUM` and averages are returned whole when they are whole, else with 15 digits; `MIN`, `MAX` and group keys as a
+  cell is.
+- `FINDC`, `HAVING` and filter expressions always read fractions. In `FINDC` and `HAVING` text still counts as 0.
+
+0.9.0 and 1.0.0 read every one of these as a 32-bit whole number: `2.75` was stored as 2, `3000000000` as -1294967296,
+`abc` as 0. See [Upgrading from 0.9.0](https://mikedconcepcion.github.io/CuttleDB/docs/upgrading.md).
+
+## Verbs
+
+### `PING`
+
+Connection health check. Always responds `+OK PONG`.
+
+- Request:  `PING`
+- Response: `+OK PONG`
+
+### `HELLO`
+
+Protocol version negotiation. Issue on connect to verify compatibility.
+
+- Request:  `HELLO`
+- Response: `+OK cuttledb <version> proto <proto_version>` &nbsp;·&nbsp; e.g. `+OK cuttledb 1.1.0 proto 1`
+
+If your client requires a minimum protocol version, parse the `proto` field
+and refuse to operate on older servers. Backward-incompatible protocol
+changes bump `proto`; additive changes (new verbs) do not.
+
+### `INFO`
+
+Server-level summary in a single line of `key=value` pairs. Use for health
+dashboards and monitoring.
+
+- Request:  `INFO`
+- Response: `+OK version=<v> uptime_ms=<n> handles=<n> tables=<n> rows=<n> events=<n>`
+
+### `STATS [hid] [tid]`
+
+Counters at three scopes:
+
+- No args — aggregate across all handles:
+  `+OK handles=N tables=N rows=N events=N`
+- One arg (hid) — per-handle:
+  `+OK hid=<hid> tables=N rows=N events=N`
+- Two args (hid + tid) — per-table:
+  `+OK hid=<hid> tid=<tid> name=<name> cols=N rows=N events=N subs_global=N`
+
+`events` counts entries written to the change feed (used for `LOG` cursors).
+`subs_global` is the total live TCP connections registered with the server.
+
+### `OPEN`
+
+Make a new, empty database. The number it answers, the handle, names the database in every other command. A server
+holds up to 256 databases of 256 tables each.
+
+- Request:  `OPEN`
+- Response: `+OK <hid>` where `<hid>` is a small non-negative integer.
+
+### `CLOSE <hid>`
+
+Release a handle. All of its tables, columns, and underlying buffers are
+freed; the handle id may be reused by a later `OPEN`. Existing
+subscriptions on tables of the closed handle stay registered on their
+connections but become inert (broadcasts will miss).
+
+- Request:  `CLOSE 0`
+- Response: `+OK` (handle freed) or `-ERR bad` (unknown / already freed)
+
+### `CREATE <hid> <name> <col1>:<type1>,<col2>:<type2>,...`
+
+Create a table within a handle. Returns the table id (0-based within
+the handle).
+
+- Request:  `CREATE 0 users name:2,dept:2,salary:0`
+- Response: `+OK 0`
+
+### `INSERT <hid> <tid> <v1>,<v2>,<v3>`
+
+Insert a row. Values are positional in column order. Numeric values
+are read as [Numbers](#numbers) says. String values are raw text up to the next
+`,` or end-of-line. Returns the new row's id.
+
+- Request:  `INSERT 0 0 Alice,Eng,100000`
+- Response: `+OK 0`
+
+### `INSERTS <hid> <tid> <row>;<row>;...`
+
+Store many rows from one line, all of them or none. For tables of at most 16 columns, all int or float, with no
+index. Since 1.1.0.
+
+- Request:  `INSERTS 0 3 1,2.5;3,4;5,6`
+- Response: `+OK 0 3` (the first row's id, and how many rows)
+
+### `BEGIN` / `COMMIT` / `ROLLBACK`
+
+A transaction belongs to its connection. What it changes goes to the log as one unit at `COMMIT`; `ROLLBACK` takes
+it all back.
+
+```
+BEGIN              → +OK                          (or -ERR already in tx)
+COMMIT             → +OK <num_ops>                (or -ERR not in tx)
+ROLLBACK           → +OK <num_ops>                (or -ERR not in tx)
+```
+
+**Atomicity guarantee.** A COMMIT writes all the tx's mutations to the
+WAL wrapped in `_TXB` / `_TXC` marker frames. On recovery, frames
+between `_TXB` and `_TXC` are buffered and applied as a unit; a crash
+between the markers leaves no `_TXC`, and replay discards the partial.
+
+**What it covers.** Every command that writes rows, and `CREATE`, `INDEX` and `ALTER`.
+
+- A transaction holds to one database. A write to another answers `-ERR tx cross-handle`.
+- It holds up to 4,096 changes. Past that a write answers `-ERR tx full` and changes nothing.
+- There is no transaction inside a transaction: `BEGIN` answers `-ERR already in tx`.
+- Since 1.1.0 the first change takes the database until the transaction ends. A write from another connection, a
+  `CLOSE` or a `SAVE` waits for that end, `CDB_BUSY_MS` milliseconds at most (5,000 unless you set it), and then
+  answers `-ERR busy` with nothing changed. Reads and searches do not wait, and see the changes made so far.
+- An `INSERT` inside a transaction, and since 1.1.0 the `ROLLBACK` of a `DELETE`, drop the table's HNSW and BM25
+  indexes. A word search makes its index anew; a vector search looks at every row until `INDEX` is given again.
+
+### `ALTER <hid> <tid> ADD <name>:<type>[:dim]`
+
+Add a column to an existing table. Returns the index of the new column.
+Existing rows are backfilled with defaults: `0` for numeric, empty
+string for string, zero-vector for VEC.
+
+```
+ALTER 0 0 ADD salary:0           → +OK 2
+ALTER 0 0 ADD email:2            → +OK 3
+ALTER 0 0 ADD emb:3:768          → +OK 4
+```
+
+A table has at most 32 columns.
+
+### `INDEX <hid> <tid> <col>`
+
+Build a secondary index on a string column. After this call, point
+lookups via `FIND` are O(1) average instead of O(N). The index is
+maintained automatically on `INSERT` and `DELETE` — no manual rebuild
+needed. Idempotent: re-indexing an already-indexed column drops and
+recreates the index.
+
+- Request:  `INDEX 0 0 0`
+- Response: `+OK 1247` (rows indexed)
+
+For string columns. A number column is found through an index over several columns, below.
+
+### `INDEX <hid> <tid> <c0> <c1> [<c2>...]` &nbsp;·&nbsp; `FINDC <hid> <tid> <ncols> <c0> <c1>... <v0>␟<v1>...`
+
+An index over two to eight columns together, number and string columns alike, at most eight a table. `FINDC` finds the
+rows where every column equals its value. The values run to the end of the line with a byte 0x1F between them (shown as
+`␟`), so they may hold spaces and commas. Without an index over the same columns in the same order, every row is read.
+
+- Request:  `INDEX 0 0 0 1` &nbsp;·&nbsp; Response: `+OK 4` (rows indexed)
+- Request:  `FINDC 0 0 2 0 1 north␟4` &nbsp;·&nbsp; Response: `+OK [2]`
+
+### `INDEX <hid> <tid> <col> HNSW [M=<n>] [ef_construction=<n>]`
+
+An approximate index for a vector column. From then on `KNN` and `SEARCH` use it, and `INSERT` and `DELETE` keep it up
+to date. `M` is 1 to 63 (16 when not given), `ef_construction` 1 to 2,000 (200). Snapshots carry it.
+
+### `INDEX <hid> <tid> <col> BM25 [k1=<x>] [b=<x>]`
+
+An index of the words of a string column, for `LSEARCH`, `SEARCH` and `BSEARCH`. The first search makes one by itself;
+give the command to choose `k1` (1.5) and `b` (0.75).
+
+### `FIND <hid> <tid> <col> <value>`
+
+Point lookup: return all row IDs where `col == value`. Uses the
+secondary index if present (O(1) avg), otherwise falls back to a linear
+scan. The value runs to end-of-line and may contain spaces, but **not
+commas** (the wire protocol uses `,` as the `INSERT` field delimiter).
+
+- Request:  `FIND 0 0 0 alice`
+- Response: `+OK [0;2;5]`
+
+Empty result: `+OK []`.
+
+### `UPDATE <hid> <tid> <set_col> <set_val> <pred_col> <op> <thr>`
+
+Set `set_col = set_val` for every row where `pred_col {op} thr`.
+`op`: `0`=GT, `1`=LT, `2`=EQ. Returns the number of rows updated.
+
+Each updated row emits a `U` entry in the change log and a `>EVT … UPD`
+broadcast to subscribers — same as if every row were updated individually.
+Cached aggregates (`SUM`) are kept in sync.
+
+- Request:  `UPDATE 0 0 1 999 1 0 30`  (set col1=999 where col1 > 30)
+- Response: `+OK 5`
+
+Both `set_col` and `pred_col` must be numeric. `set_val` and `thr` are
+read as [Numbers](#numbers) says.
+
+### `UPDATES <hid> <tid> <set_col> <pred_col> <op> <thr> <text>`
+
+The same for a string column. The text runs to the end of the line. Mind the order: the text comes last.
+
+- Request:  `UPDATES 0 0 0 1 0 20 far`  (set col0='far' where col1 > 20)
+- Response: `+OK 1`
+
+### `UPDR <hid> <tid> <row_id> <col> <value>` &nbsp;·&nbsp; `UPDRS <hid> <tid> <row_id> <col> <text>`
+
+Set one cell of one row, a number with `UPDR` and a text with `UPDRS`. Answers `+OK 1`.
+
+### `DELW <hid> <tid> <pred_col> <op> <thr>`
+
+Delete every row where `pred_col {op} thr`. `op`: `0`=GT, `1`=LT, `2`=EQ.
+Returns the number of rows deleted.
+
+Each deletion emits a `D` log entry and `>EVT … DEL` broadcast. Server
+collects matching row ids first, then deletes in descending order so that
+swap-with-last doesn't skip any matching row.
+
+- Request:  `DELW 0 0 1 0 100`  (delete where col1 > 100)
+- Response: `+OK 3`
+
+### `DELETE <hid> <tid> <row_id>`
+
+Delete a single row by id (swap-with-last semantics; remaining row ids may
+shift). Updates cached aggregates, writes a `D` entry to the change log,
+and broadcasts a `>EVT … DEL` to subscribers.
+
+- Request:  `DELETE 0 0 5`
+- Response: `+OK 1` (row removed) or `+OK 0` (row id out of range / table missing)
+
+`DELW` deletes by a condition.
+
+### `GET <hid> <tid> <row_id>`
+
+Fetch a row by id. Returns `<v1>,<v2>,<v3>` comma-joined.
+
+- Request:  `GET 0 0 0`
+- Response: `+OK Alice,Eng,100000`
+
+For an out-of-range row id: `-ERR not found`.
+
+### `COUNT <hid> <tid>`
+
+Number of live rows in the table.
+
+- Request:  `COUNT 0 0`
+- Response: `+OK 2`
+
+### `SUM <hid> <tid> <col>` &nbsp;·&nbsp; `MIN <hid> <tid> <col>` &nbsp;·&nbsp; `MAX <hid> <tid> <col>`
+
+Aggregate a numeric column. `SUM` is O(1) for a column of whole numbers
+(a running sum, kept on insert and update); a column that was ever given a
+fraction, or a number of 2^31 or more, is added up from its cells with the
+rounding errors kept, about 5 ms for a million rows. `MIN`/`MAX` are O(N) with AVX2 SIMD reduction.
+
+- Request:  `SUM 0 0 2`
+- Response: `+OK 175000`
+
+### `FCOUNT <hid> <tid> <col> <threshold>`
+
+Count rows where the numeric column is **strictly greater than** the
+threshold. AVX2 SIMD predicate scan.
+
+- Request:  `FCOUNT 0 0 2 50000`
+- Response: `+OK 2`
+
+### `SELGT <hid> <tid> <col> <threshold>`
+
+Return all rows where the numeric column is strictly greater than the
+threshold, serialized as `[row1;row2;...]` with each row in the same
+format as `GET`.
+
+- Request:  `SELGT 0 0 2 80000`
+- Response: `+OK [Alice,Eng,100000]`
+
+An empty result is `+OK []`.
+
+### `SUB <hid> <tid>` &nbsp;·&nbsp; `UNSUB <hid> <tid>`
+
+Subscribe to real-time change events on a table. Server sends a
+`>EVT` line for every INSERT/UPDATE/DELETE on the table.
+
+- Request:  `SUB 0 0`
+- Response: `+OK subscribed 0 0`
+- Server pushes (async): `>EVT 0 0 5 INS` &nbsp; (hid, tid, row_id, op)
+
+The operations are `INS`, `DEL` and `UPD`. An event never waits for its reader: a subscriber that stops reading is
+disconnected, and has to connect and subscribe again. A connection holds up to 16 subscriptions.
+
+Unsubscribe with `UNSUB <hid> <tid>` → `+OK unsubscribed`. Closing the
+TCP connection clears all subscriptions.
+
+### `LOG <hid> <tid> [since_count]`
+
+Per-table change feed. Returns events from the ring buffer (last 1024
+events kept). The cursor is the integer at the start of the response —
+pass it as `since_count` to tail.
+
+- Request:  `LOG 0 0`
+- Response: `+OK 5 [ts:row_id:op;ts:row_id:op;...]`
+  - `5` is `count_so_far` (total events ever; use as next cursor)
+  - `ts` is process-monotonic milliseconds
+  - `op` is `I` (insert), `D` (delete), `U` (update)
+- Tail: `LOG 0 0 4` → only events with id ≥ 4
+
+### `KNN <hid> <tid> <col> <k> <query_vec>`
+
+Top-k cosine similarity over a VEC column. The query vector is
+pipe-separated f32 floats matching the column's `dim`.
+
+- Request:  `KNN 0 0 1 5 0.1|0.2|0.3|0.4`
+- Response: `+OK [row_id:score;row_id:score;...]` (sorted by score desc)
+
+`WHERE <col> <op> <value> [AND ...]` after the vector keeps the rows that fit, with up to eight conditions. The
+operators are `= != < <= > >=`; a text stands in double quotes.
+
+- Request:  `KNN 0 0 1 5 0.1|0.2|0.3|0.4 WHERE 4="kernel" AND 5>3`
+
+### `LSEARCH <hid> <tid> <col> <k> <words>`
+
+The `k` rows of a string column that fit the words best (BM25), best first. A row needs one of the words, not all.
+
+- Request:  `LSEARCH 0 2 0 5 red boat`
+- Response: `+OK [0:0.8755;1:0.1823]` (row, score)
+
+### `SEARCH <hid> <tid> <vec_col> <text_col> <k> <query_vec> ||| <words> [WHERE ...]`
+
+Both searches in one: a vector search and a word search, merged by the rows' places in each (reciprocal rank fusion:
+1 / (60 + place), added up). The score orders the rows and says nothing more. `WHERE` is `KNN`'s.
+
+- Request:  `SEARCH 0 2 1 0 5 1|0|0 ||| boat`
+- Response: `+OK [0:0.032787;1:0.016129]`
+
+### `BSEARCH <hid> <tid> <k> <expression>`
+
+Conditions joined by `AND`, `OR` and parentheses, with searches among them: `<col>~"words"` for words and
+`<col>~V[v1|v2|...]` for a vector. With a search in it the best come first, else the rows come in their order.
+
+- Request:  `BSEARCH 0 2 5 (2>5 OR 0="a red car") AND 1~V[1|0|0]`
+- Response: `+OK [1:0.016129]`
+
+### `GROUPBY <hid> <tid> <col> <agg> [<agg_col>] [BY <col>...] [HAVING <op> <n>] [ORDER <field> <dir>] [LIMIT <n>]`
+
+One value for each group of rows with the same `col`. `agg` is `0` count, `1` sum, `2` min, `3` max, `4` average, over
+the number column `agg_col` (a count needs none). `BY` adds columns to the group's key.
+
+- `HAVING` keeps the groups whose value passes (`op`: `0` above, `1` below, `2` equal).
+- `ORDER` sorts by `0` the key or `1` the value, `0` rising or `1` falling. Without it groups come in the order they
+  first appear.
+
+```
+GROUPBY 0 0 0 1 1                        → +OK ["north":7;"south":5;"east":1]
+GROUPBY 0 0 0 4 2 ORDER 1 1 LIMIT 2      → +OK ["east":9;"north":2.25]
+GROUPBY 0 0 0 1 1 BY 1                   → +OK ["north"|3:3;"south"|5:5;"north"|4:4;"east"|1:1]
+```
+
+### `JOIN <hid> <tid> <col> <hid2> <tid2> <col2> [TYPE <t>] [OP <op>]`
+
+The pairs of rows, one of each table, whose columns match. `TYPE` is `0` inner, `1` left, `2` right, `3` full, and `-1`
+stands for the missing side. `OP` is `2` equal (when not given), `0` above, `1` below. Two strings match, or two
+numbers. Answers with row ids; read the rows with `GET`, or ask in [SQL](#sql-hid-statement).
+
+- Request:  `JOIN 0 0 0 0 1 0 TYPE 1`
+- Response: `+OK [0,0;1,-1;2,0;3,-1]`
+
+### `SAVE <hid> <path>` &nbsp;·&nbsp; `LOAD <path>`
+
+`SAVE` writes the whole database to one file, with its indexes, and answers with the number of tables. The file is
+written beside the old one and takes its place when it is whole. `LOAD` reads one into a new database and answers with
+its handle. Paths are relative and stay inside the data folder (`--data-dir`, or where the server was started), unless
+the server runs with `--file-paths any`.
+
+### `SQL <hid> <statement>`
+
+One SQL statement. What it takes is listed in [SQL](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md). Since 1.1.0.
+
+- Request:  `SQL 0 SELECT id, name FROM people WHERE age > 30 ORDER BY id`
+- Response: `+OK [id:0,name:2;1,Ana;4,Dan]`
+
+**The statement** is the rest of the line. Four bytes in it travel escaped: `\` as `\\`, LF as `\n`, CR as `\r` and
+the byte 0x1F as `\s`.
+
+**Values** stand in the statement as `?`, `?1` or `$1` and follow it, each after a byte 0x1F: `n` for NULL, `i` or `f`
+and a number, `s` and a text (escaped as the statement is). They are never read as SQL. Shown here with `␟` for 0x1F:
+
+```
+SQL 0 INSERT INTO people (name, age) VALUES (?, ?)␟sO'Hara␟i44
+```
+
+**Rows** come as `+OK [name:type,...;value,value;...]`: the columns first, with the type tags above (`5` for a column
+that is NULL alone), then a row after each `;`. Names and values carry the five escapes above, and NULL is `\N`. With no
+row the reply is the columns alone.
+
+**A statement that changes something** answers `+OK <rows changed> <last id>`: the last number that an
+`INTEGER PRIMARY KEY` gave, or 0.
+
+**A refusal** is `-ERR sql: <reason>`, often with the word it stopped at: `-ERR sql: no such column, near "nmae"`.
+Nothing was changed. When an answer fails after a part of it was sent, it ends with `\Esql: <reason>` in place of the
+closing `]`, after the last whole row. A reply that ends with neither was cut on its way.
+
+### Errors
+
+| Response | Meaning |
+|---|---|
+| `-ERR empty` | line had no content |
+| `-ERR bad` | an unknown command, malformed arguments or an id out of range |
+| `-ERR bad number: column N` | text, or a number the column cannot hold; nothing was changed |
+| `-ERR sql: ...` | a refused SQL statement, with the reason |
+| `-ERR not found` | row id out of range |
+| `-ERR wal` | the write-ahead log could not take the write; nothing was acknowledged, and the server stops (exit status 74). Since 1.0.0 |
+| `-ERR memory` | the system had no memory for this connection's engine; the line did nothing, the connection stays open, and a later line may succeed. Since 1.1.0 |
+| `-ERR oom` | the command needs more than its 32 MiB of working memory |
+| `-ERR handle full` | the database has reached 2 GiB; nothing was changed |
+| `-ERR tx full`, `-ERR tx cross-handle`, `-ERR already in tx`, `-ERR not in tx` | see `BEGIN` |
+| `-ERR busy: ...` | another connection's transaction has held the database for the whole wait; nothing was changed, try again. Since 1.1.0 |
+| `-ERR auth required`, `-ERR auth failed`, `-ERR root_required` | see [Authentication](#authentication) |
+| `-ERR rate limit`, `-ERR max_conn` | over `--rate-limit` or `--max-conn` |
+
+## Pipelining
+
+```
+Client sends (single packet):
+  OPEN
+  CREATE 0 t v:0
+  INSERT 0 0 100
+  INSERT 0 0 200
+  SUM 0 0 0
+
+Server responds (single packet):
+  +OK 0
+  +OK 0
+  +OK 0
+  +OK 1
+  +OK 300
+```
+
+The server batches responses internally until its recv buffer drains,
+then flushes in one syscall. With `TCP_NODELAY` on the accepted client,
+that's one packet of N responses.
+
+## HTTP on the same port
+
+`GET /health` answers `200` while the server runs, for a load balancer or Kubernetes. `GET /metrics` gives counters in
+Prometheus' text form. Both answer without a token.
+
+## Limits
+
+Sizes and behaviour to plan around: [Limits](https://mikedconcepcion.github.io/CuttleDB/docs/limits.md).
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/limits/ -->
+
+# Limits
+
+What CuttleDB does not do, or stops at. Each is stated so you can plan around it.
+
+## Sizes
+
+| | limit |
+|---|---|
+| open databases (handles) in one server | 256 |
+| tables in a database | 256 |
+| columns in a table | 32 |
+| one command line | 65,534 bytes with its line end |
+| memory of one database | 2 GiB less 64 KiB; the data lives in memory. The last 128 KiB of it are kept for giving back the room of deleted text |
+| changes in one transaction | 4,096 undo entries and lines together: about 2,048 single-row inserts |
+| `INSERTS` | tables of at most 16 columns, all INT or FLOAT, with no index |
+| subscriptions of one connection | 16 |
+| changes kept for `LOG` | the last 1,024 |
+| connections | 1,024 unless `--max-conn` says otherwise |
+
+## Behaviour to know
+
+- **Data lives in memory.** The write-ahead log (`--wal-dir`) makes it survive a crash; without it, only `SAVE` does.
+  By default the log is synced every 20 ms: a power cut can lose that much and the time the disk takes for two syncs
+  (under a millisecond on an SSD, 0.1 to 0.7 s on a busy hard disk). `--wal-sync always` waits for the disk.
+- **One write at a time.** Reads run side by side; a write waits for the reads in progress and holds the next ones. A
+  long command holds up writes until it ends: a command has no time limit.
+- **Deleted and replaced text** is given back in one go, now and then: when the text store has doubled, or little room
+  is left. All clients wait meanwhile, 0.2 s for 100 MB of live text in a million rows (measured on one machine). Its
+  memory is used again by the same database and not returned to the system. An open transaction puts it off.
+- **A text that many rows share** (`UPDATES` sets it once for all of them) is kept once in memory. A snapshot has it
+  once a row, so the file can be much larger than the memory. From a file of 512 MB or less, `LOAD` and a restart make
+  a copy a row: the memory is then about the file's size. From a larger one they keep a text longer than 32 bytes once
+  again; loading such a file takes about 1.6 times as long.
+- **Files that cannot be read stop the server** at its start, with a message that names the file; nothing is changed. A
+  snapshot has no checksum: a letter changed inside it is not noticed. A log that is damaged in its middle ends there;
+  how much was cut off is said. Copy a database's `.cuttledb-snap` and `.cuttledb-wal` together: a snapshot without its
+  log is not read.
+- **Near 2 GiB a restart can need more room than before.** Texts of tens of thousands of letters in several columns may
+  be packed worse. The server then stops with the message above and the files are whole, but it cannot open them. Keep
+  a database with such texts under 1 GiB.
+- **One transaction writes to a database at a time.** From its first change to its end, writes from other connections
+  wait up to 5 seconds (`CDB_BUSY_MS` sets the milliseconds) and are then refused. A connection that leaves a
+  transaction open holds up every writer of that database. Other databases go on.
+- **Reads are not isolated.** They never wait, and they see the changes of a transaction that is still open. There is
+  no isolation level to choose.
+- **Transactions** see their own changes and are taken back whole. An `INSERT`
+  inside a transaction, and the `ROLLBACK` of a `DELETE`, drop the table's vector and text indexes. A text index is
+  made again by the next search. A vector index is yours to build again; until then a search looks at every row.
+- **Numbers are 64-bit doubles.** An `INT` column holds whole numbers under 2^53 (9,007,199,254,740,992) in magnitude,
+  exactly, and refuses the rest. A `FLOAT` column holds 15 to 17 digits: 0.1 is the nearest double, as in most programs,
+  so for money keep cents in an `INT` column. Larger or exact values belong in a text column.
+- **`SUM` of a column with fractions reads the whole column**, about 5 ms a million rows; of whole numbers it is
+  instant. Group sums and averages of whole numbers past 2^53 are rounded.
+- **A small SQL**, with an exact list of what it takes and its own limits: [SQL](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md). Programs written for SQLite
+  or PostgreSQL do not run on it unchanged.
+- **Security.** The server is meant for a trusted network or this machine. Off this machine, use `--auth` with a long
+  random token, and TLS (an opt-in build).
+
+## Where it is slower than others (measured on one machine; [Benchmarks](https://mikedconcepcion.github.io/CuttleDB/docs/benchmarks.md))
+
+- Single-row inserts inside a transaction, reads of one row in a small table, and finding rows by an indexed word:
+  SQLite is faster.
+- Vector search one query at a time through an index, many queries at once, and building an index: FAISS is faster.
+- Text search for several words or a rare word: Tantivy is faster.
+- `GROUPBY` with 100,000 groups: DuckDB is faster (at ten million rows its 2.0.1; its 1.5.6 is level).
+
+## Platforms
+
+- **Windows, x86-64:** every test runs here.
+- **Linux, x86-64:** builds from source with clang. The replies to 134 recorded streams (7.35 million) are the same
+  as on Windows, and the server's safety, log and writing checks pass. That was measured under WSL 1, Windows's own
+  implementation of Linux's calls, not yet on a Linux kernel.
+- **macOS and ARM:** not tested. On ARM the engine would be interpreted, far slower.
+- There is no WebAssembly build of this engine.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/benchmarks/ -->
+
+# How the speeds were measured
+
+One machine: Ryzen 5 4600G (6 cores, 12 threads), 32 GB, Windows 11, power plan "High performance", 2026-12-30,
+18:45 to 19:43, CuttleDB 1.1.0. Each side ran five rounds, the sides in turn, and the figures are medians.
+
+"Over" is CuttleDB's time divided by the other's: under 1 CuttleDB is faster, and 0.90 to 1.10 is level. Bold marks
+where CuttleDB is slower.
+
+**Read this first.** It is one machine and one day. CuttleDB runs in process here, as the others do; over TCP the
+network trip comes on top. The machine was in ordinary use: other programs took 6% to 17% of the processors at most
+readings between the parts, and 27% at one (before ten million rows against DuckDB 2.0.1). The drivers are not in this
+repository, because the passages and embeddings are private documents. Measure your own work before you decide.
+
+## Single rows, against SQLite (microseconds a row)
+
+SQLite in WAL mode through its C interface with prepared statements. "Logged" is CuttleDB's log written at intervals
+against `synchronous=NORMAL`; "every commit waits" is a flush to the disk each time on both sides.
+
+| | CuttleDB | SQLite | over |
+|---|---|---|---|
+| insert, a commit a row, no log | 0.79 | 1.25 | 0.63 |
+| insert, 1,000 rows a transaction, no log | 0.84 | 0.34 | **2.50** |
+| read one row of a million | 0.79 | 0.97 | 0.82 |
+| read a row among the first | 0.67 | 0.49 | **1.37** |
+| change one cell, no log | 0.85 | 2.35 | 0.36 |
+| find by an indexed word | 1.61 | 1.40 | **1.15** |
+| insert, a commit a row, logged, SSD | 4.22 | 11.5 | 0.37 |
+| insert, 1,000 rows a transaction, logged, SSD | 1.43 | 0.48 | **2.99** |
+| change one cell, logged, SSD | 4.35 | 24.8 | 0.18 |
+| insert, every commit waits for the SSD | 248 | 253 | 0.98 |
+| change one cell, every commit waits for the SSD | 246 | 256 | 0.96 |
+
+## Vectors, against FAISS (20,000 real embeddings in the index, 50,000 for the search of every row; milliseconds)
+
+HNSW with equal recall@10 (0.996 at 384 dimensions, 0.993 at 768). FAISS 1.13.2 and 1.16.1 were run, and the faster of
+the two is in the table.
+
+| | 384: CuttleDB | FAISS | over | 768: CuttleDB | FAISS | over |
+|---|---|---|---|---|---|---|
+| search through the index | 0.64 | 0.23 | **2.73** | 1.03 | 0.46 | **2.21** |
+| search of every row, one query a call | 2.93 (6 threads) | 3.50 (1 thread) | 0.84 | 5.86 (6 threads) | 7.01 (1 thread) | 0.84 |
+| build the index, 12 threads | 3,323 | 2,073 | **1.60** | 6,891 | 6,382 | 1.08 |
+| build the index, 1 thread | 20,961 | 8,953 | **2.34** | 29,750 | 14,796 | **2.01** |
+| add one row to the index | 1.36 | 0.67 | **2.03** | 2.08 | 1.05 | **1.99** |
+
+FAISS given 100 queries in one call uses about 7 threads and takes 0.19 and 0.36 ms a query for the search of every
+row: 15 and 16 times less than CuttleDB, which takes one query at a time.
+
+## Text, against Tantivy 0.25.0 and SQLite's FTS5 (60,000 passages, the ten best rows; microseconds)
+
+| | CuttleDB | Tantivy | FTS5, its best setting | over the faster |
+|---|---|---|---|---|
+| three words | 124 | 76.4 | 5,381 | **1.62** |
+| one rare word | 6.4 | 3.2 | 25.6 | **1.99** |
+| one common word | 43.4 | 64.9 | 6,383 | 0.67 |
+| build the index, ms | 330 | 347 | 306 | 1.08 |
+
+## Whole tables, against DuckDB (milliseconds; both on their default threads)
+
+| | rows | CuttleDB | DuckDB 1.5.6 | over | CuttleDB | DuckDB 2.0.1 | over |
+|---|---|---|---|---|---|---|---|
+| least value | 1,000,000 | 0.25 | 0.61 | 0.41 | 0.22 | 1.09 | 0.20 |
+| filtered count | 1,000,000 | 0.22 | 0.64 | 0.34 | 0.23 | 1.23 | 0.19 |
+| filtered rows | 1,000,000 | 0.75 | 0.88 | 0.85 | 0.75 | 3.24 | 0.23 |
+| sums in 100 groups | 1,000,000 | 0.72 | 1.26 | 0.57 | 0.72 | 2.08 | 0.35 |
+| sums in 100,000 groups | 1,000,000 | 28.3 | 23.0 | **1.23** | 29.7 | 23.0 | **1.30** |
+| least value | 10,000,000 | 2.68 | 3.21 | 0.84 | 2.71 | 3.65 | 0.74 |
+| filtered count | 10,000,000 | 2.71 | 3.35 | 0.81 | 2.75 | 4.04 | 0.68 |
+| filtered rows | 10,000,000 | 3.43 | 4.26 | 0.80 | 3.36 | 19.7 | 0.17 |
+| sums in 100 groups | 10,000,000 | 6.19 | 7.50 | 0.83 | 5.81 | 9.18 | 0.63 |
+| sums in 100,000 groups | 10,000,000 | 191 | 216 | 0.88 | 194 | 143 | **1.35** |
+| join, 100 pairs match | 100,000 x 100,000 | 2.39 | 5.48 | 0.44 | 2.39 | 6.16 | 0.39 |
+| join, every key matches | 100,000 x 100,000 | 4.88 | 5.45 | 0.90 | 4.79 | 6.29 | 0.76 |
+| the same on wide keys | 100,000 x 100,000 | 12.2 | 11.2 | 1.09 | 12.3 | 10.9 | **1.13** |
+
+## The same comparison that morning
+
+It also ran from 10:31 to 11:39, before the last change to how numbers are stored. The overall picture was the same.
+Seven lines fell on the other side of a 10% mark:
+
+| | morning | evening |
+|---|---|---|
+| insert, every commit waits for the SSD | 1.13 | 0.98 |
+| vectors of 768: search of every row | 0.91 | 0.84 |
+| vectors of 768: build the index, 12 threads | 1.12 | 1.08 |
+| join in which every key matches, DuckDB 1.5.6 | 0.92 | 0.90 |
+| join on wide keys, DuckDB 1.5.6 | 1.13 | 1.09 |
+| join on wide keys, DuckDB 2.0.1 | 0.90 | 1.13 |
+| sums in 100,000 groups, ten million rows, DuckDB 1.5.6 | 0.90 | 0.88 |
+
+Only the wide-key join against DuckDB 2.0.1 went from faster to slower; read it as level. Differences of that size are
+this machine's noise.
+
+**Not measured here:** a server under many clients, Linux, and data larger than memory.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/architecture/ -->
+
+# How CuttleDB is built
+
+CuttleDB is one program. It holds the data in memory, writes a log to disk when you ask for one, and answers a simple
+line protocol over TCP and WebSocket on one port. It needs nothing else installed.
+
+```
+   your program: Python, JavaScript, or anything that opens a socket
+                              |
+                 one line in, one answer out        PROTOCOL.md
+                              |
+   +--------------------------v---------------------------+
+   |  the server, in C                    trine/host/     |
+   |  connections, TLS, tokens, limits, /health, /metrics |
+   |  the log on disk, worker threads                     |
+   +--------------------------+---------------------------+
+                              |
+   +--------------------------v---------------------------+
+   |  the engine, in Trine assembly       trine/engine/   |
+   |  tables, indexes, transactions, SQL, search          |
+   +------------------------------------------------------+
+```
+
+## The engine
+
+Everything that touches your data is written in the assembly language of
+[Trine](https://github.com/mikedconcepcion/Trine), a sandboxed virtual machine. At the start Trine checks the engine and
+compiles it to machine code, which takes about 23 ms. The engine reaches only the memory the server lends it, and every
+access is checked, so a mistake in the engine stops a command instead of reading or writing where it should not.
+
+## The data
+
+A database is a set of tables, and a table is a set of columns. Each column keeps its values side by side in memory,
+which makes reading one column of many rows fast.
+
+| Type | Kept as |
+|---|---|
+| whole number, decimal number, point in time | a 64-bit double |
+| text | its bytes in the database's text store |
+| vector | 32-bit numbers, side by side |
+
+The database keeps the row count and the sums of whole-number columns as rows change, so `COUNT` and `SUM` do not read
+the rows. Deleting a row moves the last row into its place.
+
+## Finding things
+
+- **A value:** a hash index on a text column, or on several columns together. `PRIMARY KEY` and `UNIQUE` are such
+  indexes with a rule.
+- **Words:** an inverted index with BM25 scores.
+- **Meaning:** cosine similarity over every vector, or an HNSW graph, which is faster on many rows and approximate.
+- **Everything else** is a scan. Large scans, group-bys and vector searches are divided among the machine's cores.
+
+## Staying safe on disk
+
+With `--wal-dir` every change goes to a log before it is acknowledged, and the server reads it back when it starts. A
+transaction is one unit there: a crash in its middle leaves none of it. When the log has grown, the server writes a
+snapshot and starts a new log. How often the log is forced to the disk is `--wal-sync`: every 20 ms unless you say
+otherwise, or `always`.
+
+## One write at a time
+
+Reads run side by side and writes take turns. A reply is sent after the write lock is given back, so a slow client
+holds up nobody else.
+
+What it stops at is in [Limits](https://mikedconcepcion.github.io/CuttleDB/docs/limits.md).
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/glossary/ -->
+
+# Glossary
+
+Words the CuttleDB pages use, each in a sentence or two.
+
+## BM25
+
+A formula that scores how well a text fits the words you searched for. Rare words weigh more than common ones. In
+CuttleDB, `SCORE()` gives a row's BM25 score beside `MATCH`.
+
+## Change feed
+
+Messages a program gets after it subscribes to a table with `SUB`, one for each row that is inserted, updated or
+deleted.
+
+## Cosine distance
+
+A measure of how far apart two vectors point, 0 for the same direction and 2 for the opposite one. It is written
+`a <=> b` in CuttleDB's SQL.
+
+## Embedding
+
+A vector that a machine-learning model makes from a text or a picture, in such a way that things with a similar meaning
+lie close together. CuttleDB stores and compares embeddings, and the model that makes them is yours to choose.
+
+## Handle
+
+A small number that names a database in a server. `OPEN` answers with a new one, and a server holds up to 256.
+
+## HNSW
+
+Hierarchical navigable small world, a graph over vectors that finds near neighbours without looking at every row. Its
+answers come faster and are approximate. `CREATE INDEX i ON t USING HNSW (v)` makes one.
+
+## Reciprocal rank fusion
+
+A way to merge two ranked lists by the places of the rows in each. CuttleDB's `SEARCH` command uses it to join a word
+search and a vector search, adding up 1 / (60 + place).
+
+## Snapshot
+
+A file with a whole database in it, written by `SAVE` and read by `LOAD`.
+
+## Trine
+
+Trine is the sandboxed virtual machine CuttleDB's engine runs on. It compiles the engine to machine code at start and
+checks every access to memory. It is a project of its own, [public on GitHub](https://github.com/mikedconcepcion/Trine).
+
+## Vector
+
+A list of numbers of a fixed length, kept in a `VECTOR(n)` column.
+
+## Write-ahead log
+
+A file on disk that gets every change before the change is acknowledged. After a crash the server reads it back, and
+a transaction cut off in its middle leaves nothing behind.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/deployment/ -->
+
+# Running CuttleDB on more than one machine
+
+One CuttleDB server is one program with its data in memory. It does not copy itself to other machines, elect a leader
+or spread a table over several servers. When one machine is not enough, you put several servers side by side and
+decide which one holds what. Two arrangements work well.
+
+**Open the server first.** Since 1.1.0 it answers its own machine only. To reach it from others, start it with
+`--bind 0.0.0.0` (or the address to listen on) and `--auth TOKEN`. `SAVE` and `LOAD` take paths inside the data folder
+(`--data-dir DIR`), and a web page needs `--allow-origin https://your.site`.
+
+## A server for each part of the data
+
+Use this when the data outgrows one machine's memory, or the writes outgrow one server, and it parts naturally: by
+customer, by user, by region.
+
+```
+              your program
+        which server holds this key?
+          /          |          \
+     [server 0]  [server 1]  [server 2]     each with its own part, none knows the others
+```
+
+The Python and JavaScript clients have a `Cluster` that picks the server from a key:
+
+```python
+from cuttledb.cluster import Cluster
+
+cluster = Cluster.sharded(["a.local:7780", "b.local:7780", "c.local:7780"])
+db = cluster.shard_by("customer-42")          # always the same server for this key
+```
+
+What it costs you:
+
+- A question over all the data is one question a server, and your program adds up the answers.
+- A transaction holds within one server. Keep together what must change together.
+- A fourth server means moving about a quarter of the keys, and your program does the moving.
+- Give `shard_by` a function of your own. Python's `hash` of a text changes from one run to the next.
+
+## Recent data here, old data there
+
+Use this when most questions are about the last days and the rest is asked for now and then.
+
+```
+     writes, recent reads                   an old question
+            |                                     |
+       [hot server]  -- SAVE, once a night --> [cold server]
+                          a file                started when needed, LOADs the file
+```
+
+A nightly job saves the day (`SAVE`), moves the file, and deletes the old rows from the hot server. The cold server is
+started on demand and `LOAD`s the file it is asked about.
+
+## Copies for reading
+
+A `SAVE` file can be copied to other machines and loaded there. Such a copy is as old as the file: it does not follow
+the first server's changes. Version 0.9.0 shipped a small program, `cuttledb.replicate`, that tried to keep copies up
+to date. It could miss changes without saying so, and it was taken out in 1.1.0.
+
+## When to choose something else
+
+If every reader on every machine must see a write at once, if a transaction must span machines, or if a dead server
+must be replaced without a person, choose a database built for that, such as PostgreSQL with Citus, CockroachDB or
+FoundationDB.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/security/ -->
+
+# Security Policy
+
+## Supported Versions
+
+| Version | Supported | Notes |
+|---|---|---|
+| 1.1.x | :white_check_mark: | Current. Security fixes come as patch releases. |
+| 0.9.x and older | :x: | Upgrade to 1.1: [Upgrading from 0.9.0](https://mikedconcepcion.github.io/CuttleDB/docs/upgrading.md). |
+
+CuttleDB follows [Semantic Versioning](https://semver.org/).
+
+## Reporting a Vulnerability
+
+**Please do not report security vulnerabilities through public GitHub
+issues, discussions, or pull requests.**
+
+Use **GitHub's private vulnerability reporting** for this repository:
+
+> https://github.com/mikedconcepcion/CuttleDB/security/advisories/new
+
+That form opens a private channel visible only to repository
+maintainers. It supports threaded conversation, embargoed fix
+coordination, and the eventual public advisory in one place. No
+email handling required on either side.
+
+Include in your report:
+
+- A clear description of the issue and its impact.
+- Reproduction steps or a proof-of-concept (PoC).
+- The CuttleDB version (`cuttledb-server --version` or contents of
+  `VERSION`) and build flags (e.g. `CDB_WITH_TLS`, `--auth`,
+  `--rate-limit`).
+- Your assessment of severity (CVSS v3.1 score welcome, not required).
+- Whether you'd like public credit when the fix lands.
+
+We will acknowledge receipt within **3 business days** and aim to
+give a substantive response within **10 business days**. We
+coordinate on embargo + disclosure timeline through the same private
+advisory thread.
+
+## Scope
+
+In scope:
+
+- The `cuttledb-server` binary and its source (`trine/`).
+- The wire protocol (line-based + WebSocket transport).
+- The Python adapter (`cuttledb` on PyPI).
+- The JavaScript adapter.
+- The HNSW, BM25, DSL, and WAL implementations.
+- Authentication (`AUTH`, `TOKEN ADD/LIST/REVOKE`) and the audit log.
+
+Out of scope:
+
+- Vulnerabilities in third-party software you connect to CuttleDB.
+- Self-DoS via misconfiguration (rate-limit, audit-dir filesystem
+  space).
+- Issues that require physical access to the host or root-level
+  access to the CuttleDB process.
+- Plain-TCP transport — TLS is delivered via `CDB_WITH_TLS=1`
+  builds or via a TLS sidecar (stunnel/nginx). Operating without TLS
+  on untrusted networks is a configuration choice, not a vulnerability.
+
+## Hardening Defaults
+
+Since 1.1.0 the server is closed until you open it. By default it
+listens on this machine only (`--bind` changes that), refuses web pages
+(`--allow-origin`), keeps `SAVE` and `LOAD` inside its data folder
+(`--data-dir`, `--file-paths`), slows down and cuts off wrong passwords
+(`--auth-tries`) and takes at most 1,024 connections (`--max-conn`).
+
+These are **opt-in**:
+
+- `--auth <token>` — require AUTH before any non-PING/HELLO verb.
+- `--rate-limit N` — per-connection commands-per-second sliding window.
+- `--slow-log-ms N` — log queries slower than N ms to stderr.
+- `--idle-timeout-ms N` — close idle connections (default 300 000 ms).
+- `--audit-dir <path>` — NDJSON-per-UTC-day dispatched-command log.
+- `--tls-cert / --tls-key` — TLS handshake (requires
+  `CDB_WITH_TLS=1`).
+- `--wal-dir <path>` — durability (replay on restart).
+
+A production-grade deployment SHOULD set, at minimum:
+
+```bash
+cuttledb-server --port 7780 \
+  --auth $CUTTLEDB_TOKEN \
+  --rate-limit 1000 \
+  --max-conn 512 \
+  --slow-log-ms 5 \
+  --idle-timeout-ms 60000 \
+  --audit-dir /var/log/cuttledb/audit \
+  --wal-dir /var/lib/cuttledb/wal
+```
+
+See [More than one machine](https://mikedconcepcion.github.io/CuttleDB/docs/deployment.md) for the full hardening
+guide and reference deployment topologies.
+
+## Verifying a Release Binary
+
+CuttleDB release binaries are signed via
+[sigstore](https://www.sigstore.dev/) (`cosign sign-blob` keyless
+flow). Every binary in a GitHub Release ships with a matching
+`.cosign.bundle` file containing the signature, the short-lived
+signing certificate, and the Rekor transparency-log inclusion proof.
+
+To verify a download (requires
+[cosign v2.0+](https://docs.sigstore.dev/cosign/system_config/installation/)):
+
+```bash
+# 1. Checksum
+sha256sum -c SHA256SUMS.txt
+
+# 2. Signature
+cosign verify-blob \
+  --bundle cuttledb-server-linux-x64.cosign.bundle \
+  --certificate-identity-regexp "^https://github.com/mikedconcepcion/CuttleDB/" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  cuttledb-server-linux-x64
+```
+
+From 1.1.0 on, the binaries are built and signed by this repository's
+own release workflow, and the two certificate flags accept nothing else.
+Releases up to 0.9.0 were signed by hand; their signer is in the bundle
+(`cat *.cosign.bundle | jq`). Cross-reference
+the Rekor entry against the
+[Rekor transparency log](https://search.sigstore.dev/) for an
+independent audit trail.
+
+## Disclosure
+
+Once a fix is ready and an embargo period (typically 30–90 days) has
+elapsed, we publish the advisory in the GitHub Security Advisories tab and link
+to it from `CHANGELOG.md` at the patched version.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/ -->
+
+# Upgrading from 0.9.0
+
+CuttleDB's engine is new since 1.0.0: it runs on [Trine](https://github.com/mikedconcepcion/Trine), a small sandboxed
+virtual machine with a compiler inside. The commands and the client libraries' calls are the same, and 0.9.0's files
+open as they are. The replies are the same but for numbers, below, and what follows after them.
+
+## Numbers are now kept as they are written
+
+This is the one change that can alter your results. 0.9.0 and 1.0.0 read every number as a 32-bit whole number, also in
+a `FLOAT` column, and said `+OK`: 2.75 was stored as 2, 3000000000 as -1294967296, `abc` as 0. Since 1.1.0:
+
+| | 0.9.0, 1.0.0 | 1.1.0 |
+|---|---|---|
+| `2.75` into `FLOAT` | 2 | 2.75 |
+| `2.75` into `INT` | 2 | refused: `-ERR bad number: column N` |
+| `3000000000` | -1294967296 | 3000000000 |
+| `abc`, `nan`, `1e999` into a number column | 0, or a part of it | refused |
+| `not-a-date`, `2026-13-01` into `DATETIME` | a day in 1970 | refused |
+| rows over `2.5` (`SELGT`, `FCOUNT`, `DELW`, `UPDATE`) | rows over 2 | rows over 2.5 |
+| a sum of 12345.67 | `12345.7` | `12345.67` |
+
+- **What was lost stays lost.** An old database opens with the numbers 0.9.0 stored. Rows written with fractions, or
+  with numbers past 2,147,483,647, have to be loaded again from their source.
+- **An old log is replayed as 0.9.0 meant it**, so its rows and row numbers come back as they were.
+- **A program that sent text or fractions where they do not belong now gets an error** instead of a wrong number. In
+  Python, `True` and `None` in a number column are such text: send 1 or 0, or an empty field.
+- **Take the 1.1.0 client packages with the server.** The older Python client cuts the fraction off in `update_row`,
+  `update_where`, `update_where_str`, `delete_where` and `having`; the older JavaScript client in `having`.
+
+## Before you start
+
+1. Stop the 0.9.0 server and keep a copy of its data: the snapshots (`SAVE` files) and the `--wal-dir` folder.
+2. Start the new server on the copy first and look at your own data (`INFO`, `COUNT`, a few reads).
+3. Going back: 0.9.0 reads the snapshots the new server saves, but it shows and logs no fractions. Keep the copy from
+   step 1.
+
+## What you may have to do
+
+| If you... | do this |
+|---|---|
+| connect from another machine | add `--bind 0.0.0.0`, or the address to listen on. Without it the server answers this machine only. Use `--auth` with it. |
+| connect from a web page (WebSocket) | add `--allow-origin https://your.site`, once for each site. Programs that send no `Origin` need nothing. |
+| `SAVE` or `LOAD` by an absolute path, or one with `..` | use a plain relative path inside the data folder (`--data-dir DIR`, by default the folder the server starts in), or start with `--file-paths any`. |
+| start the server from a script | check its options: one that is misspelled or lacks its value now stops the server with a message. |
+| find that the server does not start and names a `.cuttledb-snap` or `.cuttledb-wal` file | that file cannot be read. Put back a copy of the database's files, or move them to another folder to start without that database. Nothing was changed. |
+| store fractions, or numbers past 2,147,483,647 | read the section above; load such rows again. |
+| hold more than 1,024 connections | add `--max-conn N` (`0`: no limit). |
+| use TLS with old clients | they need TLS 1.2 with a forward-secret suite. |
+| run a subscriber (`SUB`) that can stall | make it connect again: one that stops reading is now cut off, where it used to stall everyone. |
+| run `cuttledb.replicate` | it is gone: it could miss changes without saying so. See [More than one machine](https://mikedconcepcion.github.io/CuttleDB/docs/deployment.md) for what works instead. |
+| call `MATMUL`, `MATMUL_B`, `FLASH_ATTN_B` or `EXEC` | they are gone since 1.0.0 (`-ERR bad`), with their client methods. |
+| run CuttleDB inside a web page (`transport: "wasm"`) | nothing changes: the npm package still carries 0.9.0's engine for that (experimental). None of this release's changes are in it: it still cuts fractions off. |
+
+## What you may notice
+
+- `GROUPBY ... ORDER` puts equal groups in the order they first appear, every time.
+- Search scores can differ from 0.9.0's in their last printed digit, and near-ties can change places.
+- Graph indexes (`INDEX ... HNSW`) find more of the true nearest neighbours; their snapshots from 1.0.0 load unchanged.
+- The memory of deleted and replaced text is used again. Now and then every client waits while that is done, about
+  0.2 s for 100 MB of live text ([Limits](https://mikedconcepcion.github.io/CuttleDB/docs/limits.md)).
+- Out of memory is a reply (`-ERR memory`), not the end of the server.
+- Writes that 0.9.0 lost at a restart (a value holding a NUL or a carriage return, or ending in ` HTTP/1.1`) come back.
+
+- `ROLLBACK` takes back its own rows and no others, whatever other connections wrote. For that, a write to a database
+  that another connection's open transaction has changed now waits, and after 5 seconds is refused with `-ERR busy`.
+  If your program keeps transactions open while others write, end them sooner, or raise `CDB_BUSY_MS`.
+
+Everything that changed is in [Changelog](https://mikedconcepcion.github.io/CuttleDB/docs/changelog.md).
+
+## New, worth using
+
+- **SQL.** `SQL <hid> <statement>`, or `sql(...)` in the Python and JavaScript clients, on the tables you have:
+  [SQL](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md).
+- Loading many rows of numbers: `INSERTS <hid> <tid> <row>;<row>;...`, about seven times faster a row than single
+  inserts at 1,000 rows a line.
+- Large scans, group-bys and full vector searches use the machine's cores by themselves. `--threads N` or `CDB_THREADS`
+  sets how many.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/build/ -->
+
+# CuttleDB's engine and server
+
+The database is written in the assembly language of [Trine](https://github.com/mikedconcepcion/Trine), a sandboxed
+virtual machine with a compiler inside. At start, Trine checks the engine and compiles it to machine code. The server
+around it is C.
+
+| folder | what is in it |
+|---|---|
+| `engine/` | the engine: `*.tasm`, joined into one file by `build.py`, which lists them in their order |
+| `host/` | the server and the library in C: connections, TLS, the write-ahead log, worker threads |
+| `check/` | checks that need nothing but this repository and Trine |
+
+## Build
+
+You need Python 3, a C compiler (Windows: MSYS2's mingw64 `gcc`; Linux, x86-64: `clang`) and Trine 1.1.2's source:
+
+```bash
+git clone --branch v1.1.2 https://github.com/mikedconcepcion/Trine ../Trine-1.1.2
+cd trine
+export TRINE_SRC=/full/path/to/Trine-1.1.2      # the library and its check read it too
+sh host/build.sh                                # on Linux: CC=clang before it
+./build/cuttledb-server --port 7780
+```
+
+`CDB_WITH_TLS=1` adds `cuttledb-server-tls`, over BearSSL 0.6 (`BEARSSL` names its folder). `sh host/lib.sh`, after the
+build, makes the library a C program links: `build/kit/lib/libcuttledb.a` and `include/cdb.h`.
+
+## Check
+
+```bash
+python -I check/sqlhand.py                                         # SQL: cases worked out by hand
+python -I check/sql1.py --n 20000 --seed 1                         # SQL: random expressions, beside SQLite
+python -I check/sql1.py --dbs 100 --n 200 --seed 1                 # SQL: random databases, beside SQLite
+python -I check/sqledge.py                                         # SQL: the greatest and the oddest numbers
+python -I check/sqlnear.py --dbs 60 --seed 1                       # SQL: words and distances
+python -I check/txwait.py                                          # transactions of several connections at once
+python -I check/num1.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-8          # numbers
+python -I check/num1_find.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-40    # finds, joins, filters
+bash check/lib_check.sh                                                                         # the library
+```
+
+On Windows the programs end in `.exe` and the scripts want full paths (`C:/...`). The clients' tests are in
+`adapters/python/tests` and `adapters/tests`; start their server with `--file-paths any`, since some of them save to a
+temporary folder.
+
+## Two rules the comments name
+
+- **The hot-loop rule.** A loop that runs once a row keeps its references in `r16`, `r21` and `r28`. The compiler checks
+  those once, before the loop, and not at every access.
+- **The placement rule.** Where the compiled code falls in memory changes a command's time by up to 17%. New code goes
+  into a file of `LAST` in `build.py`, after everything else; in the files before it only the targets of calls change,
+  or an instruction is replaced by one of the same length. A way out of such a file into older code is a `tail`.
+
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/changelog/ -->
+
+# Changelog
+
+What changed in CuttleDB, by version. The versions follow [Semantic Versioning](https://semver.org/).
+
+## [1.1.0] - 2026-12-29
+
+A new engine, and a small SQL on top of it. The engine now runs on
+[Trine](https://github.com/mikedconcepcion/Trine) 1.1.2, a sandboxed virtual machine with a compiler inside. The
+commands, the client libraries and 0.9.0's files work as before, apart from what is listed here. The last published
+version was 0.9.0; 1.0.0 stayed on our machines. If you run 0.9.0, read [Upgrading from 0.9.0](https://mikedconcepcion.github.io/CuttleDB/docs/upgrading.md) first.
+
+### Check these when you upgrade
+
+- **Numbers are kept as you write them.** 0.9.0 read every number as a 32-bit whole number, so 2.75 was stored as 2 and
+  3000000000 as -1294967296. A `FLOAT` column now holds the nearest double, an `INT` column a whole number under 2^53,
+  and text where a number belongs is refused with `-ERR bad number: column N`.
+- **The server answers this machine only**, until `--bind` names another address.
+- **A web page needs your permission to connect.** List its site with `--allow-origin`.
+- **`SAVE` and `LOAD` stay inside a data folder**, the one the server starts in or the one `--data-dir` names.
+- **A misspelled option stops the server** with a message. A forgotten `--auth` token used to start it without a
+  password.
+- **TLS is 1.2 with forward secrecy only**, so old clients that offer nothing newer cannot connect.
+- **A subscriber that stops reading is disconnected.** It used to freeze every writer.
+- **An open transaction keeps other writers out of its database.** They wait up to 5 seconds and are then refused with
+  `-ERR busy`. They used to go ahead, and a `ROLLBACK` could then damage their rows.
+- **The experimental machine-learning commands are gone** (`EXEC`, `MATMUL`, `MATMUL_B`, `FLASH_ATTN_B`), and so is
+  `cuttledb.replicate`, which could miss changes without saying so.
+
+### Added
+
+- **A small SQL.** Tables with `PRIMARY KEY`, `UNIQUE`, `NOT NULL` and `DEFAULT`, `INSERT`, `UPDATE`, `DELETE`,
+  transactions, and `SELECT` with joins, grouping, sorting and limits. Search by word and by meaning works inside the
+  same `SELECT`. [SQL](https://mikedconcepcion.github.io/CuttleDB/docs/sql.md) is the exact list.
+- **`sql` and `sql_many`** in the Python client, `sql` and `sqlMany` in the JavaScript one.
+- **CSV and JSON files.** `python -m cuttledb import people.csv` makes a table from a file, and `export` writes a table
+  or the answer of a `SELECT`. Both clients do it from a program too. All rows go in or none, and an error names the
+  line. [CSV and JSON files](https://mikedconcepcion.github.io/CuttleDB/docs/files.md) has the rules.
+- **`INSERTS`**, which stores many rows of numbers from one line, all of them or none.
+- **A library for C programs:** `libcuttledb.a` and `cdb.h`, with the engine inside.
+- **Server options:** `--bind`, `--allow-origin`, `--data-dir`, `--file-paths`, `--auth-tries`, `--threads`.
+
+### Faster
+
+Large scans, group-bys and full vector searches spread over the machine's cores by themselves. Text search, joins and
+transactions on disk are faster too. [Benchmarks](https://mikedconcepcion.github.io/CuttleDB/docs/benchmarks.md) has the figures, with the cases where
+other tools win.
+
+### Fixed
+
+Writes that could be lost:
+
+- An acknowledged write could be missing or changed after a restart, when it held a NUL or a carriage return, ended in
+  ` HTTP/1.1`, or followed a damaged piece of the log. A checkpoint could also save rows of a transaction still open.
+- A write the log could not take was answered `+OK`. It is now `-ERR wal`, and the server stops.
+- A server that could not read its files started empty and later wrote over them. It now names the file and stops.
+- A connection that ended inside a transaction kept its changes in memory, and they never reached the log.
+- Two connections that wrote to one database at once, one of them inside a transaction, could lose committed rows or
+  keep rows that `ROLLBACK` had taken back. A write now waits until the other connection's transaction ends.
+
+Wrong answers:
+
+- After `ROLLBACK` of a `DELETE`, searches missed the rows that came back.
+- `FINDC` could return wrong rows after an `UPDATE` of a column in its index, or after a `ROLLBACK`.
+- Strings of 8,192 bytes and more were misread from a snapshot.
+- `GROUPBY ... ORDER` and text search put equal results in an order that depended on the C library. The order is now
+  the same every time.
+- Pushed events could cut into a long reply, and a long WebSocket reply could break the connection.
+
+Crashes and stalls:
+
+- `MIN` and `MAX` of a text or vector column, a `WHERE` on a vector column, an `ALTER` to a negative width and a deeply
+  nested `BSEARCH` each ended the server.
+- On Windows two servers could run on one port, each with some of the clients. The second one now stops and says why.
+- A client that did not read its replies blocked every write. A burst of idle connections could end a Linux server.
+- The memory of deleted and replaced text was never used again.
+
+Clients:
+
+- Python's `send_batch` stopped at the first refusal in a batch, and every later call got the answer of the one before.
+- JavaScript over a WebSocket puts a long answer from an older server together again.
+
+## Older versions
+
+0.9.0 and everything before it are in
+[the changelog of 0.9.0](https://github.com/mikedconcepcion/CuttleDB/blob/v0.9.0/CHANGELOG.md).

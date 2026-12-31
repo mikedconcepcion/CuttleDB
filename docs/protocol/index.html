@@ -1,0 +1,705 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CuttleDB Wire Protocol</title>
+<meta name="description" content="CuttleDB&#x27;s wire protocol: every command one line in and one answer out, over TCP or WebSocket, for any language that opens a socket.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/protocol/">
+<link rel="alternate" type="text/markdown" href="../../docs/protocol.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="CuttleDB Wire Protocol">
+<meta property="og:description" content="CuttleDB&#x27;s wire protocol: every command one line in and one answer out, over TCP or WebSocket, for any language that opens a socket.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/protocol/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="CuttleDB Wire Protocol">
+<meta name="twitter:description" content="CuttleDB&#x27;s wire protocol: every command one line in and one answer out, over TCP or WebSocket, for any language that opens a socket.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Commands",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/protocol/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "CuttleDB Wire Protocol",
+   "description": "CuttleDB's wire protocol: every command one line in and one answer out, over TCP or WebSocket, for any language that opens a socket.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/protocol/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/protocol/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/" aria-current="page">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/protocol.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#transports">Transports</a></li><li><a href="#durability-wal">Durability (WAL)</a></li><li><a href="#authentication">Authentication</a></li><li><a href="#string-escape-contract">STRING escape contract</a></li><li><a href="#type-tags-for-create">Type tags (for CREATE)</a></li><li><a href="#numbers">Numbers</a></li><li><a href="#verbs">Verbs</a></li><li><a href="#pipelining">Pipelining</a></li><li><a href="#http-on-the-same-port">HTTP on the same port</a></li><li><a href="#limits">Limits</a></li></ul></details>
+<h1 id="cuttledb-wire-protocol">CuttleDB Wire Protocol</h1>
+<p>A simple line-based ASCII protocol. Inspired by Redis's inline-command
+form. One command per line. One response per line.</p>
+<h2 id="transports">Transports</h2>
+<p>CuttleDB speaks the <strong>same line protocol</strong> over three transports. Pick
+whichever fits your client.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Transport</th>
+<th>When to use</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>TCP</strong></td>
+<td>Servers, daemons, Python, Node CLI</td>
+<td>Default. <code>cuttledb-server --port 7780</code>, connect with raw TCP.</td>
+</tr>
+<tr>
+<td><strong>WebSocket</strong></td>
+<td>Browsers, mobile apps, anywhere TCP is unavailable</td>
+<td>Same port — server auto-detects HTTP upgrade. One WS text message per command; a message from the server holds one or more whole responses.</td>
+</tr>
+<tr>
+<td><strong>In-process</strong></td>
+<td>A C program that links the library</td>
+<td><code>cdb_exec_line(line, out, cap)</code> of <a href="https://github.com/mikedconcepcion/CuttleDB/blob/release-1.1.0/trine/host/cdb.h"><code>cdb.h</code></a>. No socket.</td>
+</tr>
+</tbody>
+</table></div>
+<p>For raw TCP and WS, framing is identical at the message level:</p>
+<ul>
+<li>Client → Server: <code>VERB ARG1 ARG2 ARG3 ...\n</code> (any number of args, space-separated)</li>
+<li>Server → Client: <code>+OK &lt;value&gt;\r\n</code> (success) or <code>-ERR &lt;message&gt;\r\n</code> (failure)</li>
+</ul>
+<p>Server accepts both <code>\n</code> and <code>\r\n</code> line endings. Server always emits <code>\r\n</code>.</p>
+<p>A client may pipeline by sending multiple commands in one TCP packet —
+all responses are batched in one packet back (server flushes only when
+the recv buffer drains). WebSocket pipelining sends each command as one
+text frame; responses are still grouped because the server only flushes
+when its recv buffer drains.</p>
+<p>A long response goes out in pieces as it is made. On a WebSocket the pieces
+are the frames of one message (continuation frames, since 1.1.0), so a message
+always ends at the end of a response, and a pushed event never comes between
+two pieces of one, on any transport.</p>
+<h2 id="durability-wal">Durability (WAL)</h2>
+<p>If the server is started with <code>--wal-dir &lt;path&gt;</code>, every successful
+mutation is appended to a write-ahead log for that handle before the
+client sees its <code>+OK</code> response. On restart against the same directory,
+state is recovered automatically.</p>
+<p><strong>A failed log write is never acknowledged</strong> (since 1.0.0). If the log
+cannot be opened, written, flushed or synced, the line replies
+<code>-ERR wal</code> and the server exits with status 74, so memory never holds a
+write the log lacks; a restart recovers the state before that line. An
+embedded host replies <code>-ERR wal</code> to that line and to every later one.
+0.9.0 replied <code>+OK</code> and lost the write.</p>
+<p>With <code>--wal-sync interval=N</code>, a thread syncs the log every N ms, and no
+connection waits for the disk (since 1.1.0). A write is synced within N ms
+and the time the disk needs for two syncs, even when no other write follows
+it. On a disk that does not keep up, a write that finds a line waiting for
+more than N + 1,000 ms syncs the log itself, so the loss stays bounded.</p>
+<pre><code>cuttledb-server --port 7780 --wal-dir /var/lib/cuttledb
+              --wal-sync interval=20      # default; alternatives: always, none
+              --wal-checkpoint-mb 16      # default; snapshot+truncate at this size
+</code></pre>
+<p>Files in the WAL dir (per handle):</p>
+<ul>
+<li><code>&lt;hid&gt;.cuttledb-wal</code> — append-only log of mutating wire-protocol lines,
+  framed <code>[seq u32][len u32][payload][crc32 u32]</code>. The CRC catches
+  partial writes from a crash; replay stops at the first bad frame.</li>
+<li><code>&lt;hid&gt;.cuttledb-snap</code> — a snapshot, written when the log crosses the
+  checkpoint size. At the start the snapshot is loaded first and the log is
+  replayed on top.</li>
+</ul>
+<p>Every command that changes tables, rows or indexes is logged; reading
+commands are not. A database made by <code>LOAD</code> is written to the folder at once,
+and <code>CLOSE</code> removes a database's files.</p>
+<p>Without <code>--wal-dir</code> the data lives in memory alone and is gone when the server
+stops, except for what <code>SAVE</code> wrote.</p>
+<h2 id="authentication">Authentication</h2>
+<p>If the server is started with <code>--auth &lt;token&gt;</code>, every new connection
+starts <strong>unauthenticated</strong>. The only verbs accepted before AUTH are
+<code>PING</code>, <code>HELLO</code>, and <code>AUTH</code> itself. Every other verb returns
+<code>-ERR auth required</code>.</p>
+<pre><code>AUTH &lt;token&gt;
+  → +OK authenticated         on match
+  → -ERR auth failed          on mismatch
+</code></pre>
+<p><code>HELLO</code> includes the literal <code>auth_required</code> token in its response when
+the server is auth-gated, so clients can prompt for credentials before
+issuing any commands:</p>
+<pre><code>HELLO
+  → +OK cuttledb 1.1.0 proto 1                  (open server)
+  → +OK cuttledb 1.1.0 proto 1 auth_required    (server with --auth)
+</code></pre>
+<p>A wrong token costs half a second, and the fifth on one connection closes it
+(<code>--auth-tries N</code>). Without <code>--auth</code>, every connection may use every command.</p>
+<h3 id="token-add-label-token--token-list--token-revoke-id"><code>TOKEN ADD &lt;label&gt; &lt;token&gt;</code> &nbsp;·&nbsp; <code>TOKEN LIST</code> &nbsp;·&nbsp; <code>TOKEN REVOKE &lt;id&gt;</code></h3>
+<p>More tokens beside the one given with <code>--auth</code>, for the holder of that first one (others get <code>-ERR root_required</code>).
+<code>TOKEN ADD</code> answers with the new token's id, which the audit log names beside each command.</p>
+<h3 id="audit"><code>AUDIT</code></h3>
+<p>The path of today's audit log, for the holder of the first token, when the server runs with <code>--audit-dir</code>.</p>
+<h2 id="string-escape-contract">STRING escape contract</h2>
+<p>STRING values may contain bytes that conflict with wire delimiters
+(<code>,</code> inside row payload, <code>;</code> inside rowlist responses). Both the
+client (on the way in) and the server (on the way out) backslash-
+escape these bytes so the original payload round-trips losslessly.</p>
+<p><strong>Five characters are escaped.</strong> Implementations MUST match this set
+or strings carrying these bytes will misalign column or row counts.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Byte</th>
+<th>Encoded as</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>\</code> (backslash)</td>
+<td><code>\\</code></td>
+<td>Escape lead-in — must be first or it double-escapes later replacements</td>
+</tr>
+<tr>
+<td><code>,</code> (comma)</td>
+<td><code>\,</code></td>
+<td>Column separator</td>
+</tr>
+<tr>
+<td><code>;</code> (semicolon)</td>
+<td><code>\;</code></td>
+<td>Row separator (rowlist responses only; harmless in single-row)</td>
+</tr>
+<tr>
+<td>CR (<code>\r</code>)</td>
+<td><code>\r</code></td>
+<td>Two characters: literal backslash + <code>r</code></td>
+</tr>
+<tr>
+<td>LF (<code>\n</code>)</td>
+<td><code>\n</code></td>
+<td>Two characters: literal backslash + <code>n</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>In a response to <code>SQL</code> a field that is exactly <code>\N</code> is <code>NULL</code>, and <code>\E</code> starts the
+reason why an answer broke off (see <a href="#sql-hid-statement"><code>SQL</code></a>). A
+backslash in a text is itself sent doubled, so neither can be mistaken for one.</p>
+<p>Any other <code>\&lt;X&gt;</code> sequence decodes to literal <code>X</code> — decoders MUST treat
+unknown escapes as "skip the backslash, take the next byte verbatim"
+so older decoders continue to parse newer encoders without breaking.</p>
+<p>The wire-contract test suite (<code>adapters/python/tests/test_wire_contract.py</code>
+and <code>adapters/tests/wire_contract.mjs</code>) pins every escape character
+end-to-end through <code>INSERT</code> → <code>GET</code> and <code>INSERT</code> → <code>SELECT_GT</code>. New
+adapters MUST run an equivalent contract test.</p>
+<h2 id="type-tags-for-create">Type tags (for <code>CREATE</code>)</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>0</code></td>
+<td>int: a whole number under 2^53 in magnitude, kept exactly</td>
+</tr>
+<tr>
+<td><code>1</code></td>
+<td>float: a 64-bit double, returned whole when it is whole, else as the shortest text of 15 to 17 digits that reads back as the same double</td>
+</tr>
+<tr>
+<td><code>2</code></td>
+<td>string: up to 65,528 bytes of UTF-8</td>
+</tr>
+<tr>
+<td><code>3:dim</code></td>
+<td>vector — fixed <code>dim</code> f32 floats per row. SIMD cosine search via <code>KNN</code>.</td>
+</tr>
+<tr>
+<td><code>4</code></td>
+<td>datetime: whole milliseconds since 1970 (UTC), given as ISO 8601 text or as that number, returned as ISO 8601</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="numbers">Numbers</h2>
+<p>Since 1.1.0 a number is read as it is written, in a row's fields, in the values of <code>UPDATE</code> and <code>UPDR</code>, and in the
+limits of <code>UPDATE</code>, <code>UPDATES</code>, <code>DELW</code>, <code>FCOUNT</code> and <code>SELGT</code>:</p>
+<ul>
+<li>An optional sign, digits with at most one point, an optional exponent; spaces around it are passed over. An empty or
+  missing field of a row is 0.</li>
+<li>Anything else is refused and nothing is changed: text, <code>nan</code>, <code>inf</code>, hexadecimal, a number too large for a double, a
+  fraction for an <code>int</code> column. The reply is <code>-ERR bad number: column N</code> (<code>N</code> counts from 0); for a limit, <code>-ERR bad</code>.</li>
+<li><code>SUM</code> and averages are returned whole when they are whole, else with 15 digits; <code>MIN</code>, <code>MAX</code> and group keys as a
+  cell is.</li>
+<li><code>FINDC</code>, <code>HAVING</code> and filter expressions always read fractions. In <code>FINDC</code> and <code>HAVING</code> text still counts as 0.</li>
+</ul>
+<p>0.9.0 and 1.0.0 read every one of these as a 32-bit whole number: <code>2.75</code> was stored as 2, <code>3000000000</code> as -1294967296,
+<code>abc</code> as 0. See <a href="../../docs/upgrading/">Upgrading from 0.9.0</a>.</p>
+<h2 id="verbs">Verbs</h2>
+<h3 id="ping"><code>PING</code></h3>
+<p>Connection health check. Always responds <code>+OK PONG</code>.</p>
+<ul>
+<li>Request:  <code>PING</code></li>
+<li>Response: <code>+OK PONG</code></li>
+</ul>
+<h3 id="hello"><code>HELLO</code></h3>
+<p>Protocol version negotiation. Issue on connect to verify compatibility.</p>
+<ul>
+<li>Request:  <code>HELLO</code></li>
+<li>Response: <code>+OK cuttledb &lt;version&gt; proto &lt;proto_version&gt;</code> &nbsp;·&nbsp; e.g. <code>+OK cuttledb 1.1.0 proto 1</code></li>
+</ul>
+<p>If your client requires a minimum protocol version, parse the <code>proto</code> field
+and refuse to operate on older servers. Backward-incompatible protocol
+changes bump <code>proto</code>; additive changes (new verbs) do not.</p>
+<h3 id="info"><code>INFO</code></h3>
+<p>Server-level summary in a single line of <code>key=value</code> pairs. Use for health
+dashboards and monitoring.</p>
+<ul>
+<li>Request:  <code>INFO</code></li>
+<li>Response: <code>+OK version=&lt;v&gt; uptime_ms=&lt;n&gt; handles=&lt;n&gt; tables=&lt;n&gt; rows=&lt;n&gt; events=&lt;n&gt;</code></li>
+</ul>
+<h3 id="stats-hid-tid"><code>STATS [hid] [tid]</code></h3>
+<p>Counters at three scopes:</p>
+<ul>
+<li>No args — aggregate across all handles:
+  <code>+OK handles=N tables=N rows=N events=N</code></li>
+<li>One arg (hid) — per-handle:
+  <code>+OK hid=&lt;hid&gt; tables=N rows=N events=N</code></li>
+<li>Two args (hid + tid) — per-table:
+  <code>+OK hid=&lt;hid&gt; tid=&lt;tid&gt; name=&lt;name&gt; cols=N rows=N events=N subs_global=N</code></li>
+</ul>
+<p><code>events</code> counts entries written to the change feed (used for <code>LOG</code> cursors).
+<code>subs_global</code> is the total live TCP connections registered with the server.</p>
+<h3 id="open"><code>OPEN</code></h3>
+<p>Make a new, empty database. The number it answers, the handle, names the database in every other command. A server
+holds up to 256 databases of 256 tables each.</p>
+<ul>
+<li>Request:  <code>OPEN</code></li>
+<li>Response: <code>+OK &lt;hid&gt;</code> where <code>&lt;hid&gt;</code> is a small non-negative integer.</li>
+</ul>
+<h3 id="close-hid"><code>CLOSE &lt;hid&gt;</code></h3>
+<p>Release a handle. All of its tables, columns, and underlying buffers are
+freed; the handle id may be reused by a later <code>OPEN</code>. Existing
+subscriptions on tables of the closed handle stay registered on their
+connections but become inert (broadcasts will miss).</p>
+<ul>
+<li>Request:  <code>CLOSE 0</code></li>
+<li>Response: <code>+OK</code> (handle freed) or <code>-ERR bad</code> (unknown / already freed)</li>
+</ul>
+<h3 id="create-hid-name-col1type1col2type2"><code>CREATE &lt;hid&gt; &lt;name&gt; &lt;col1&gt;:&lt;type1&gt;,&lt;col2&gt;:&lt;type2&gt;,...</code></h3>
+<p>Create a table within a handle. Returns the table id (0-based within
+the handle).</p>
+<ul>
+<li>Request:  <code>CREATE 0 users name:2,dept:2,salary:0</code></li>
+<li>Response: <code>+OK 0</code></li>
+</ul>
+<h3 id="insert-hid-tid-v1v2v3"><code>INSERT &lt;hid&gt; &lt;tid&gt; &lt;v1&gt;,&lt;v2&gt;,&lt;v3&gt;</code></h3>
+<p>Insert a row. Values are positional in column order. Numeric values
+are read as <a href="#numbers">Numbers</a> says. String values are raw text up to the next
+<code>,</code> or end-of-line. Returns the new row's id.</p>
+<ul>
+<li>Request:  <code>INSERT 0 0 Alice,Eng,100000</code></li>
+<li>Response: <code>+OK 0</code></li>
+</ul>
+<h3 id="inserts-hid-tid-rowrow"><code>INSERTS &lt;hid&gt; &lt;tid&gt; &lt;row&gt;;&lt;row&gt;;...</code></h3>
+<p>Store many rows from one line, all of them or none. For tables of at most 16 columns, all int or float, with no
+index. Since 1.1.0.</p>
+<ul>
+<li>Request:  <code>INSERTS 0 3 1,2.5;3,4;5,6</code></li>
+<li>Response: <code>+OK 0 3</code> (the first row's id, and how many rows)</li>
+</ul>
+<h3 id="begin--commit--rollback"><code>BEGIN</code> / <code>COMMIT</code> / <code>ROLLBACK</code></h3>
+<p>A transaction belongs to its connection. What it changes goes to the log as one unit at <code>COMMIT</code>; <code>ROLLBACK</code> takes
+it all back.</p>
+<pre><code>BEGIN              → +OK                          (or -ERR already in tx)
+COMMIT             → +OK &lt;num_ops&gt;                (or -ERR not in tx)
+ROLLBACK           → +OK &lt;num_ops&gt;                (or -ERR not in tx)
+</code></pre>
+<p><strong>Atomicity guarantee.</strong> A COMMIT writes all the tx's mutations to the
+WAL wrapped in <code>_TXB</code> / <code>_TXC</code> marker frames. On recovery, frames
+between <code>_TXB</code> and <code>_TXC</code> are buffered and applied as a unit; a crash
+between the markers leaves no <code>_TXC</code>, and replay discards the partial.</p>
+<p><strong>What it covers.</strong> Every command that writes rows, and <code>CREATE</code>, <code>INDEX</code> and <code>ALTER</code>.</p>
+<ul>
+<li>A transaction holds to one database. A write to another answers <code>-ERR tx cross-handle</code>.</li>
+<li>It holds up to 4,096 changes. Past that a write answers <code>-ERR tx full</code> and changes nothing.</li>
+<li>There is no transaction inside a transaction: <code>BEGIN</code> answers <code>-ERR already in tx</code>.</li>
+<li>Since 1.1.0 the first change takes the database until the transaction ends. A write from another connection, a
+  <code>CLOSE</code> or a <code>SAVE</code> waits for that end, <code>CDB_BUSY_MS</code> milliseconds at most (5,000 unless you set it), and then
+  answers <code>-ERR busy</code> with nothing changed. Reads and searches do not wait, and see the changes made so far.</li>
+<li>An <code>INSERT</code> inside a transaction, and since 1.1.0 the <code>ROLLBACK</code> of a <code>DELETE</code>, drop the table's HNSW and BM25
+  indexes. A word search makes its index anew; a vector search looks at every row until <code>INDEX</code> is given again.</li>
+</ul>
+<h3 id="alter-hid-tid-add-nametypedim"><code>ALTER &lt;hid&gt; &lt;tid&gt; ADD &lt;name&gt;:&lt;type&gt;[:dim]</code></h3>
+<p>Add a column to an existing table. Returns the index of the new column.
+Existing rows are backfilled with defaults: <code>0</code> for numeric, empty
+string for string, zero-vector for VEC.</p>
+<pre><code>ALTER 0 0 ADD salary:0           → +OK 2
+ALTER 0 0 ADD email:2            → +OK 3
+ALTER 0 0 ADD emb:3:768          → +OK 4
+</code></pre>
+<p>A table has at most 32 columns.</p>
+<h3 id="index-hid-tid-col"><code>INDEX &lt;hid&gt; &lt;tid&gt; &lt;col&gt;</code></h3>
+<p>Build a secondary index on a string column. After this call, point
+lookups via <code>FIND</code> are O(1) average instead of O(N). The index is
+maintained automatically on <code>INSERT</code> and <code>DELETE</code> — no manual rebuild
+needed. Idempotent: re-indexing an already-indexed column drops and
+recreates the index.</p>
+<ul>
+<li>Request:  <code>INDEX 0 0 0</code></li>
+<li>Response: <code>+OK 1247</code> (rows indexed)</li>
+</ul>
+<p>For string columns. A number column is found through an index over several columns, below.</p>
+<h3 id="index-hid-tid-c0-c1-c2--findc-hid-tid-ncols-c0-c1-v0v1"><code>INDEX &lt;hid&gt; &lt;tid&gt; &lt;c0&gt; &lt;c1&gt; [&lt;c2&gt;...]</code> &nbsp;·&nbsp; <code>FINDC &lt;hid&gt; &lt;tid&gt; &lt;ncols&gt; &lt;c0&gt; &lt;c1&gt;... &lt;v0&gt;␟&lt;v1&gt;...</code></h3>
+<p>An index over two to eight columns together, number and string columns alike, at most eight a table. <code>FINDC</code> finds the
+rows where every column equals its value. The values run to the end of the line with a byte 0x1F between them (shown as
+<code>␟</code>), so they may hold spaces and commas. Without an index over the same columns in the same order, every row is read.</p>
+<ul>
+<li>Request:  <code>INDEX 0 0 0 1</code> &nbsp;·&nbsp; Response: <code>+OK 4</code> (rows indexed)</li>
+<li>Request:  <code>FINDC 0 0 2 0 1 north␟4</code> &nbsp;·&nbsp; Response: <code>+OK [2]</code></li>
+</ul>
+<h3 id="index-hid-tid-col-hnsw-mn-ef_constructionn"><code>INDEX &lt;hid&gt; &lt;tid&gt; &lt;col&gt; HNSW [M=&lt;n&gt;] [ef_construction=&lt;n&gt;]</code></h3>
+<p>An approximate index for a vector column. From then on <code>KNN</code> and <code>SEARCH</code> use it, and <code>INSERT</code> and <code>DELETE</code> keep it up
+to date. <code>M</code> is 1 to 63 (16 when not given), <code>ef_construction</code> 1 to 2,000 (200). Snapshots carry it.</p>
+<h3 id="index-hid-tid-col-bm25-k1x-bx"><code>INDEX &lt;hid&gt; &lt;tid&gt; &lt;col&gt; BM25 [k1=&lt;x&gt;] [b=&lt;x&gt;]</code></h3>
+<p>An index of the words of a string column, for <code>LSEARCH</code>, <code>SEARCH</code> and <code>BSEARCH</code>. The first search makes one by itself;
+give the command to choose <code>k1</code> (1.5) and <code>b</code> (0.75).</p>
+<h3 id="find-hid-tid-col-value"><code>FIND &lt;hid&gt; &lt;tid&gt; &lt;col&gt; &lt;value&gt;</code></h3>
+<p>Point lookup: return all row IDs where <code>col == value</code>. Uses the
+secondary index if present (O(1) avg), otherwise falls back to a linear
+scan. The value runs to end-of-line and may contain spaces, but <strong>not
+commas</strong> (the wire protocol uses <code>,</code> as the <code>INSERT</code> field delimiter).</p>
+<ul>
+<li>Request:  <code>FIND 0 0 0 alice</code></li>
+<li>Response: <code>+OK [0;2;5]</code></li>
+</ul>
+<p>Empty result: <code>+OK []</code>.</p>
+<h3 id="update-hid-tid-set_col-set_val-pred_col-op-thr"><code>UPDATE &lt;hid&gt; &lt;tid&gt; &lt;set_col&gt; &lt;set_val&gt; &lt;pred_col&gt; &lt;op&gt; &lt;thr&gt;</code></h3>
+<p>Set <code>set_col = set_val</code> for every row where <code>pred_col {op} thr</code>.
+<code>op</code>: <code>0</code>=GT, <code>1</code>=LT, <code>2</code>=EQ. Returns the number of rows updated.</p>
+<p>Each updated row emits a <code>U</code> entry in the change log and a <code>&gt;EVT … UPD</code>
+broadcast to subscribers — same as if every row were updated individually.
+Cached aggregates (<code>SUM</code>) are kept in sync.</p>
+<ul>
+<li>Request:  <code>UPDATE 0 0 1 999 1 0 30</code>  (set col1=999 where col1 &gt; 30)</li>
+<li>Response: <code>+OK 5</code></li>
+</ul>
+<p>Both <code>set_col</code> and <code>pred_col</code> must be numeric. <code>set_val</code> and <code>thr</code> are
+read as <a href="#numbers">Numbers</a> says.</p>
+<h3 id="updates-hid-tid-set_col-pred_col-op-thr-text"><code>UPDATES &lt;hid&gt; &lt;tid&gt; &lt;set_col&gt; &lt;pred_col&gt; &lt;op&gt; &lt;thr&gt; &lt;text&gt;</code></h3>
+<p>The same for a string column. The text runs to the end of the line. Mind the order: the text comes last.</p>
+<ul>
+<li>Request:  <code>UPDATES 0 0 0 1 0 20 far</code>  (set col0='far' where col1 &gt; 20)</li>
+<li>Response: <code>+OK 1</code></li>
+</ul>
+<h3 id="updr-hid-tid-row_id-col-value--updrs-hid-tid-row_id-col-text"><code>UPDR &lt;hid&gt; &lt;tid&gt; &lt;row_id&gt; &lt;col&gt; &lt;value&gt;</code> &nbsp;·&nbsp; <code>UPDRS &lt;hid&gt; &lt;tid&gt; &lt;row_id&gt; &lt;col&gt; &lt;text&gt;</code></h3>
+<p>Set one cell of one row, a number with <code>UPDR</code> and a text with <code>UPDRS</code>. Answers <code>+OK 1</code>.</p>
+<h3 id="delw-hid-tid-pred_col-op-thr"><code>DELW &lt;hid&gt; &lt;tid&gt; &lt;pred_col&gt; &lt;op&gt; &lt;thr&gt;</code></h3>
+<p>Delete every row where <code>pred_col {op} thr</code>. <code>op</code>: <code>0</code>=GT, <code>1</code>=LT, <code>2</code>=EQ.
+Returns the number of rows deleted.</p>
+<p>Each deletion emits a <code>D</code> log entry and <code>&gt;EVT … DEL</code> broadcast. Server
+collects matching row ids first, then deletes in descending order so that
+swap-with-last doesn't skip any matching row.</p>
+<ul>
+<li>Request:  <code>DELW 0 0 1 0 100</code>  (delete where col1 &gt; 100)</li>
+<li>Response: <code>+OK 3</code></li>
+</ul>
+<h3 id="delete-hid-tid-row_id"><code>DELETE &lt;hid&gt; &lt;tid&gt; &lt;row_id&gt;</code></h3>
+<p>Delete a single row by id (swap-with-last semantics; remaining row ids may
+shift). Updates cached aggregates, writes a <code>D</code> entry to the change log,
+and broadcasts a <code>&gt;EVT … DEL</code> to subscribers.</p>
+<ul>
+<li>Request:  <code>DELETE 0 0 5</code></li>
+<li>Response: <code>+OK 1</code> (row removed) or <code>+OK 0</code> (row id out of range / table missing)</li>
+</ul>
+<p><code>DELW</code> deletes by a condition.</p>
+<h3 id="get-hid-tid-row_id"><code>GET &lt;hid&gt; &lt;tid&gt; &lt;row_id&gt;</code></h3>
+<p>Fetch a row by id. Returns <code>&lt;v1&gt;,&lt;v2&gt;,&lt;v3&gt;</code> comma-joined.</p>
+<ul>
+<li>Request:  <code>GET 0 0 0</code></li>
+<li>Response: <code>+OK Alice,Eng,100000</code></li>
+</ul>
+<p>For an out-of-range row id: <code>-ERR not found</code>.</p>
+<h3 id="count-hid-tid"><code>COUNT &lt;hid&gt; &lt;tid&gt;</code></h3>
+<p>Number of live rows in the table.</p>
+<ul>
+<li>Request:  <code>COUNT 0 0</code></li>
+<li>Response: <code>+OK 2</code></li>
+</ul>
+<h3 id="sum-hid-tid-col--min-hid-tid-col--max-hid-tid-col"><code>SUM &lt;hid&gt; &lt;tid&gt; &lt;col&gt;</code> &nbsp;·&nbsp; <code>MIN &lt;hid&gt; &lt;tid&gt; &lt;col&gt;</code> &nbsp;·&nbsp; <code>MAX &lt;hid&gt; &lt;tid&gt; &lt;col&gt;</code></h3>
+<p>Aggregate a numeric column. <code>SUM</code> is O(1) for a column of whole numbers
+(a running sum, kept on insert and update); a column that was ever given a
+fraction, or a number of 2^31 or more, is added up from its cells with the
+rounding errors kept, about 5 ms for a million rows. <code>MIN</code>/<code>MAX</code> are O(N) with AVX2 SIMD reduction.</p>
+<ul>
+<li>Request:  <code>SUM 0 0 2</code></li>
+<li>Response: <code>+OK 175000</code></li>
+</ul>
+<h3 id="fcount-hid-tid-col-threshold"><code>FCOUNT &lt;hid&gt; &lt;tid&gt; &lt;col&gt; &lt;threshold&gt;</code></h3>
+<p>Count rows where the numeric column is <strong>strictly greater than</strong> the
+threshold. AVX2 SIMD predicate scan.</p>
+<ul>
+<li>Request:  <code>FCOUNT 0 0 2 50000</code></li>
+<li>Response: <code>+OK 2</code></li>
+</ul>
+<h3 id="selgt-hid-tid-col-threshold"><code>SELGT &lt;hid&gt; &lt;tid&gt; &lt;col&gt; &lt;threshold&gt;</code></h3>
+<p>Return all rows where the numeric column is strictly greater than the
+threshold, serialized as <code>[row1;row2;...]</code> with each row in the same
+format as <code>GET</code>.</p>
+<ul>
+<li>Request:  <code>SELGT 0 0 2 80000</code></li>
+<li>Response: <code>+OK [Alice,Eng,100000]</code></li>
+</ul>
+<p>An empty result is <code>+OK []</code>.</p>
+<h3 id="sub-hid-tid--unsub-hid-tid"><code>SUB &lt;hid&gt; &lt;tid&gt;</code> &nbsp;·&nbsp; <code>UNSUB &lt;hid&gt; &lt;tid&gt;</code></h3>
+<p>Subscribe to real-time change events on a table. Server sends a
+<code>&gt;EVT</code> line for every INSERT/UPDATE/DELETE on the table.</p>
+<ul>
+<li>Request:  <code>SUB 0 0</code></li>
+<li>Response: <code>+OK subscribed 0 0</code></li>
+<li>Server pushes (async): <code>&gt;EVT 0 0 5 INS</code> &nbsp; (hid, tid, row_id, op)</li>
+</ul>
+<p>The operations are <code>INS</code>, <code>DEL</code> and <code>UPD</code>. An event never waits for its reader: a subscriber that stops reading is
+disconnected, and has to connect and subscribe again. A connection holds up to 16 subscriptions.</p>
+<p>Unsubscribe with <code>UNSUB &lt;hid&gt; &lt;tid&gt;</code> → <code>+OK unsubscribed</code>. Closing the
+TCP connection clears all subscriptions.</p>
+<h3 id="log-hid-tid-since_count"><code>LOG &lt;hid&gt; &lt;tid&gt; [since_count]</code></h3>
+<p>Per-table change feed. Returns events from the ring buffer (last 1024
+events kept). The cursor is the integer at the start of the response —
+pass it as <code>since_count</code> to tail.</p>
+<ul>
+<li>Request:  <code>LOG 0 0</code></li>
+<li>Response: <code>+OK 5 [ts:row_id:op;ts:row_id:op;...]</code></li>
+<li><code>5</code> is <code>count_so_far</code> (total events ever; use as next cursor)</li>
+<li><code>ts</code> is process-monotonic milliseconds</li>
+<li><code>op</code> is <code>I</code> (insert), <code>D</code> (delete), <code>U</code> (update)</li>
+<li>Tail: <code>LOG 0 0 4</code> → only events with id ≥ 4</li>
+</ul>
+<h3 id="knn-hid-tid-col-k-query_vec"><code>KNN &lt;hid&gt; &lt;tid&gt; &lt;col&gt; &lt;k&gt; &lt;query_vec&gt;</code></h3>
+<p>Top-k cosine similarity over a VEC column. The query vector is
+pipe-separated f32 floats matching the column's <code>dim</code>.</p>
+<ul>
+<li>Request:  <code>KNN 0 0 1 5 0.1|0.2|0.3|0.4</code></li>
+<li>Response: <code>+OK [row_id:score;row_id:score;...]</code> (sorted by score desc)</li>
+</ul>
+<p><code>WHERE &lt;col&gt; &lt;op&gt; &lt;value&gt; [AND ...]</code> after the vector keeps the rows that fit, with up to eight conditions. The
+operators are <code>= != &lt; &lt;= &gt; &gt;=</code>; a text stands in double quotes.</p>
+<ul>
+<li>Request:  <code>KNN 0 0 1 5 0.1|0.2|0.3|0.4 WHERE 4="kernel" AND 5&gt;3</code></li>
+</ul>
+<h3 id="lsearch-hid-tid-col-k-words"><code>LSEARCH &lt;hid&gt; &lt;tid&gt; &lt;col&gt; &lt;k&gt; &lt;words&gt;</code></h3>
+<p>The <code>k</code> rows of a string column that fit the words best (BM25), best first. A row needs one of the words, not all.</p>
+<ul>
+<li>Request:  <code>LSEARCH 0 2 0 5 red boat</code></li>
+<li>Response: <code>+OK [0:0.8755;1:0.1823]</code> (row, score)</li>
+</ul>
+<h3 id="search-hid-tid-vec_col-text_col-k-query_vec--words-where-"><code>SEARCH &lt;hid&gt; &lt;tid&gt; &lt;vec_col&gt; &lt;text_col&gt; &lt;k&gt; &lt;query_vec&gt; ||| &lt;words&gt; [WHERE ...]</code></h3>
+<p>Both searches in one: a vector search and a word search, merged by the rows' places in each (reciprocal rank fusion:
+1 / (60 + place), added up). The score orders the rows and says nothing more. <code>WHERE</code> is <code>KNN</code>'s.</p>
+<ul>
+<li>Request:  <code>SEARCH 0 2 1 0 5 1|0|0 ||| boat</code></li>
+<li>Response: <code>+OK [0:0.032787;1:0.016129]</code></li>
+</ul>
+<h3 id="bsearch-hid-tid-k-expression"><code>BSEARCH &lt;hid&gt; &lt;tid&gt; &lt;k&gt; &lt;expression&gt;</code></h3>
+<p>Conditions joined by <code>AND</code>, <code>OR</code> and parentheses, with searches among them: <code>&lt;col&gt;~"words"</code> for words and
+<code>&lt;col&gt;~V[v1|v2|...]</code> for a vector. With a search in it the best come first, else the rows come in their order.</p>
+<ul>
+<li>Request:  <code>BSEARCH 0 2 5 (2&gt;5 OR 0="a red car") AND 1~V[1|0|0]</code></li>
+<li>Response: <code>+OK [1:0.016129]</code></li>
+</ul>
+<h3 id="groupby-hid-tid-col-agg-agg_col-by-col-having-op-n-order-field-dir-limit-n"><code>GROUPBY &lt;hid&gt; &lt;tid&gt; &lt;col&gt; &lt;agg&gt; [&lt;agg_col&gt;] [BY &lt;col&gt;...] [HAVING &lt;op&gt; &lt;n&gt;] [ORDER &lt;field&gt; &lt;dir&gt;] [LIMIT &lt;n&gt;]</code></h3>
+<p>One value for each group of rows with the same <code>col</code>. <code>agg</code> is <code>0</code> count, <code>1</code> sum, <code>2</code> min, <code>3</code> max, <code>4</code> average, over
+the number column <code>agg_col</code> (a count needs none). <code>BY</code> adds columns to the group's key.</p>
+<ul>
+<li><code>HAVING</code> keeps the groups whose value passes (<code>op</code>: <code>0</code> above, <code>1</code> below, <code>2</code> equal).</li>
+<li><code>ORDER</code> sorts by <code>0</code> the key or <code>1</code> the value, <code>0</code> rising or <code>1</code> falling. Without it groups come in the order they
+  first appear.</li>
+</ul>
+<pre><code>GROUPBY 0 0 0 1 1                        → +OK [&quot;north&quot;:7;&quot;south&quot;:5;&quot;east&quot;:1]
+GROUPBY 0 0 0 4 2 ORDER 1 1 LIMIT 2      → +OK [&quot;east&quot;:9;&quot;north&quot;:2.25]
+GROUPBY 0 0 0 1 1 BY 1                   → +OK [&quot;north&quot;|3:3;&quot;south&quot;|5:5;&quot;north&quot;|4:4;&quot;east&quot;|1:1]
+</code></pre>
+<h3 id="join-hid-tid-col-hid2-tid2-col2-type-t-op-op"><code>JOIN &lt;hid&gt; &lt;tid&gt; &lt;col&gt; &lt;hid2&gt; &lt;tid2&gt; &lt;col2&gt; [TYPE &lt;t&gt;] [OP &lt;op&gt;]</code></h3>
+<p>The pairs of rows, one of each table, whose columns match. <code>TYPE</code> is <code>0</code> inner, <code>1</code> left, <code>2</code> right, <code>3</code> full, and <code>-1</code>
+stands for the missing side. <code>OP</code> is <code>2</code> equal (when not given), <code>0</code> above, <code>1</code> below. Two strings match, or two
+numbers. Answers with row ids; read the rows with <code>GET</code>, or ask in <a href="#sql-hid-statement">SQL</a>.</p>
+<ul>
+<li>Request:  <code>JOIN 0 0 0 0 1 0 TYPE 1</code></li>
+<li>Response: <code>+OK [0,0;1,-1;2,0;3,-1]</code></li>
+</ul>
+<h3 id="save-hid-path--load-path"><code>SAVE &lt;hid&gt; &lt;path&gt;</code> &nbsp;·&nbsp; <code>LOAD &lt;path&gt;</code></h3>
+<p><code>SAVE</code> writes the whole database to one file, with its indexes, and answers with the number of tables. The file is
+written beside the old one and takes its place when it is whole. <code>LOAD</code> reads one into a new database and answers with
+its handle. Paths are relative and stay inside the data folder (<code>--data-dir</code>, or where the server was started), unless
+the server runs with <code>--file-paths any</code>.</p>
+<h3 id="sql-hid-statement"><code>SQL &lt;hid&gt; &lt;statement&gt;</code></h3>
+<p>One SQL statement. What it takes is listed in <a href="../../docs/sql/">SQL</a>. Since 1.1.0.</p>
+<ul>
+<li>Request:  <code>SQL 0 SELECT id, name FROM people WHERE age &gt; 30 ORDER BY id</code></li>
+<li>Response: <code>+OK [id:0,name:2;1,Ana;4,Dan]</code></li>
+</ul>
+<p><strong>The statement</strong> is the rest of the line. Four bytes in it travel escaped: <code>\</code> as <code>\\</code>, LF as <code>\n</code>, CR as <code>\r</code> and
+the byte 0x1F as <code>\s</code>.</p>
+<p><strong>Values</strong> stand in the statement as <code>?</code>, <code>?1</code> or <code>$1</code> and follow it, each after a byte 0x1F: <code>n</code> for NULL, <code>i</code> or <code>f</code>
+and a number, <code>s</code> and a text (escaped as the statement is). They are never read as SQL. Shown here with <code>␟</code> for 0x1F:</p>
+<pre><code>SQL 0 INSERT INTO people (name, age) VALUES (?, ?)␟sO'Hara␟i44
+</code></pre>
+<p><strong>Rows</strong> come as <code>+OK [name:type,...;value,value;...]</code>: the columns first, with the type tags above (<code>5</code> for a column
+that is NULL alone), then a row after each <code>;</code>. Names and values carry the five escapes above, and NULL is <code>\N</code>. With no
+row the reply is the columns alone.</p>
+<p><strong>A statement that changes something</strong> answers <code>+OK &lt;rows changed&gt; &lt;last id&gt;</code>: the last number that an
+<code>INTEGER PRIMARY KEY</code> gave, or 0.</p>
+<p><strong>A refusal</strong> is <code>-ERR sql: &lt;reason&gt;</code>, often with the word it stopped at: <code>-ERR sql: no such column, near "nmae"</code>.
+Nothing was changed. When an answer fails after a part of it was sent, it ends with <code>\Esql: &lt;reason&gt;</code> in place of the
+closing <code>]</code>, after the last whole row. A reply that ends with neither was cut on its way.</p>
+<h3 id="errors">Errors</h3>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Response</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-ERR empty</code></td>
+<td>line had no content</td>
+</tr>
+<tr>
+<td><code>-ERR bad</code></td>
+<td>an unknown command, malformed arguments or an id out of range</td>
+</tr>
+<tr>
+<td><code>-ERR bad number: column N</code></td>
+<td>text, or a number the column cannot hold; nothing was changed</td>
+</tr>
+<tr>
+<td><code>-ERR sql: ...</code></td>
+<td>a refused SQL statement, with the reason</td>
+</tr>
+<tr>
+<td><code>-ERR not found</code></td>
+<td>row id out of range</td>
+</tr>
+<tr>
+<td><code>-ERR wal</code></td>
+<td>the write-ahead log could not take the write; nothing was acknowledged, and the server stops (exit status 74). Since 1.0.0</td>
+</tr>
+<tr>
+<td><code>-ERR memory</code></td>
+<td>the system had no memory for this connection's engine; the line did nothing, the connection stays open, and a later line may succeed. Since 1.1.0</td>
+</tr>
+<tr>
+<td><code>-ERR oom</code></td>
+<td>the command needs more than its 32 MiB of working memory</td>
+</tr>
+<tr>
+<td><code>-ERR handle full</code></td>
+<td>the database has reached 2 GiB; nothing was changed</td>
+</tr>
+<tr>
+<td><code>-ERR tx full</code>, <code>-ERR tx cross-handle</code>, <code>-ERR already in tx</code>, <code>-ERR not in tx</code></td>
+<td>see <code>BEGIN</code></td>
+</tr>
+<tr>
+<td><code>-ERR busy: ...</code></td>
+<td>another connection's transaction has held the database for the whole wait; nothing was changed, try again. Since 1.1.0</td>
+</tr>
+<tr>
+<td><code>-ERR auth required</code>, <code>-ERR auth failed</code>, <code>-ERR root_required</code></td>
+<td>see <a href="#authentication">Authentication</a></td>
+</tr>
+<tr>
+<td><code>-ERR rate limit</code>, <code>-ERR max_conn</code></td>
+<td>over <code>--rate-limit</code> or <code>--max-conn</code></td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="pipelining">Pipelining</h2>
+<pre><code>Client sends (single packet):
+  OPEN
+  CREATE 0 t v:0
+  INSERT 0 0 100
+  INSERT 0 0 200
+  SUM 0 0 0
+
+Server responds (single packet):
+  +OK 0
+  +OK 0
+  +OK 0
+  +OK 1
+  +OK 300
+</code></pre>
+<p>The server batches responses internally until its recv buffer drains,
+then flushes in one syscall. With <code>TCP_NODELAY</code> on the accepted client,
+that's one packet of N responses.</p>
+<h2 id="http-on-the-same-port">HTTP on the same port</h2>
+<p><code>GET /health</code> answers <code>200</code> while the server runs, for a load balancer or Kubernetes. <code>GET /metrics</code> gives counters in
+Prometheus' text form. Both answer without a token.</p>
+<h2 id="limits">Limits</h2>
+<p>Sizes and behaviour to plan around: <a href="../../docs/limits/">Limits</a>.</p>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

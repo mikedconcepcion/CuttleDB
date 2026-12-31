@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CSV and JSON files | CuttleDB</title>
+<meta name="description" content="How to load a CSV, JSON or JSONL file into a CuttleDB table and write a table or a SELECT to one, from a terminal, Python or JavaScript.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/files/">
+<link rel="alternate" type="text/markdown" href="../../docs/files.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="CSV and JSON files | CuttleDB">
+<meta property="og:description" content="How to load a CSV, JSON or JSONL file into a CuttleDB table and write a table or a SELECT to one, from a terminal, Python or JavaScript.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/files/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="CSV and JSON files | CuttleDB">
+<meta name="twitter:description" content="How to load a CSV, JSON or JSONL file into a CuttleDB table and write a table or a SELECT to one, from a terminal, Python or JavaScript.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "CSV and JSON files",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/files/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "CSV and JSON files",
+   "description": "How to load a CSV, JSON or JSONL file into a CuttleDB table and write a table or a SELECT to one, from a terminal, Python or JavaScript.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/files/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/files/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+<p class="notice"><strong>Version 1.1.0 is not released yet.</strong> These pages describe it. PyPI, npm and the
+releases page still have 0.9.0, which has no SQL; <a href="https://github.com/mikedconcepcion/CuttleDB/tree/v0.9.0">its
+documents are here</a>. To try 1.1.0 today, <a href="../../#install">build it from source</a>.</p>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/" aria-current="page">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/files.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#the-formats">The formats</a></li><li><a href="#which-type-a-column-gets">Which type a column gets</a></li><li><a href="#into-a-table-that-is-there">Into a table that is there</a></li><li><a href="#all-of-it-or-none">All of it or none</a></li><li><a href="#limits">Limits</a></li></ul></details>
+<h1 id="csv-and-json-files">CSV and JSON files</h1>
+<p>A spreadsheet saved as <code>people.csv</code> is a table two lines later:</p>
+<pre><code class="language-bash">pip install cuttledb
+python -m cuttledb import people.csv
+</code></pre>
+<pre><code>CREATE TABLE &quot;people&quot; (&quot;id&quot; INTEGER, &quot;name&quot; TEXT, &quot;zip&quot; TEXT, &quot;born&quot; DATETIME, &quot;score&quot; REAL);
+people: 3 rows in 0.0 s
+</code></pre>
+<p>The file has a line of names and then the rows, and CuttleDB made the table from it. The statement it used is printed,
+so you see at once whether a column became what you meant. Going the other way takes a table or a whole <code>SELECT</code>:</p>
+<pre><code class="language-bash">python -m cuttledb export people people.json
+python -m cuttledb export &quot;SELECT name, score FROM people WHERE score &gt; 2 ORDER BY score DESC&quot; best.csv
+</code></pre>
+<p>A file of that name that is there already stays as it is, unless you add <code>--replace</code>.</p>
+<p>Your program does the same through the Python and the JavaScript client, with a file or with text it already holds.
+There an export replaces the file, once the new one is whole.</p>
+<pre><code class="language-python">from cuttledb import CuttleDB
+
+with CuttleDB(&quot;127.0.0.1&quot;, 7780) as c:
+    db = c.open()
+    c.import_file(db, &quot;people&quot;, &quot;people.csv&quot;, types={&quot;id&quot;: &quot;INTEGER PRIMARY KEY&quot;})
+    c.import_text(db, &quot;people&quot;, '[{&quot;id&quot;: 4, &quot;name&quot;: &quot;Dan&quot;}]', &quot;json&quot;)
+    c.export_file(db, &quot;people&quot;, &quot;people.jsonl&quot;)
+    text = c.export_text(db, &quot;SELECT name FROM people&quot;, &quot;csv&quot;)
+</code></pre>
+<pre><code class="language-js">await db.importFile(hid, &quot;people&quot;, &quot;people.csv&quot;, { types: { id: &quot;INTEGER PRIMARY KEY&quot; } });
+await db.importText(hid, &quot;people&quot;, '[{&quot;id&quot;: 4, &quot;name&quot;: &quot;Dan&quot;}]', &quot;json&quot;);
+await db.exportFile(hid, &quot;people&quot;, &quot;people.jsonl&quot;);
+const text = await db.exportText(hid, &quot;SELECT name FROM people&quot;, &quot;csv&quot;);
+</code></pre>
+<p>In a browser use the two that take and give text, since a web page cannot open files by name.</p>
+<h2 id="the-formats">The formats</h2>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Ending</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.csv</code>, <code>.txt</code></td>
+<td>a line of names, then a line a row. The comma, semicolon, tab or <code>\|</code> between values is seen from the first line</td>
+</tr>
+<tr>
+<td><code>.tsv</code></td>
+<td>the same with tabs</td>
+</tr>
+<tr>
+<td><code>.json</code></td>
+<td>a list of objects, <code>[{"id": 1, "name": "Ana"}, ...]</code></td>
+</tr>
+<tr>
+<td><code>.jsonl</code>, <code>.ndjson</code></td>
+<td>an object a line</td>
+</tr>
+</tbody>
+</table></div>
+<p>Files are UTF-8. One from an older Excel often is not, and the error says which line gave it away; <code>--encoding cp1252</code>
+reads it (<code>encoding: "windows-1252"</code> in JavaScript). For a CSV that Excel opens with its accents right, export with
+<code>--encoding utf-8-sig</code>.</p>
+<h2 id="which-type-a-column-gets">Which type a column gets</h2>
+<p>CuttleDB looks at every value of the column before it decides, so a surprise in row 90,000 still counts.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>All its values look like</th>
+<th>The column is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>42</code>, <code>-7</code>, and in JSON <code>true</code> and <code>false</code></td>
+<td><code>INTEGER</code></td>
+</tr>
+<tr>
+<td><code>2.5</code>, <code>1e6</code>, with whole numbers among them</td>
+<td><code>REAL</code></td>
+</tr>
+<tr>
+<td><code>2026-12-31</code>, <code>2026-12-31 23:59</code>, <code>2026-12-31T23:59:59+08:00</code></td>
+<td><code>DATETIME</code>, kept in UTC</td>
+</tr>
+<tr>
+<td><code>[0.1, 0.2, 0.3]</code>, each of the same length and none missing</td>
+<td><code>VECTOR(3)</code></td>
+</tr>
+<tr>
+<td>anything else, or a mix</td>
+<td><code>TEXT</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>A zip code like <code>00501</code> stays text, because as a number it would lose its zeros, and so do a phone number written
+<code>+63...</code> and any number with more digits than a double holds. Dates such as <code>31/12/2026</code> stay text as well. Nobody can
+tell from <code>03/04/2026</code> which one is the month.</p>
+<p>When the guess is not what you want, name the type: <code>--type zip=TEXT</code>, or <code>types</code> in a program. Whatever may follow a
+column's name in <code>CREATE TABLE</code> is taken there, as in <code>--type id="INTEGER PRIMARY KEY"</code>.</p>
+<p>An empty cell is no value (<code>NULL</code>), and a quoted empty cell, <code>""</code>, is an empty text. An export writes them that way too,
+so both come back as they were. If a file writes <code>NA</code> or <code>NULL</code> for a missing value, say so with <code>--null NA</code>.</p>
+<p>Inside JSON, a list or an object that is not a vector is kept as its JSON text.</p>
+<h2 id="into-a-table-that-is-there">Into a table that is there</h2>
+<p>The columns go by name, in any order and without regard to case. A column the table does not have is an error;
+<code>--only name,score</code> takes some and leaves the rest. Those the file lacks get their default, or no value. The rows are
+added to what the table holds, and a row that breaks one of its rules, such as <code>UNIQUE</code> or <code>NOT NULL</code>, refuses the whole
+import.</p>
+<h2 id="all-of-it-or-none">All of it or none</h2>
+<pre><code>people.csv: line 2817, score: 'n/a' is no number
+</code></pre>
+<p>After a refusal like this one the table is as it was before, and a table that the import had made is gone again. You fix
+the line and run it once more, without looking for the half that went in.</p>
+<p>One transaction takes about 100 MB of a file, or five million values. A longer file that goes into a table you already
+had takes several, and if a later one is refused the rows of the earlier ones stay, and the error says how many. A table
+the import made is dropped whole at any size.</p>
+<p>An import runs in a transaction of its own, on the connection you give it, so wait for it to end before you send
+anything else there. Other connections can read meanwhile. Their writes to that database wait, and are refused as
+busy when the import takes longer than five seconds.</p>
+<h2 id="limits">Limits</h2>
+<ul>
+<li>The client reads the whole file into memory. A million rows of four columns, 50 MB, took the Python client 22 seconds
+  and 170 MB on our desktop PC, and 700 MB to write them out again.</li>
+<li>A row takes 65,533 bytes at most, everything counted, and a table has 32 columns. The error names the line.</li>
+<li>A cell that starts with <code>=</code>, <code>+</code>, <code>-</code> or <code>@</code> is written as it stands. A spreadsheet may run such a cell as a formula,
+  so think before you open an export of text that strangers typed.</li>
+<li>Neither Parquet nor Excel's own <code>.xlsx</code> is read. Save the sheet as CSV.</li>
+</ul>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>
