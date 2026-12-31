@@ -28,6 +28,7 @@
  * lib/fp_print.tasm, lib/fp_log.tasm, correctly rounded). */
 #include "cdbx.h"
 #include "cdbi.h"
+#include "snap.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -152,6 +153,22 @@ static int path_plain(const char *p, size_t n)
     return 1;
 }
 
+static int64_t f_out(Ctx *c, const char *path)              /* the file SAVE writes, its bytes summed on their way */
+{
+    if (!(c->f = fopen(path, "wb"))) return 0;
+    if ((c->fout = snap_out(c->f))) return 1;
+    cx_f_drop(c);
+    return 0;
+}
+
+void cx_f_drop(Ctx *c)                                      /* a file a trap or a failure left open */
+{
+    free(c->fout); c->fout = NULL;
+    if (!c->f) return;
+    fclose(c->f); c->f = NULL;
+    if (c->fmode == 0 && c->ftmp && !c->internal) remove(c->ftmp);
+}
+
 static int64_t f_open(Ctx *c, int64_t mode, int64_t off, int64_t len)
 {
     if (c->f || off < 0 || len < 0 || off + len > c->nline) return 0;
@@ -176,11 +193,20 @@ static int64_t f_open(Ctx *c, int64_t mode, int64_t off, int64_t len)
     memcpy(c->fpath + dn, c->line + off, n); c->fpath[dn + n] = 0;
     n += dn;
     c->fmode = (int)mode; c->ferr = 0;
-    if (mode == 1 || c->internal) { c->f = fopen(c->fpath, mode == 1 ? "rb" : "wb"); return c->f != NULL; }
+    if (mode == 1) {
+        uint32_t sum;
+        if (!(c->f = fopen(c->fpath, "rb"))) return 0;
+        int r = snap_look(c->f, &c->fleft, &sum);                       /* its checksum, if it has one */
+        if (c->fleft < 0) c->fleft = INT64_MAX;
+        if (r != SNAP_DAMAGED) return 1;
+        fclose(c->f); c->f = NULL; c->busy = 2;                         /* the reply says why (cdb.c) */
+        if (c->internal) fprintf(stderr, "cuttledb: %s is not what was written: its checksum is wrong\n", c->fpath);
+        return 0;
+    }
+    if (c->internal) return f_out(c, c->fpath);
     if (!(c->ftmp = malloc(n + 48))) return 0;
     snprintf(c->ftmp, n + 48, "%s.%u.%u.cuttledb-tmp", c->fpath, (unsigned)((uintptr_t)c >> 4 & 0xFFFFFF), ++c->fseq);
-    c->f = fopen(c->ftmp, "wb");
-    return c->f != NULL;
+    return f_out(c, c->ftmp);
 }
 /* A file larger than a quarter of what a database may have. LOAD then keeps a text that many rows have
  * once; below it a copy a row fits, with room for the log after it, and nothing is looked for. */
@@ -207,7 +233,8 @@ static int64_t f_close(Ctx *c, int keep)
         if (ok && !c->internal && wal_on() && c->lent >= 0) c->ckpt_hid = c->lent;
         return ok;
     }
-    if (ok && wal_fsync(c->f)) ok = 0;
+    if (ok && (!snap_end(c->fout) || wal_fsync_save(c->f))) ok = 0;
+    free(c->fout); c->fout = NULL;
     fclose(c->f); c->f = NULL;
     if (c->internal) return ok;
     if (ok && !wal_replace(c->ftmp, c->fpath)) ok = 0;
@@ -507,8 +534,8 @@ int64_t cx_request(Ctx *c, int64_t k)
         int64_t n = R(c, 4);
         if (k == 4096 + 14) {
             const uint8_t *q = R(c, 1) ? in_slab(c, R(c, 2), R(c, 3), n) : at_ref(c, R(c, 2), R(c, 3), n);
-            if (!c->f || !q) { c->ferr = 1; return 0; }
-            if (n && fwrite(q, 1, (size_t)n, c->f) != (size_t)n) { c->ferr = 1; return 0; }
+            if (!c->fout || !q) { c->ferr = 1; return 0; }
+            if (n && !snap_put(c->fout, q, (size_t)n)) { c->ferr = 1; return 0; }
             return 1;
         }
         uint8_t *p = R(c, 1) ? in_wslab(c, R(c, 2), R(c, 3), n) : at_wref(c, R(c, 2), R(c, 3), n);
@@ -519,7 +546,10 @@ int64_t cx_request(Ctx *c, int64_t k)
         int64_t n = R(c, 4);
         uint8_t *p = n > 0 ? (R(c, 1) ? in_wslab(c, R(c, 2), R(c, 3), n) : at_wref(c, R(c, 2), R(c, 3), n)) : NULL;
         if (!c->f || !p) { c->ferr = 1; return 0; }
-        return (int64_t)fread(p, 1, (size_t)n, c->f);
+        if (n > c->fleft) n = c->fleft;                         /* the 16 bytes after the data are not LOAD's */
+        n = (int64_t)fread(p, 1, (size_t)n, c->f);
+        c->fleft -= n;
+        return n;
     }
     case 16: {                                                  /* FSTRW: 0.9 writes strlen() and the bytes */
         uint64_t cell = (uint64_t)R(c, 1);
@@ -531,7 +561,7 @@ int64_t cx_request(Ctx *c, int64_t k)
             const uint8_t *z = memchr(p, 0, len);
             sl = z ? (uint32_t)(z - p) : len;
         }
-        if (!c->f || fwrite(&sl, 4, 1, c->f) != 1 || (sl && fwrite(p, 1, sl, c->f) != sl)) { c->ferr = 1; return 0; }
+        if (!c->fout || !snap_put(c->fout, &sl, 4) || (sl && !snap_put(c->fout, p, sl))) { c->ferr = 1; return 0; }
         return 1;
     }
     case 17:                                                    /* FCLOSE */

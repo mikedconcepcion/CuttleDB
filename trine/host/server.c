@@ -7,6 +7,7 @@
 #include "srv.h"
 #include "cdb.h"
 #include "cdbi.h"
+#include "snap.h"
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -197,7 +198,8 @@ static void usage(const char *prog)
     fprintf(stderr, "  --tls-client-ca <pem>    require a client certificate signed by this bundle\n");
     fprintf(stderr, "  --tls-ciphers <list>     the TLS cipher suites allowed\n");
     fprintf(stderr, "  --threads N              INDEX ... HNSW's searches on N threads (default: the cores)\n");
-    fprintf(stderr, "\nRun '%s --version' to print version.\n", prog);
+    fprintf(stderr, "\nRun '%s --version' to print version, '%s --check-file FILE' to see whether a file that SAVE\n"
+                    "wrote is whole (exit status 0; 1 damaged; 2 it has no checksum).\n", prog, prog);
 }
 
 /* The options, each with a value (an option the server does not know, and one with no value, are
@@ -240,6 +242,10 @@ int main(int argc, char **argv)
     if (argc >= 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
         printf("%s %s\n", prog, CDB_VERSION);
         return 0;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "--check-file")) {                    /* a snapshot looked at, not loaded */
+        if (argc != 3) { fprintf(stderr, "error: --check-file needs one file\n"); return 1; }
+        return snap_check_file(argv[2]);
     }
     if (argc < 2) { usage(prog); return 1; }
     if (strcmp(argv[1], "--cuttledb") && strcmp(argv[1], "--port")) {

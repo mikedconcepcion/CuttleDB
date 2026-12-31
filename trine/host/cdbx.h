@@ -38,17 +38,20 @@ typedef struct {                            /* 0.9's UndoEntry */
 } Undo;
 typedef struct Ctx {
     TrineImage *img; TrineJit *jit; TrineVM *vm; uint32_t entry; unsigned gen;
-    struct VmSlot *home;                    /* (cdb.c) the VM this context ran on last; vm is set while held */
+    struct VmSlot *home;                    /* (vms.h) the VM this context ran on last; vm is set while held */
+    int late;                               /* Made while the engine was being compiled: it interprets */
     int lent, lent_rw, lock;                /* the handle lent now (-1 none); lock 0 none, 1 shared, 2 alone */
     char line[STREAM_CAP + 1]; int nline;
     char *out; int outn, limit;             /* the reply so far, and where it stops */
     cdb_sink sink; void *sinkctx;           /* or, for the server's call, where each piece goes */
     struct Ctx *spare;
     FILE *f; char *fpath, *ftmp;            /* SAVE and LOAD's file: the path, the temp file SAVE writes */
+    struct SnapOut *fout; long long fleft;  /* The file's bytes on their way out; how many are left to read */
     int fmode, ferr, internal, load_hid;    /* 0 write, 1 read; a write failed; a host run; INTERNAL's handle */
     int ckpt_hid; unsigned fseq;            /* the handle to checkpoint after this line (-1 none); temp names */
     int dfr_hid, dfr_tid, dfr_row;          /* INSERT's HNSW add, held past that checkpoint (-1 none) */
-    int busy, nheld;                        /* This line was refused; handles its transaction holds */
+    int busy, nheld;                        /* 1 this line was refused (2: a damaged file);
+                                               handles its transaction holds */
     int wr_hid, rp_hid;                     /* The handle this line held to write (-1 none); one to repack */
     int rp_word, rp_on, refused;            /* what rp_in is asked; a repack runs; ENSURE said no to this line */
     int in_tx, tx_hid;                      /* the transaction */
@@ -93,6 +96,7 @@ void cx_new_handle(int hid);
 int64_t cx_request(Ctx *c, int64_t k);              /* the engine's host request k (4096 + n): r0's value */
 int  cx_keep(Ctx *c, int n);                        /* the reply's first n bytes kept; 0: no reply objects */
 void cx_tx_clear(Ctx *c);
+void cx_f_drop(Ctx *c);                             /* SAVE's or LOAD's file closed, what it wrote dropped */
 int  cx_tx_holds(int h);
 uint32_t cx_room(const Region *r, uint32_t most, uint32_t spare);
 #endif

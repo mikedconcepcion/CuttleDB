@@ -15,7 +15,7 @@ typedef int sock_t;
 typedef pthread_mutex_t wlock_t;
 #endif
 
-#define CDB_VERSION   "1.1.0"                   /* The Trine line's name */
+#define CDB_VERSION   "1.2.0"                   /* The Trine line's name */
 #define PROTO_VERSION 1
 #define RECV_CAP      65536                     /* 0.9's TCPH_RECV_CAP, TCPH_LINE_CAP, TCPH_OUT_CAP */
 #define OUT_CAP       65536

@@ -51,6 +51,43 @@ static int integer_trine(void)       /* the integer build's loader refuses a flo
     return refused;
 }
 
+/* L6: how often a SAVE waits for the disk. The library's own calls land here: nothing is flushed, only counted. */
+static int waits;
+#ifdef _WIN32
+static int count_commit(int fd) { (void)fd; waits++; return 0; }
+int (*__imp__commit)(int) = count_commit;
+#else
+int fsync(int fd) { (void)fd; waits++; return 0; }
+#endif
+
+static const char *waited(const char *dir, const char *name)
+{
+    char line[1200], rep[256];
+    snprintf(line, sizeof line, "SAVE 0 %s/%s", dir, name);
+    waits = 0;
+    int n = cdb_exec_line(line, rep, (int)sizeof rep - 1);
+    if (n < 3 || memcmp(rep, "+OK", 3)) return "refused";
+    return waits ? "waits" : "goes-on";
+}
+
+static int saves(const char *dir)
+{
+    static const char *const FIRST[] = { "OPEN", "CREATE 0 t a:0", "INSERT 0 0 1" };
+    char rep[256];
+    for (int i = 0; i < 3; i++) cdb_exec_line(FIRST[i], rep, (int)sizeof rep);
+    printf("%s", waited(dir, "a.snap"));
+    cdb_snapshot_sync(0); printf(" %s", waited(dir, "b.snap"));
+    cdb_snapshot_sync(1); printf(" %s", waited(dir, "c.snap"));
+    cdb_free();
+    if (cdb_init_builtin(1)) return 2;
+    cdb_wal_config(dir, 0, 0, 0);
+    if (cdb_wal_recover() < 0) return 2;
+    for (int i = 0; i < 3; i++) cdb_exec_line(FIRST[i], rep, (int)sizeof rep);
+    cdb_snapshot_sync(0); printf(" %s", waited(dir, "d.snap"));
+    cdb_free();
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) { fprintf(stderr, "usage: lib-test <lines-file>\n"); return 2; }
@@ -66,6 +103,7 @@ int main(int argc, char **argv)
         cdb_free();
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "--saves")) return saves(argv[2]);
     FILE *f = fopen(argv[1], "rb");
     if (!f) { fprintf(stderr, "lib-test: cannot open %s\n", argv[1]); return 2; }
 #ifdef _WIN32

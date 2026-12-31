@@ -292,9 +292,14 @@ sqtn_l: ld.32 r16, r47, 4
 sqtn_n: li   r0, 0
         ret
 
-; sqldz: LOAD's jump to its end comes by here.
+; sqldz: LOAD's jump to its end comes by here. The file has to end where its data does: one whose last bytes
+; were overwritten has lost its checksum with them, and looks like an older file.
 sqldz:  call sqldt
+        li   r2, 1
+        call robj
+        jnz  r0, sqdz_b
         tail ld_end
+sqdz_b: tail ld_bad
 
 ; sqldt: version 6's last part read and put on. Its registers as sqsvt's; a file that is not whole or says what cannot
 ; be is refused as LOAD refuses one.

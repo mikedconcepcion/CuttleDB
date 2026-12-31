@@ -149,6 +149,7 @@ These are times inside one process. Over a connection, the trip comes on top.
 | [docs/SQL.md](docs/SQL.md) | the SQL it takes, and where it differs from SQLite |
 | [docs/FILES.md](docs/FILES.md) | CSV and JSON files, in and out |
 | [PROTOCOL.md](PROTOCOL.md) | every command, with its answer |
+| [docs/BACKUP.md](docs/BACKUP.md) | taking a backup, checking it, restoring it |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | running it on a server |
 | [docs/UPGRADING.md](docs/UPGRADING.md) | **coming from 0.9.0: read this first**, numbers behave differently |
 | [trine/README.md](trine/README.md) | building it from source, and the C library |

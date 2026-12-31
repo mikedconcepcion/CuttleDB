@@ -15,6 +15,13 @@ void cdb_free(void);
 int  cdb_init_mem(const unsigned char *image, size_t n, int jit);   /* the engine image from memory (the server's) */
 int  cdb_init_builtin(int jit);   /* The image inside libcuttledb.a; only that library has it */
 
+/* 1, said before cdb_init: the engine is compiled on a thread of its own (about 25 ms), and lines run meanwhile,
+ * interpreted, some ten times slower; each thread goes over to the compiled engine at its next line. For a program that
+ * asks a little and ends. A long line begun meanwhile stays interpreted to its end; a LOAD of more than 16 MB waits for
+ * the engine first. 0, the default: the first line waits for the compiler. */
+void cdb_compile_late(int on);
+int  cdb_compiled(void);          /* 1: this thread's last line ran compiled */
+
 /* The server's call: the line is n bytes as the connection read them (CRs already dropped from a TCP
  * line, none from a WebSocket frame; the engine gets at most its first 65,534 bytes, Trine's largest
  * object), and the reply goes to `sink` in pieces, at each of the
@@ -32,6 +39,10 @@ void cdb_set_conn_counter(int (*fn)(void));
 void cdb_set_threads(int n);
 /* CLOCK 1 (INFO's uptime_ms) counts from here: cdb_init, or the server's first connection (as 0.9.0 counts). */
 void cdb_clock_start(void);
+/* 0: a SAVE does not wait for the disk to confirm (about 100 ms on a hard disk), for a database that can be made
+ * again; its checksum still finds a file that a power cut left short. 1, the default: it waits. With a log
+ * (cdb_wal_config) every save waits, whatever is said here. */
+void cdb_snapshot_sync(int on);
 /* /metrics: the open handles and their tables, read under the store's lock. */
 void cdb_counts(int *handles, int *tables);
 /* A thread that will make no more calls hands its context (its VM) to the next thread that does. */

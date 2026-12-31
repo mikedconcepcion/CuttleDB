@@ -468,7 +468,7 @@ ok_int: save r8, r8
 .data s_pong
 .ascii "+OK PONG\r\n"
 .data s_hello
-.ascii "+OK cuttledb 1.1.0 proto 1\r\n"
+.ascii "+OK cuttledb 1.2.0 proto 1\r\n"
 .data s_ok
 .ascii "+OK\r\n"
 .data s_okspace

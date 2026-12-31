@@ -2,6 +2,28 @@
 
 What changed in CuttleDB, by version. The versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-31
+
+A saved file now shows when it was changed, and a program with CuttleDB inside starts sooner. Commands, clients and
+files of 1.1.0 work as before.
+
+### Added
+
+- **A checksum in every saved file.** `SAVE` ends a file with a checksum of the rest. `LOAD` refuses a file that was
+  changed since with `-ERR damaged`, and a server that finds such a file beside its log names it and stops. In 1.1.0 one
+  changed bit could load as another value. Files without a checksum, from 1.1.0 and older, load as before.
+- **`cuttledb-server --check-file FILE`** says whether a saved file is whole, damaged, or has no checksum. It needs no
+  running server.
+- **[Backing up and restoring](docs/BACKUP.md)**: how to take a copy while the server runs, check it and bring it back.
+- **In the C library**, for a program that opens a small database, asks a little and ends: `cdb_compile_late(1)` lets the
+  first line run while the engine is still being compiled (0.6 ms to the first reply instead of 23), and
+  `cdb_snapshot_sync(0)` saves without waiting for the disk, for data that can be made again. Both are off by default.
+
+### Fixed
+
+- After a crash in the middle of a `LOAD`, a half-written file could stay in the log folder, and next to an empty log it
+  could be taken for the newest state. It is now checked first, and cleared away when a new log starts.
+
 ## [1.1.0] - 2026-12-31
 
 A new engine, and a small SQL on top of it. The engine now runs on
