@@ -32,9 +32,10 @@ What CuttleDB does not do, or stops at. Each is stated so you can plan around it
   a copy a row: the memory is then about the file's size. From a larger one they keep a text longer than 32 bytes once
   again; loading such a file takes about 1.6 times as long.
 - **Files that cannot be read stop the server** at its start, with a message that names the file; nothing is changed. A
-  snapshot has no checksum: a letter changed inside it is not noticed. A log that is damaged in its middle ends there;
-  how much was cut off is said. Copy a database's `.cuttledb-snap` and `.cuttledb-wal` together: a snapshot without its
-  log is not read.
+  snapshot ends with a checksum, so one that was changed is such a file, and `LOAD` refuses it. Snapshots of 1.1.0 and
+  older have none: they are read as before, and a letter changed inside one is not noticed. A log that is damaged in its
+  middle ends there; how much was cut off is said. Copy a database's `.cuttledb-snap` and `.cuttledb-wal` together: a
+  snapshot without its log is not read. How to take a backup: [Back up and restore](https://mikedconcepcion.github.io/CuttleDB/docs/backup.md).
 - **Near 2 GiB a restart can need more room than before.** Texts of tens of thousands of letters in several columns may
   be packed worse. The server then stops with the message above and the files are whole, but it cannot open them. Keep
   a database with such texts under 1 GiB.
@@ -67,8 +68,8 @@ What CuttleDB does not do, or stops at. Each is stated so you can plan around it
 ## Platforms
 
 - **Windows, x86-64:** every test runs here.
-- **Linux, x86-64:** builds from source with clang. The replies to 134 recorded streams (7.35 million) are the same
-  as on Windows, and the server's safety, log and writing checks pass. That was measured under WSL 1, Windows's own
-  implementation of Linux's calls, not yet on a Linux kernel.
+- **Linux, x86-64:** GitHub builds it on Ubuntu 22.04 at every change and runs this repository's checks there. The
+  replies to 134 recorded streams (7.35 million) are the same as on Windows; that longer comparison ran under WSL 1,
+  Windows's own implementation of Linux's calls.
 - **macOS and ARM:** not tested. On ARM the engine would be interpreted, far slower.
 - There is no WebAssembly build of this engine.

@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backing up and restoring | CuttleDB</title>
+<meta name="description" content="How to copy a running CuttleDB database to one file, see whether the copy is whole, and bring it back on another server.">
+<meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
+<meta name="author" content="The CuttleDB Authors">
+<link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/backup/">
+<link rel="alternate" type="text/markdown" href="../../docs/backup.md" title="This page in Markdown">
+<link rel="sitemap" type="application/xml" href="../../sitemap.xml">
+<link rel="icon" type="image/svg+xml" href="../../icon.svg">
+<link rel="stylesheet" href="../../style.css">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="CuttleDB">
+<meta property="og:title" content="Backing up and restoring | CuttleDB">
+<meta property="og:description" content="How to copy a running CuttleDB database to one file, see whether the copy is whole, and bring it back on another server.">
+<meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/backup/">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="Backing up and restoring | CuttleDB">
+<meta name="twitter:description" content="How to copy a running CuttleDB database to one file, see whether the copy is whole, and bring it back on another server.">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "Organization",
+   "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors",
+   "name": "The CuttleDB Authors",
+   "url": "https://github.com/mikedconcepcion"
+  },
+  {
+   "@type": "BreadcrumbList",
+   "itemListElement": [
+    {
+     "@type": "ListItem",
+     "position": 1,
+     "name": "CuttleDB",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/"
+    },
+    {
+     "@type": "ListItem",
+     "position": 2,
+     "name": "Back up and restore",
+     "item": "https://mikedconcepcion.github.io/CuttleDB/docs/backup/"
+    }
+   ]
+  },
+  {
+   "@type": "TechArticle",
+   "headline": "Backing up and restoring",
+   "description": "How to copy a running CuttleDB database to one file, see whether the copy is whole, and bring it back on another server.",
+   "url": "https://mikedconcepcion.github.io/CuttleDB/docs/backup/",
+   "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/backup/",
+   "dateModified": "2026-12-31",
+   "inLanguage": "en",
+   "author": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#authors"
+   },
+   "about": {
+    "@id": "https://mikedconcepcion.github.io/CuttleDB/#cuttledb"
+   },
+   "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+ ]
+}
+</script>
+</head>
+<body class="doc">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="top">
+<a class="brand" href="../.././"><img src="../../icon.svg" alt="" width="26" height="26">CuttleDB</a>
+<nav aria-label="Main">
+<a href="../../docs/sql/">SQL</a>
+<a href="../../guides/agent-memory/">Agent memory</a>
+<a href="../../docs/limits/">Limits</a>
+<a href="https://github.com/mikedconcepcion/CuttleDB">GitHub</a>
+</nav>
+</header>
+
+<div class="frame">
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/backup/" aria-current="page">Back up and restore</a></li><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<main id="main">
+<p class="copy"><a href="../../docs/backup.md">This page in Markdown</a></p>
+<details class="toc"><summary>On this page</summary><ul><li><a href="#take-one">Take one</a></li><li><a href="#check-it">Check it</a></li><li><a href="#restore-it">Restore it</a></li><li><a href="#when-the-server-doesnt-start">When the server doesn&#x27;t start</a></li><li><a href="#what-is-in-the-file">What is in the file</a></li></ul></details>
+<h1 id="backing-up-and-restoring">Backing up and restoring</h1>
+<p><code>SAVE</code> copies a whole CuttleDB database to one file while the server runs, and <code>LOAD</code> reads it back. A third command
+tells you whether the file is still what was saved.</p>
+<p>The log (<code>--wal-dir</code>) is not a backup. It brings your data back after a crash, from the same disk, and it brings back
+the <code>DELETE</code> you didn't mean as well. A backup is a copy from before that, kept somewhere else.</p>
+<h2 id="take-one">Take one</h2>
+<pre><code class="language-python">from datetime import date
+from cuttledb import CuttleDB
+
+with CuttleDB.connect(&quot;127.0.0.1&quot;, 7780) as db:
+    db.save(0, f&quot;backup-{date.today()}.snap&quot;)        # database 0, the first one you opened
+</code></pre>
+<p>From any other language, send the line <code>SAVE 0 backup-2026-12-31.snap</code>.</p>
+<p>You find the file in the data folder, which is where the server was started unless you gave it <code>--data-dir DIR</code>.
+CuttleDB writes it under another name, waits until the disk has all of it, and renames it last, so a crash halfway
+leaves an older file of that name as it was.</p>
+<p>Reads of that database go on until the first write arrives. The write waits until the file is on the disk, and so do the
+reads that come after it. For 400,000 short rows that took 0.4 seconds on our test machine, so save a large database at
+a quiet hour. When another connection has a transaction open there, <code>SAVE</code> waits up to 5 seconds for its end and then
+answers <code>-ERR busy</code>; nothing was written, so try again.</p>
+<p>One <code>SAVE</code> copies one database. If you opened several, give each its own file.</p>
+<p>Then copy the file to another machine, because a backup beside the original is lost with the same disk.</p>
+<h2 id="check-it">Check it</h2>
+<pre><code class="language-bash">cuttledb-server --check-file backup-2026-12-31.snap
+</code></pre>
+<pre><code>backup-2026-12-31.snap: whole (6978 bytes, 1 table, checksum 791f72b3)
+</code></pre>
+<p>Every file <code>SAVE</code> writes ends with a checksum of all the bytes before it, so one changed bit anywhere shows. The command
+needs no running server and changes nothing. Run it on the copy, after copying: that's the file you'll need one day.</p>
+<div class="wide"><table>
+<thead>
+<tr>
+<th>Exit status</th>
+<th>The file</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>is what was saved</td>
+</tr>
+<tr>
+<td>1</td>
+<td>is damaged, or no CuttleDB file, or can't be read</td>
+</tr>
+<tr>
+<td>2</td>
+<td>has no checksum at its end: it comes from CuttleDB 1.1.0 or older, or it was cut short on the way</td>
+</tr>
+</tbody>
+</table></div>
+<h2 id="restore-it">Restore it</h2>
+<p>Start a server with an empty log folder, in the folder that has the backup:</p>
+<pre><code class="language-bash">mkdir restored
+cuttledb-server --port 7781 --wal-dir ./restored
+</code></pre>
+<pre><code class="language-python">from cuttledb import CuttleDB
+
+with CuttleDB.connect(&quot;127.0.0.1&quot;, 7781) as db:
+    hid = db.load(&quot;backup-2026-12-31.snap&quot;)          # 0 on an empty server
+    print(db.sql(hid, &quot;SHOW TABLES&quot;).rows)
+</code></pre>
+<p><code>LOAD</code> always makes a new database and never writes over one you have. It gets the lowest number that is free, so with
+several files, load them in the order of their old numbers and your programs find each where it was. With <code>--wal-dir</code>
+the data is in the new log folder before <code>LOAD</code> answers, and a restart brings it back like any other.</p>
+<p>A damaged file is refused with <code>-ERR damaged</code>, and no database is made from it.</p>
+<p>Do this once on a day when nothing is wrong. You'll know how long it takes, and that the file you've been copying every
+night is the right one.</p>
+<h2 id="when-the-server-doesnt-start">When the server doesn't start</h2>
+<p>A server that finds a damaged file in its log folder stops, names the file and changes nothing. Move that database's
+files, <code>0.cuttledb-snap</code> and <code>0.cuttledb-wal</code> for database 0, to another folder and keep them. Then start the server and
+<code>LOAD</code> the last good backup.</p>
+<p>What was written after that backup is in the log you moved away. CuttleDB has no tool to put it on top of an older file,
+so how often you save decides how much you can lose this way.</p>
+<h2 id="what-is-in-the-file">What is in the file</h2>
+<p>It holds the tables with their rows, rules and defaults, the indexes made with <code>CREATE INDEX</code>, and the vector indexes.
+The first word search after a <code>LOAD</code> makes its own index again. What you made with the older command <code>INDEX</code> on one text
+column isn't saved, a <code>k1</code> and <code>b</code> of your own for word search included, so give that command again.</p>
+<p>Files from 0.9.0 and 1.1.0 load as before, without the check. Both can read today's files too, 0.9.0 only when nothing
+in them was made with SQL.</p>
+
+</main>
+</div>
+<footer>
+<p>CuttleDB 1.2.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
+<a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
+<a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
+</footer>
+</body>
+</html>

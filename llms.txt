@@ -2,7 +2,7 @@
 
 > CuttleDB is an open-source database server that finds each row by value, by word and by meaning in a small SQL, and tells programs when a row changes.
 
-The current version is 1.1.0. It runs on Windows and Linux (x86-64), is made by The CuttleDB Authors under Apache-2.0, and has clients for Python and JavaScript.
+The current version is 1.2.0. It runs on Windows and Linux (x86-64), is made by The CuttleDB Authors under Apache-2.0, and has clients for Python and JavaScript.
 
 Before you write code against it: its SQL is small and refuses what is not on the SQL page; values go where a `?` stands; a database holds up to 2 GiB, in memory; without `--wal-dir` nothing is kept on disk.
 
@@ -25,9 +25,10 @@ Before you write code against it: its SQL is small and refuses what is not on th
 
 ## Run it
 
+- [Back up and restore](https://mikedconcepcion.github.io/CuttleDB/docs/backup.md): How to copy a running CuttleDB database to one file, see whether the copy is whole, and bring it back on another server.
 - [More than one machine](https://mikedconcepcion.github.io/CuttleDB/docs/deployment.md): Two ways to run several CuttleDB servers side by side, what each costs, and when to choose a distributed database.
 - [Security](https://mikedconcepcion.github.io/CuttleDB/docs/security.md): CuttleDB's safe defaults, the options that harden a server, how to check a download's signature and how to report a fault.
-- [Upgrading from 0.9.0](https://mikedconcepcion.github.io/CuttleDB/docs/upgrading.md): What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.
+- [Upgrading from 0.9.0](https://mikedconcepcion.github.io/CuttleDB/docs/upgrading.md): What changes for a CuttleDB 0.9.0 user since 1.1.0: numbers are kept as written, and the server is closed until you open it.
 - [Build from source](https://mikedconcepcion.github.io/CuttleDB/docs/build.md): How to build CuttleDB's server and C library from source on Windows and Linux, and how to run its checks.
 - [Changelog](https://mikedconcepcion.github.io/CuttleDB/docs/changelog.md): What changed in each version of CuttleDB, with the faults that were fixed.
 

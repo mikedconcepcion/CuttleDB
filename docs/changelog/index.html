@@ -80,12 +80,32 @@
 </header>
 
 <div class="frame">
-<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/" aria-current="page">Changelog</a></li></ul></nav>
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/backup/">Back up and restore</a></li><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/" aria-current="page">Changelog</a></li></ul></nav>
 <main id="main">
 <p class="copy"><a href="../../docs/changelog.md">This page in Markdown</a></p>
 
 <h1 id="changelog">Changelog</h1>
 <p>What changed in CuttleDB, by version. The versions follow <a href="https://semver.org/">Semantic Versioning</a>.</p>
+<h2 id="120---2026-12-31">[1.2.0] - 2026-12-31</h2>
+<p>A saved file now shows when it was changed, and a program with CuttleDB inside starts sooner. Commands, clients and
+files of 1.1.0 work as before.</p>
+<h3 id="added">Added</h3>
+<ul>
+<li><strong>A checksum in every saved file.</strong> <code>SAVE</code> ends a file with a checksum of the rest. <code>LOAD</code> refuses a file that was
+  changed since with <code>-ERR damaged</code>, and a server that finds such a file beside its log names it and stops. In 1.1.0 one
+  changed bit could load as another value. Files without a checksum, from 1.1.0 and older, load as before.</li>
+<li><strong><code>cuttledb-server --check-file FILE</code></strong> says whether a saved file is whole, damaged, or has no checksum. It needs no
+  running server.</li>
+<li><strong><a href="../../docs/backup/">Backing up and restoring</a></strong>: how to take a copy while the server runs, check it and bring it back.</li>
+<li><strong>In the C library</strong>, for a program that opens a small database, asks a little and ends: <code>cdb_compile_late(1)</code> lets the
+  first line run while the engine is still being compiled (0.6 ms to the first reply instead of 23), and
+  <code>cdb_snapshot_sync(0)</code> saves without waiting for the disk, for data that can be made again. Both are off by default.</li>
+</ul>
+<h3 id="fixed">Fixed</h3>
+<ul>
+<li>After a crash in the middle of a <code>LOAD</code>, a half-written file could stay in the log folder, and next to an empty log it
+  could be taken for the newest state. It is now checked first, and cleared away when a new log starts.</li>
+</ul>
 <h2 id="110---2026-12-31">[1.1.0] - 2026-12-31</h2>
 <p>A new engine, and a small SQL on top of it. The engine now runs on
 <a href="https://github.com/mikedconcepcion/Trine">Trine</a> 1.1.2, a sandboxed virtual machine with a compiler inside. The
@@ -108,7 +128,7 @@ version was 0.9.0; 1.0.0 stayed on our machines. If you run 0.9.0, read <a href=
 <li><strong>The experimental machine-learning commands are gone</strong> (<code>EXEC</code>, <code>MATMUL</code>, <code>MATMUL_B</code>, <code>FLASH_ATTN_B</code>), and so is
   <code>cuttledb.replicate</code>, which could miss changes without saying so.</li>
 </ul>
-<h3 id="added">Added</h3>
+<h3 id="added-1">Added</h3>
 <ul>
 <li><strong>A small SQL.</strong> Tables with <code>PRIMARY KEY</code>, <code>UNIQUE</code>, <code>NOT NULL</code> and <code>DEFAULT</code>, <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code>,
   transactions, and <code>SELECT</code> with joins, grouping, sorting and limits. Search by word and by meaning works inside the
@@ -125,7 +145,7 @@ version was 0.9.0; 1.0.0 stayed on our machines. If you run 0.9.0, read <a href=
 <p>Large scans, group-bys and full vector searches spread over the machine's cores by themselves. Text search, joins and
 transactions on disk are faster too. <a href="../../docs/benchmarks/">Benchmarks</a> has the figures, with the cases where
 other tools win.</p>
-<h3 id="fixed">Fixed</h3>
+<h3 id="fixed-1">Fixed</h3>
 <p>Writes that could be lost:</p>
 <ul>
 <li>An acknowledged write could be missing or changed after a restart, when it held a NUL or a carriage return, ended in
@@ -167,7 +187,7 @@ other tools win.</p>
 </main>
 </div>
 <footer>
-<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p>CuttleDB 1.2.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
 <p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
 <a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
 <a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>

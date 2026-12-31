@@ -80,7 +80,7 @@
 </header>
 
 <div class="frame">
-<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/" aria-current="page">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/" aria-current="page">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/backup/">Back up and restore</a></li><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
 <main id="main">
 <p class="copy"><a href="../../docs/protocol.md">This page in Markdown</a></p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#transports">Transports</a></li><li><a href="#durability-wal">Durability (WAL)</a></li><li><a href="#authentication">Authentication</a></li><li><a href="#string-escape-contract">STRING escape contract</a></li><li><a href="#type-tags-for-create">Type tags (for CREATE)</a></li><li><a href="#numbers">Numbers</a></li><li><a href="#verbs">Verbs</a></li><li><a href="#pipelining">Pipelining</a></li><li><a href="#http-on-the-same-port">HTTP on the same port</a></li><li><a href="#limits">Limits</a></li></ul></details>
@@ -112,7 +112,7 @@ whichever fits your client.</p>
 <tr>
 <td><strong>In-process</strong></td>
 <td>A C program that links the library</td>
-<td><code>cdb_exec_line(line, out, cap)</code> of <a href="https://github.com/mikedconcepcion/CuttleDB/blob/v1.1.0/trine/host/cdb.h"><code>cdb.h</code></a>. No socket.</td>
+<td><code>cdb_exec_line(line, out, cap)</code> of <a href="https://github.com/mikedconcepcion/CuttleDB/blob/v1.2.0/trine/host/cdb.h"><code>cdb.h</code></a>. No socket.</td>
 </tr>
 </tbody>
 </table></div>
@@ -158,7 +158,9 @@ more than N + 1,000 ms syncs the log itself, so the loss stays bounded.</p>
   partial writes from a crash; replay stops at the first bad frame.</li>
 <li><code>&lt;hid&gt;.cuttledb-snap</code> — a snapshot, written when the log crosses the
   checkpoint size. At the start the snapshot is loaded first and the log is
-  replayed on top.</li>
+  replayed on top. It is a <code>SAVE</code> file, its checksum included: the data, then
+  the 8 bytes <code>CDBSUM01</code>, the CRC-32C of the data and that number's
+  complement, both u32.</li>
 </ul>
 <p>Every command that changes tables, rows or indexes is logged; reading
 commands are not. A database made by <code>LOAD</code> is written to the folder at once,
@@ -178,8 +180,8 @@ starts <strong>unauthenticated</strong>. The only verbs accepted before AUTH are
 the server is auth-gated, so clients can prompt for credentials before
 issuing any commands:</p>
 <pre><code>HELLO
-  → +OK cuttledb 1.1.0 proto 1                  (open server)
-  → +OK cuttledb 1.1.0 proto 1 auth_required    (server with --auth)
+  → +OK cuttledb 1.2.0 proto 1                  (open server)
+  → +OK cuttledb 1.2.0 proto 1 auth_required    (server with --auth)
 </code></pre>
 <p>A wrong token costs half a second, and the fifth on one connection closes it
 (<code>--auth-tries N</code>). Without <code>--auth</code>, every connection may use every command.</p>
@@ -297,7 +299,7 @@ limits of <code>UPDATE</code>, <code>UPDATES</code>, <code>DELW</code>, <code>FC
 <p>Protocol version negotiation. Issue on connect to verify compatibility.</p>
 <ul>
 <li>Request:  <code>HELLO</code></li>
-<li>Response: <code>+OK cuttledb &lt;version&gt; proto &lt;proto_version&gt;</code> &nbsp;·&nbsp; e.g. <code>+OK cuttledb 1.1.0 proto 1</code></li>
+<li>Response: <code>+OK cuttledb &lt;version&gt; proto &lt;proto_version&gt;</code> &nbsp;·&nbsp; e.g. <code>+OK cuttledb 1.2.0 proto 1</code></li>
 </ul>
 <p>If your client requires a minimum protocol version, parse the <code>proto</code> field
 and refuse to operate on older servers. Backward-incompatible protocol
@@ -583,10 +585,12 @@ numbers. Answers with row ids; read the rows with <code>GET</code>, or ask in <a
 <li>Response: <code>+OK [0,0;1,-1;2,0;3,-1]</code></li>
 </ul>
 <h3 id="save-hid-path--load-path"><code>SAVE &lt;hid&gt; &lt;path&gt;</code> &nbsp;·&nbsp; <code>LOAD &lt;path&gt;</code></h3>
-<p><code>SAVE</code> writes the whole database to one file, with its indexes, and answers with the number of tables. The file is
-written beside the old one and takes its place when it is whole. <code>LOAD</code> reads one into a new database and answers with
-its handle. Paths are relative and stay inside the data folder (<code>--data-dir</code>, or where the server was started), unless
-the server runs with <code>--file-paths any</code>.</p>
+<p><code>SAVE</code> writes the whole database to one file, with its indexes (what <code>INDEX</code> made on one string column excepted), and
+answers with the number of tables. The file is written beside the old one and takes its place when it is whole. <code>LOAD</code>
+reads one into a new database and answers with its handle. The file ends with a checksum of the rest, and <code>LOAD</code>
+refuses a changed one with <code>-ERR damaged</code>; files of 1.1.0 and older have none and load as before.
+<a href="../../docs/backup/">Back up and restore</a> shows both in use. Paths are relative and stay inside the data folder (<code>--data-dir</code>, or
+where the server was started), unless the server runs with <code>--file-paths any</code>.</p>
 <h3 id="sql-hid-statement"><code>SQL &lt;hid&gt; &lt;statement&gt;</code></h3>
 <p>One SQL statement. What it takes is listed in <a href="../../docs/sql/">SQL</a>. Since 1.1.0.</p>
 <ul>
@@ -639,6 +643,10 @@ closing <code>]</code>, after the last whole row. A reply that ends with neither
 <tr>
 <td><code>-ERR wal</code></td>
 <td>the write-ahead log could not take the write; nothing was acknowledged, and the server stops (exit status 74). Since 1.0.0</td>
+</tr>
+<tr>
+<td><code>-ERR damaged: ...</code></td>
+<td><code>LOAD</code> of a file whose checksum is wrong; no database was made from it</td>
 </tr>
 <tr>
 <td><code>-ERR memory</code></td>
@@ -697,7 +705,7 @@ Prometheus' text form. Both answer without a token.</p>
 </main>
 </div>
 <footer>
-<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p>CuttleDB 1.2.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
 <p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
 <a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
 <a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>

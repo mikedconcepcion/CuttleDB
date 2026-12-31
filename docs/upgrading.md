@@ -24,7 +24,7 @@ a `FLOAT` column, and said `+OK`: 2.75 was stored as 2, 3000000000 as -129496729
 - **An old log is replayed as 0.9.0 meant it**, so its rows and row numbers come back as they were.
 - **A program that sent text or fractions where they do not belong now gets an error** instead of a wrong number. In
   Python, `True` and `None` in a number column are such text: send 1 or 0, or an empty field.
-- **Take the 1.1.0 client packages with the server.** The older Python client cuts the fraction off in `update_row`,
+- **Take the newest client packages with the server.** The older Python client cuts the fraction off in `update_row`,
   `update_where`, `update_where_str`, `delete_where` and `having`; the older JavaScript client in `having`.
 
 ## Before you start

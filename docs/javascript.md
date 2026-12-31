@@ -133,4 +133,4 @@ Errors surface as `CuttleSearchError` with `.status` and `.code` (e.g. `400`
 
 ## License
 
-Apache-2.0 — see [`LICENSE`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.1.0/LICENSE).
+Apache-2.0 — see [`LICENSE`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.2.0/LICENSE).

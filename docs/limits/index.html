@@ -80,7 +80,7 @@
 </header>
 
 <div class="frame">
-<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/" aria-current="page">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/" aria-current="page">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/backup/">Back up and restore</a></li><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
 <main id="main">
 <p class="copy"><a href="../../docs/limits.md">This page in Markdown</a></p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#sizes">Sizes</a></li><li><a href="#behaviour-to-know">Behaviour to know</a></li><li><a href="#where-it-is-slower-than-others-measured-on-one-machine-benchmarks">Where it is slower than others (measured on one machine; Benchmarks)</a></li><li><a href="#platforms">Platforms</a></li></ul></details>
@@ -152,9 +152,10 @@
   a copy a row: the memory is then about the file's size. From a larger one they keep a text longer than 32 bytes once
   again; loading such a file takes about 1.6 times as long.</li>
 <li><strong>Files that cannot be read stop the server</strong> at its start, with a message that names the file; nothing is changed. A
-  snapshot has no checksum: a letter changed inside it is not noticed. A log that is damaged in its middle ends there;
-  how much was cut off is said. Copy a database's <code>.cuttledb-snap</code> and <code>.cuttledb-wal</code> together: a snapshot without its
-  log is not read.</li>
+  snapshot ends with a checksum, so one that was changed is such a file, and <code>LOAD</code> refuses it. Snapshots of 1.1.0 and
+  older have none: they are read as before, and a letter changed inside one is not noticed. A log that is damaged in its
+  middle ends there; how much was cut off is said. Copy a database's <code>.cuttledb-snap</code> and <code>.cuttledb-wal</code> together: a
+  snapshot without its log is not read. How to take a backup: <a href="../../docs/backup/">Back up and restore</a>.</li>
 <li><strong>Near 2 GiB a restart can need more room than before.</strong> Texts of tens of thousands of letters in several columns may
   be packed worse. The server then stops with the message above and the files are whole, but it cannot open them. Keep
   a database with such texts under 1 GiB.</li>
@@ -187,9 +188,9 @@
 <h2 id="platforms">Platforms</h2>
 <ul>
 <li><strong>Windows, x86-64:</strong> every test runs here.</li>
-<li><strong>Linux, x86-64:</strong> builds from source with clang. The replies to 134 recorded streams (7.35 million) are the same
-  as on Windows, and the server's safety, log and writing checks pass. That was measured under WSL 1, Windows's own
-  implementation of Linux's calls, not yet on a Linux kernel.</li>
+<li><strong>Linux, x86-64:</strong> GitHub builds it on Ubuntu 22.04 at every change and runs this repository's checks there. The
+  replies to 134 recorded streams (7.35 million) are the same as on Windows; that longer comparison ran under WSL 1,
+  Windows's own implementation of Linux's calls.</li>
 <li><strong>macOS and ARM:</strong> not tested. On ARM the engine would be interpreted, far slower.</li>
 <li>There is no WebAssembly build of this engine.</li>
 </ul>
@@ -197,7 +198,7 @@
 </main>
 </div>
 <footer>
-<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p>CuttleDB 1.2.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
 <p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
 <a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
 <a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>

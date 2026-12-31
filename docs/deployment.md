@@ -47,7 +47,7 @@ Use this when most questions are about the last days and the rest is asked for n
                           a file                started when needed, LOADs the file
 ```
 
-A nightly job saves the day (`SAVE`), moves the file, and deletes the old rows from the hot server. The cold server is
+A nightly job saves the day (`SAVE`), checks and moves the file ([Back up and restore](https://mikedconcepcion.github.io/CuttleDB/docs/backup.md)), and deletes the old rows from the hot server. The cold server is
 started on demand and `LOAD`s the file it is asked about.
 
 ## Copies for reading

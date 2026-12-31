@@ -703,7 +703,7 @@ Errors surface as `CuttleSearchError` with `.status` and `.code` (e.g. `400`
 
 ## License
 
-Apache-2.0 — see [`LICENSE`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.1.0/LICENSE).
+Apache-2.0 — see [`LICENSE`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.2.0/LICENSE).
 
 <!-- https://mikedconcepcion.github.io/CuttleDB/guides/agent-memory/ -->
 
@@ -787,7 +787,7 @@ whichever fits your client.
 |---|---|---|
 | **TCP** | Servers, daemons, Python, Node CLI | Default. `cuttledb-server --port 7780`, connect with raw TCP. |
 | **WebSocket** | Browsers, mobile apps, anywhere TCP is unavailable | Same port — server auto-detects HTTP upgrade. One WS text message per command; a message from the server holds one or more whole responses. |
-| **In-process** | A C program that links the library | `cdb_exec_line(line, out, cap)` of [`cdb.h`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.1.0/trine/host/cdb.h). No socket. |
+| **In-process** | A C program that links the library | `cdb_exec_line(line, out, cap)` of [`cdb.h`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.2.0/trine/host/cdb.h). No socket. |
 
 For raw TCP and WS, framing is identical at the message level:
 
@@ -840,7 +840,9 @@ Files in the WAL dir (per handle):
   partial writes from a crash; replay stops at the first bad frame.
 - `<hid>.cuttledb-snap` — a snapshot, written when the log crosses the
   checkpoint size. At the start the snapshot is loaded first and the log is
-  replayed on top.
+  replayed on top. It is a `SAVE` file, its checksum included: the data, then
+  the 8 bytes `CDBSUM01`, the CRC-32C of the data and that number's
+  complement, both u32.
 
 Every command that changes tables, rows or indexes is logged; reading
 commands are not. A database made by `LOAD` is written to the folder at once,
@@ -868,8 +870,8 @@ issuing any commands:
 
 ```
 HELLO
-  → +OK cuttledb 1.1.0 proto 1                  (open server)
-  → +OK cuttledb 1.1.0 proto 1 auth_required    (server with --auth)
+  → +OK cuttledb 1.2.0 proto 1                  (open server)
+  → +OK cuttledb 1.2.0 proto 1 auth_required    (server with --auth)
 ```
 
 A wrong token costs half a second, and the fifth on one connection closes it
@@ -955,7 +957,7 @@ Connection health check. Always responds `+OK PONG`.
 Protocol version negotiation. Issue on connect to verify compatibility.
 
 - Request:  `HELLO`
-- Response: `+OK cuttledb <version> proto <proto_version>` &nbsp;·&nbsp; e.g. `+OK cuttledb 1.1.0 proto 1`
+- Response: `+OK cuttledb <version> proto <proto_version>` &nbsp;·&nbsp; e.g. `+OK cuttledb 1.2.0 proto 1`
 
 If your client requires a minimum protocol version, parse the `proto` field
 and refuse to operate on older servers. Backward-incompatible protocol
@@ -1300,10 +1302,12 @@ numbers. Answers with row ids; read the rows with `GET`, or ask in [SQL](#sql-hi
 
 ### `SAVE <hid> <path>` &nbsp;·&nbsp; `LOAD <path>`
 
-`SAVE` writes the whole database to one file, with its indexes, and answers with the number of tables. The file is
-written beside the old one and takes its place when it is whole. `LOAD` reads one into a new database and answers with
-its handle. Paths are relative and stay inside the data folder (`--data-dir`, or where the server was started), unless
-the server runs with `--file-paths any`.
+`SAVE` writes the whole database to one file, with its indexes (what `INDEX` made on one string column excepted), and
+answers with the number of tables. The file is written beside the old one and takes its place when it is whole. `LOAD`
+reads one into a new database and answers with its handle. The file ends with a checksum of the rest, and `LOAD`
+refuses a changed one with `-ERR damaged`; files of 1.1.0 and older have none and load as before.
+[Back up and restore](https://mikedconcepcion.github.io/CuttleDB/docs/backup.md) shows both in use. Paths are relative and stay inside the data folder (`--data-dir`, or
+where the server was started), unless the server runs with `--file-paths any`.
 
 ### `SQL <hid> <statement>`
 
@@ -1343,6 +1347,7 @@ closing `]`, after the last whole row. A reply that ends with neither was cut on
 | `-ERR sql: ...` | a refused SQL statement, with the reason |
 | `-ERR not found` | row id out of range |
 | `-ERR wal` | the write-ahead log could not take the write; nothing was acknowledged, and the server stops (exit status 74). Since 1.0.0 |
+| `-ERR damaged: ...` | `LOAD` of a file whose checksum is wrong; no database was made from it |
 | `-ERR memory` | the system had no memory for this connection's engine; the line did nothing, the connection stays open, and a later line may succeed. Since 1.1.0 |
 | `-ERR oom` | the command needs more than its 32 MiB of working memory |
 | `-ERR handle full` | the database has reached 2 GiB; nothing was changed |
@@ -1418,9 +1423,10 @@ What CuttleDB does not do, or stops at. Each is stated so you can plan around it
   a copy a row: the memory is then about the file's size. From a larger one they keep a text longer than 32 bytes once
   again; loading such a file takes about 1.6 times as long.
 - **Files that cannot be read stop the server** at its start, with a message that names the file; nothing is changed. A
-  snapshot has no checksum: a letter changed inside it is not noticed. A log that is damaged in its middle ends there;
-  how much was cut off is said. Copy a database's `.cuttledb-snap` and `.cuttledb-wal` together: a snapshot without its
-  log is not read.
+  snapshot ends with a checksum, so one that was changed is such a file, and `LOAD` refuses it. Snapshots of 1.1.0 and
+  older have none: they are read as before, and a letter changed inside one is not noticed. A log that is damaged in its
+  middle ends there; how much was cut off is said. Copy a database's `.cuttledb-snap` and `.cuttledb-wal` together: a
+  snapshot without its log is not read. How to take a backup: [Back up and restore](https://mikedconcepcion.github.io/CuttleDB/docs/backup.md).
 - **Near 2 GiB a restart can need more room than before.** Texts of tens of thousands of letters in several columns may
   be packed worse. The server then stops with the message above and the files are whole, but it cannot open them. Keep
   a database with such texts under 1 GiB.
@@ -1453,9 +1459,9 @@ What CuttleDB does not do, or stops at. Each is stated so you can plan around it
 ## Platforms
 
 - **Windows, x86-64:** every test runs here.
-- **Linux, x86-64:** builds from source with clang. The replies to 134 recorded streams (7.35 million) are the same
-  as on Windows, and the server's safety, log and writing checks pass. That was measured under WSL 1, Windows's own
-  implementation of Linux's calls, not yet on a Linux kernel.
+- **Linux, x86-64:** GitHub builds it on Ubuntu 22.04 at every change and runs this repository's checks there. The
+  replies to 134 recorded streams (7.35 million) are the same as on Windows; that longer comparison ran under WSL 1,
+  Windows's own implementation of Linux's calls.
 - **macOS and ARM:** not tested. On ARM the engine would be interpreted, far slower.
 - There is no WebAssembly build of this engine.
 
@@ -1681,6 +1687,104 @@ A list of numbers of a fixed length, kept in a `VECTOR(n)` column.
 A file on disk that gets every change before the change is acknowledged. After a crash the server reads it back, and
 a transaction cut off in its middle leaves nothing behind.
 
+<!-- https://mikedconcepcion.github.io/CuttleDB/docs/backup/ -->
+
+# Backing up and restoring
+
+`SAVE` copies a whole CuttleDB database to one file while the server runs, and `LOAD` reads it back. A third command
+tells you whether the file is still what was saved.
+
+The log (`--wal-dir`) is not a backup. It brings your data back after a crash, from the same disk, and it brings back
+the `DELETE` you didn't mean as well. A backup is a copy from before that, kept somewhere else.
+
+## Take one
+
+```python
+from datetime import date
+from cuttledb import CuttleDB
+
+with CuttleDB.connect("127.0.0.1", 7780) as db:
+    db.save(0, f"backup-{date.today()}.snap")        # database 0, the first one you opened
+```
+
+From any other language, send the line `SAVE 0 backup-2026-12-31.snap`.
+
+You find the file in the data folder, which is where the server was started unless you gave it `--data-dir DIR`.
+CuttleDB writes it under another name, waits until the disk has all of it, and renames it last, so a crash halfway
+leaves an older file of that name as it was.
+
+Reads of that database go on until the first write arrives. The write waits until the file is on the disk, and so do the
+reads that come after it. For 400,000 short rows that took 0.4 seconds on our test machine, so save a large database at
+a quiet hour. When another connection has a transaction open there, `SAVE` waits up to 5 seconds for its end and then
+answers `-ERR busy`; nothing was written, so try again.
+
+One `SAVE` copies one database. If you opened several, give each its own file.
+
+Then copy the file to another machine, because a backup beside the original is lost with the same disk.
+
+## Check it
+
+```bash
+cuttledb-server --check-file backup-2026-12-31.snap
+```
+
+```
+backup-2026-12-31.snap: whole (6978 bytes, 1 table, checksum 791f72b3)
+```
+
+Every file `SAVE` writes ends with a checksum of all the bytes before it, so one changed bit anywhere shows. The command
+needs no running server and changes nothing. Run it on the copy, after copying: that's the file you'll need one day.
+
+| Exit status | The file |
+|---|---|
+| 0 | is what was saved |
+| 1 | is damaged, or no CuttleDB file, or can't be read |
+| 2 | has no checksum at its end: it comes from CuttleDB 1.1.0 or older, or it was cut short on the way |
+
+## Restore it
+
+Start a server with an empty log folder, in the folder that has the backup:
+
+```bash
+mkdir restored
+cuttledb-server --port 7781 --wal-dir ./restored
+```
+
+```python
+from cuttledb import CuttleDB
+
+with CuttleDB.connect("127.0.0.1", 7781) as db:
+    hid = db.load("backup-2026-12-31.snap")          # 0 on an empty server
+    print(db.sql(hid, "SHOW TABLES").rows)
+```
+
+`LOAD` always makes a new database and never writes over one you have. It gets the lowest number that is free, so with
+several files, load them in the order of their old numbers and your programs find each where it was. With `--wal-dir`
+the data is in the new log folder before `LOAD` answers, and a restart brings it back like any other.
+
+A damaged file is refused with `-ERR damaged`, and no database is made from it.
+
+Do this once on a day when nothing is wrong. You'll know how long it takes, and that the file you've been copying every
+night is the right one.
+
+## When the server doesn't start
+
+A server that finds a damaged file in its log folder stops, names the file and changes nothing. Move that database's
+files, `0.cuttledb-snap` and `0.cuttledb-wal` for database 0, to another folder and keep them. Then start the server and
+`LOAD` the last good backup.
+
+What was written after that backup is in the log you moved away. CuttleDB has no tool to put it on top of an older file,
+so how often you save decides how much you can lose this way.
+
+## What is in the file
+
+It holds the tables with their rows, rules and defaults, the indexes made with `CREATE INDEX`, and the vector indexes.
+The first word search after a `LOAD` makes its own index again. What you made with the older command `INDEX` on one text
+column isn't saved, a `k1` and `b` of your own for word search included, so give that command again.
+
+Files from 0.9.0 and 1.1.0 load as before, without the check. Both can read today's files too, 0.9.0 only when nothing
+in them was made with SQL.
+
 <!-- https://mikedconcepcion.github.io/CuttleDB/docs/deployment/ -->
 
 # Running CuttleDB on more than one machine
@@ -1732,7 +1836,7 @@ Use this when most questions are about the last days and the rest is asked for n
                           a file                started when needed, LOADs the file
 ```
 
-A nightly job saves the day (`SAVE`), moves the file, and deletes the old rows from the hot server. The cold server is
+A nightly job saves the day (`SAVE`), checks and moves the file ([Back up and restore](https://mikedconcepcion.github.io/CuttleDB/docs/backup.md)), and deletes the old rows from the hot server. The cold server is
 started on demand and `LOAD`s the file it is asked about.
 
 ## Copies for reading
@@ -1911,7 +2015,7 @@ a `FLOAT` column, and said `+OK`: 2.75 was stored as 2, 3000000000 as -129496729
 - **An old log is replayed as 0.9.0 meant it**, so its rows and row numbers come back as they were.
 - **A program that sent text or fractions where they do not belong now gets an error** instead of a wrong number. In
   Python, `True` and `None` in a number column are such text: send 1 or 0, or an empty field.
-- **Take the 1.1.0 client packages with the server.** The older Python client cuts the fraction off in `update_row`,
+- **Take the newest client packages with the server.** The older Python client cuts the fraction off in `update_row`,
   `update_where`, `update_where_str`, `delete_where` and `having`; the older JavaScript client in `having`.
 
 ## Before you start
@@ -2002,6 +2106,7 @@ python -I check/sqledge.py                                         # SQL: the gr
 python -I check/sqlnear.py --dbs 60 --seed 1                       # SQL: words and distances
 python -I check/txwait.py                                          # transactions of several connections at once
 python -I check/told1.py                                           # who follows a table hears of every change
+python -I check/snap1.py                                           # a saved file that was changed is refused
 python -I check/num1.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-8          # numbers
 python -I check/num1_find.py --engine build/engine.tbin --host build/cdb-replay --seeds 1-40    # finds, joins, filters
 bash check/lib_check.sh                                                                         # the library
@@ -2024,6 +2129,28 @@ temporary folder.
 # Changelog
 
 What changed in CuttleDB, by version. The versions follow [Semantic Versioning](https://semver.org/).
+
+## [1.2.0] - 2026-12-31
+
+A saved file now shows when it was changed, and a program with CuttleDB inside starts sooner. Commands, clients and
+files of 1.1.0 work as before.
+
+### Added
+
+- **A checksum in every saved file.** `SAVE` ends a file with a checksum of the rest. `LOAD` refuses a file that was
+  changed since with `-ERR damaged`, and a server that finds such a file beside its log names it and stops. In 1.1.0 one
+  changed bit could load as another value. Files without a checksum, from 1.1.0 and older, load as before.
+- **`cuttledb-server --check-file FILE`** says whether a saved file is whole, damaged, or has no checksum. It needs no
+  running server.
+- **[Backing up and restoring](https://mikedconcepcion.github.io/CuttleDB/docs/backup.md)**: how to take a copy while the server runs, check it and bring it back.
+- **In the C library**, for a program that opens a small database, asks a little and ends: `cdb_compile_late(1)` lets the
+  first line run while the engine is still being compiled (0.6 ms to the first reply instead of 23), and
+  `cdb_snapshot_sync(0)` saves without waiting for the disk, for data that can be made again. Both are off by default.
+
+### Fixed
+
+- After a crash in the middle of a `LOAD`, a half-written file could stay in the log folder, and next to an empty log it
+  could be taken for the newest state. It is now checked first, and cleared away when a new log starts.
 
 ## [1.1.0] - 2026-12-31
 

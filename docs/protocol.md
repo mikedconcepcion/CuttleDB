@@ -12,7 +12,7 @@ whichever fits your client.
 |---|---|---|
 | **TCP** | Servers, daemons, Python, Node CLI | Default. `cuttledb-server --port 7780`, connect with raw TCP. |
 | **WebSocket** | Browsers, mobile apps, anywhere TCP is unavailable | Same port — server auto-detects HTTP upgrade. One WS text message per command; a message from the server holds one or more whole responses. |
-| **In-process** | A C program that links the library | `cdb_exec_line(line, out, cap)` of [`cdb.h`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.1.0/trine/host/cdb.h). No socket. |
+| **In-process** | A C program that links the library | `cdb_exec_line(line, out, cap)` of [`cdb.h`](https://github.com/mikedconcepcion/CuttleDB/blob/v1.2.0/trine/host/cdb.h). No socket. |
 
 For raw TCP and WS, framing is identical at the message level:
 
@@ -65,7 +65,9 @@ Files in the WAL dir (per handle):
   partial writes from a crash; replay stops at the first bad frame.
 - `<hid>.cuttledb-snap` — a snapshot, written when the log crosses the
   checkpoint size. At the start the snapshot is loaded first and the log is
-  replayed on top.
+  replayed on top. It is a `SAVE` file, its checksum included: the data, then
+  the 8 bytes `CDBSUM01`, the CRC-32C of the data and that number's
+  complement, both u32.
 
 Every command that changes tables, rows or indexes is logged; reading
 commands are not. A database made by `LOAD` is written to the folder at once,
@@ -93,8 +95,8 @@ issuing any commands:
 
 ```
 HELLO
-  → +OK cuttledb 1.1.0 proto 1                  (open server)
-  → +OK cuttledb 1.1.0 proto 1 auth_required    (server with --auth)
+  → +OK cuttledb 1.2.0 proto 1                  (open server)
+  → +OK cuttledb 1.2.0 proto 1 auth_required    (server with --auth)
 ```
 
 A wrong token costs half a second, and the fifth on one connection closes it
@@ -180,7 +182,7 @@ Connection health check. Always responds `+OK PONG`.
 Protocol version negotiation. Issue on connect to verify compatibility.
 
 - Request:  `HELLO`
-- Response: `+OK cuttledb <version> proto <proto_version>` &nbsp;·&nbsp; e.g. `+OK cuttledb 1.1.0 proto 1`
+- Response: `+OK cuttledb <version> proto <proto_version>` &nbsp;·&nbsp; e.g. `+OK cuttledb 1.2.0 proto 1`
 
 If your client requires a minimum protocol version, parse the `proto` field
 and refuse to operate on older servers. Backward-incompatible protocol
@@ -525,10 +527,12 @@ numbers. Answers with row ids; read the rows with `GET`, or ask in [SQL](#sql-hi
 
 ### `SAVE <hid> <path>` &nbsp;·&nbsp; `LOAD <path>`
 
-`SAVE` writes the whole database to one file, with its indexes, and answers with the number of tables. The file is
-written beside the old one and takes its place when it is whole. `LOAD` reads one into a new database and answers with
-its handle. Paths are relative and stay inside the data folder (`--data-dir`, or where the server was started), unless
-the server runs with `--file-paths any`.
+`SAVE` writes the whole database to one file, with its indexes (what `INDEX` made on one string column excepted), and
+answers with the number of tables. The file is written beside the old one and takes its place when it is whole. `LOAD`
+reads one into a new database and answers with its handle. The file ends with a checksum of the rest, and `LOAD`
+refuses a changed one with `-ERR damaged`; files of 1.1.0 and older have none and load as before.
+[Back up and restore](https://mikedconcepcion.github.io/CuttleDB/docs/backup.md) shows both in use. Paths are relative and stay inside the data folder (`--data-dir`, or
+where the server was started), unless the server runs with `--file-paths any`.
 
 ### `SQL <hid> <statement>`
 
@@ -568,6 +572,7 @@ closing `]`, after the last whole row. A reply that ends with neither was cut on
 | `-ERR sql: ...` | a refused SQL statement, with the reason |
 | `-ERR not found` | row id out of range |
 | `-ERR wal` | the write-ahead log could not take the write; nothing was acknowledged, and the server stops (exit status 74). Since 1.0.0 |
+| `-ERR damaged: ...` | `LOAD` of a file whose checksum is wrong; no database was made from it |
 | `-ERR memory` | the system had no memory for this connection's engine; the line did nothing, the connection stays open, and a later line may succeed. Since 1.1.0 |
 | `-ERR oom` | the command needs more than its 32 MiB of working memory |
 | `-ERR handle full` | the database has reached 2 GiB; nothing was changed |

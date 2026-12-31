@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Upgrading from 0.9.0 | CuttleDB</title>
-<meta name="description" content="What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.">
+<meta name="description" content="What changes for a CuttleDB 0.9.0 user since 1.1.0: numbers are kept as written, and the server is closed until you open it.">
 <meta name="keywords" content="SQL database, vector search, full-text search, hybrid search, BM25, HNSW, embeddings, AI agent memory, retrieval-augmented generation, change feed, real-time database, embedded database, local-first, Python, JavaScript, CSV import">
 <meta name="author" content="The CuttleDB Authors">
 <link rel="canonical" href="https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/">
@@ -15,11 +15,11 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="CuttleDB">
 <meta property="og:title" content="Upgrading from 0.9.0 | CuttleDB">
-<meta property="og:description" content="What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.">
+<meta property="og:description" content="What changes for a CuttleDB 0.9.0 user since 1.1.0: numbers are kept as written, and the server is closed until you open it.">
 <meta property="og:url" content="https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Upgrading from 0.9.0 | CuttleDB">
-<meta name="twitter:description" content="What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.">
+<meta name="twitter:description" content="What changes for a CuttleDB 0.9.0 user since 1.1.0: numbers are kept as written, and the server is closed until you open it.">
 <script type="application/ld+json">
 {
  "@context": "https://schema.org",
@@ -50,7 +50,7 @@
   {
    "@type": "TechArticle",
    "headline": "Upgrading from 0.9.0",
-   "description": "What changes for a CuttleDB 0.9.0 user in 1.1.0: numbers are kept as written, and the server is closed until you open it.",
+   "description": "What changes for a CuttleDB 0.9.0 user since 1.1.0: numbers are kept as written, and the server is closed until you open it.",
    "url": "https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/",
    "mainEntityOfPage": "https://mikedconcepcion.github.io/CuttleDB/docs/upgrading/",
    "dateModified": "2026-12-31",
@@ -80,7 +80,7 @@
 </header>
 
 <div class="frame">
-<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/" aria-current="page">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
+<nav class="side" aria-label="All pages"><h2>Use it</h2><ul><li><a href="../../docs/sql/">SQL</a></li><li><a href="../../docs/files/">CSV and JSON files</a></li><li><a href="../../docs/python/">Python client</a></li><li><a href="../../docs/javascript/">JavaScript client</a></li><li><a href="../../guides/agent-memory/">Agent memory guide</a></li><li><a href="../../docs/protocol/">Commands</a></li></ul><h2>Decide</h2><ul><li><a href="../../docs/limits/">Limits</a></li><li><a href="../../docs/benchmarks/">Benchmarks</a></li><li><a href="../../docs/architecture/">Architecture</a></li><li><a href="../../glossary/">Glossary</a></li></ul><h2>Run it</h2><ul><li><a href="../../docs/backup/">Back up and restore</a></li><li><a href="../../docs/deployment/">More than one machine</a></li><li><a href="../../docs/security/">Security</a></li><li><a href="../../docs/upgrading/" aria-current="page">Upgrading from 0.9.0</a></li><li><a href="../../docs/build/">Build from source</a></li><li><a href="../../docs/changelog/">Changelog</a></li></ul></nav>
 <main id="main">
 <p class="copy"><a href="../../docs/upgrading.md">This page in Markdown</a></p>
 <details class="toc"><summary>On this page</summary><ul><li><a href="#numbers-are-now-kept-as-they-are-written">Numbers are now kept as they are written</a></li><li><a href="#before-you-start">Before you start</a></li><li><a href="#what-you-may-have-to-do">What you may have to do</a></li><li><a href="#what-you-may-notice">What you may notice</a></li><li><a href="#new-worth-using">New, worth using</a></li></ul></details>
@@ -143,7 +143,7 @@ a <code>FLOAT</code> column, and said <code>+OK</code>: 2.75 was stored as 2, 30
 <li><strong>An old log is replayed as 0.9.0 meant it</strong>, so its rows and row numbers come back as they were.</li>
 <li><strong>A program that sent text or fractions where they do not belong now gets an error</strong> instead of a wrong number. In
   Python, <code>True</code> and <code>None</code> in a number column are such text: send 1 or 0, or an empty field.</li>
-<li><strong>Take the 1.1.0 client packages with the server.</strong> The older Python client cuts the fraction off in <code>update_row</code>,
+<li><strong>Take the newest client packages with the server.</strong> The older Python client cuts the fraction off in <code>update_row</code>,
   <code>update_where</code>, <code>update_where_str</code>, <code>delete_where</code> and <code>having</code>; the older JavaScript client in <code>having</code>.</li>
 </ul>
 <h2 id="before-you-start">Before you start</h2>
@@ -243,7 +243,7 @@ a <code>FLOAT</code> column, and said <code>+OK</code>: 2.75 was stored as 2, 30
 </main>
 </div>
 <footer>
-<p>CuttleDB 1.1.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
+<p>CuttleDB 1.2.0 by The CuttleDB Authors, open source under Apache-2.0. Page of 2026-12-31.</p>
 <p><a href="../../llms.txt">llms.txt</a> <a href="../../llms-full.txt">llms-full.txt</a>
 <a href="../../sitemap.xml">sitemap.xml</a> <a href="https://github.com/mikedconcepcion/CuttleDB">Source</a>
 <a href="https://pypi.org/project/cuttledb/">PyPI</a> <a href="https://www.npmjs.com/package/cuttledb">npm</a></p>
